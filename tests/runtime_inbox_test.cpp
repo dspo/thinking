@@ -20,6 +20,7 @@
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "kernel/signal/sha256.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -430,7 +431,7 @@ static void testSteerFollowUpOrdering(MockSseServer &server) {
                                                          {"mode", Json("prompt")}})});
     check(prompt.has_value() && prompt->find("queued")->asBool(), "inbox.order_prompt_queued");
     std::string key;
-    check(pollGate(*host, key, std::chrono::milliseconds(5000)), "inbox.order_tool_waits_gate");
+    check(pollGate(*host, key, thinking::test::scaledTimeout(5000)), "inbox.order_tool_waits_gate");
     auto steer = host->submit(CommandEnvelope{
         4, "sendInput",
         objectOf(
@@ -454,7 +455,7 @@ static void testSteerFollowUpOrdering(MockSseServer &server) {
                          live.find("status")->asString() == "idle" &&
                          (live.find("runId") == nullptr || live.find("runId")->isNull());
               },
-              std::chrono::milliseconds(5000)),
+              thinking::test::scaledTimeout(5000)),
           "inbox.order_run_finishes_idle");
     check(server.hits("/v1/queue") == 3, "inbox.order_three_model_requests");
     const std::string body0 = server.bodyAt("/v1/queue", 0);
@@ -519,7 +520,7 @@ static void testAbortAndParkedQueue(MockSseServer &server) {
             {{"session", Json(sessionId)}, {"text", Json("abort me")}, {"mode", Json("prompt")}})});
     check(prompt.has_value(), "inbox.abort_prompt_queued");
     std::string key;
-    check(pollGate(*host, key, std::chrono::milliseconds(5000)), "inbox.abort_gate_pending");
+    check(pollGate(*host, key, thinking::test::scaledTimeout(5000)), "inbox.abort_gate_pending");
     auto parkedSteer = host->submit(CommandEnvelope{4, "sendInput",
                                                     objectOf({{"session", Json(sessionId)},
                                                               {"text", Json("parked steer")},
@@ -540,7 +541,7 @@ static void testAbortAndParkedQueue(MockSseServer &server) {
                          live.find("runFailure")->isString() &&
                          live.find("runFailure")->asString() == "aborted";
               },
-              std::chrono::milliseconds(5000)),
+              thinking::test::scaledTimeout(5000)),
           "inbox.abort_live_committed");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
@@ -593,7 +594,7 @@ static void testAbortAndParkedQueue(MockSseServer &server) {
     check(secondRun.has_value() && secondRun->find("queued")->asBool(),
           "inbox.abort_new_run_queued");
     // 等待新 run 最终空闲（可能经过 parked follow_up 循环）。
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(5000);
     bool secondFinished = false;
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host->poll(128, 20);

@@ -308,7 +308,7 @@ std::expected<CodemodeResult, Error> runCodemode(const CodemodeRequest &request)
         return std::unexpected(Error{"codemode_error", "cannot create QuickJS runtime"});
     }
     JS_SetMemoryLimit(guard.rt, kCodemodeMemoryLimit);
-    JS_SetMaxStackSize(guard.rt, kCodemodeStackLimit);
+    JS_SetMaxStackSize(guard.rt, effectiveJsStackLimit(kCodemodeStackLimit));
     guard.ctx = JS_NewContext(guard.rt);
     if (guard.ctx == nullptr) {
         return std::unexpected(Error{"codemode_error", "cannot create QuickJS context"});

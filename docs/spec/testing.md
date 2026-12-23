@@ -56,7 +56,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - [x] `signal_test`：latest-wins；waiting 满足即 requeue；先写 signal 后等待立即满足。
 - [x] `recipe_test`：recipe 校验、contextHead/compaction/context_edit 投影（输入校验；渲染在 S4 测 I4）。
 - [x] `view_test`：窗口 50/100 规则；loadEarlier/fillGap/resume；view.commit 增量（新增/滑出/文档/task）。
-- [ ] 混沌：`chaos_commit_test` 在假 Executor 上每个 outcome 边界 kill 重开（I2）。
+- [x] 混沌：`chaos_commit_test` 在假 Executor 上每个 outcome 边界 kill 重开（I2）。
 - 退出：以上全绿；内核 API 冻结。
 
 ### S3（Runtime · View · CLI · TUI 最小）
@@ -71,18 +71,18 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - 退出：以上全绿，sanitizer 绿，TUI 手测通过。
 
 ### S4（Extensions & Agent as Tasks）
-- [ ] `registry_test`：manifest 加载/hash/缺扩展 missing/热更新版本闸门（旧任务 fail `definition_version_mismatch` 或 upgrade）。
-- [ ] `generation_test`（mock SSE）：流式文本/thinking/tool_use 落库；工具批串行/结果顺序；steer/follow_up 队列边界；retry 分类与退避；streamedOutput 不重试；overflow 压缩重试；runFailure 枚举。
-- [ ] `coding_test`：Read/Write/Edit（hashline `textfile` 文档重建/seen 守卫/stale recovery，C++ hashline 单测已在 `tests/hashline_test.cpp`）/Ls/Grep/Glob/Bash 超时截断/read-image。
-- [ ] `approvals_test`：ask 模式 gate wait→signal→允许/拒绝；重启重入同 key；auto 自动放行；approval_resolved。
-- [ ] `compaction_test`：阈值公式/输出预留/microcompact 规则（保 5 组/护 error 与媒体/256 门槛）/双熔断/摘要落 entry/重注入 project_instructions。
-- [ ] `reminders_test`：预算 50/25/10、用户输入 re-anchor、compaction re-arm、每 turn≤3、同字节去重、doom 单签名 3 批每情节一次、maxTurns 0。
-- [ ] `prompt_test`：九段装配确定性（同输入同字节、空段省略、tools 摘要 override/首句、environment 行省略、AGENTS 32KiB 截断/排序、addendum）；`prompt` 文档与 recipe sections hash 一致。
-- [ ] `subagent_test`：fresh/history_seeded/background；等待 session 终态；只读视图；abort 级联。
-- [ ] `codemode_test`：嵌套调用 journal 重放、abort 取消、10min 缺省超时、diverged 报错、输出 spill。
-- [ ] `spill_test`、`todo_test`（虚拟句柄 schema 校验）、`mcp_test`（stdio mock server 基本 tools/list+call）、`opencode_integration_test`（命令 login/login_select/login_api_key/login_cancel、401 强刷重试不降级、目录缓存、用量事件；mock console）。
-- [ ] `recipe_bytes_test`（I4 全场景回归）。
-- [ ] 端到端：mock SSE 多轮工具循环 + 审批 + compaction + resume/fork + 重启混沌。
+- [x] `registry_test`：manifest 加载/hash/缺扩展 missing/热更新版本闸门（旧任务 fail `definition_version_mismatch` 或 upgrade）。
+- [x] `generation_test`（mock SSE）：流式文本/thinking/tool_use 落库；工具批串行/结果顺序；steer/follow_up 队列边界；retry 分类与退避；streamedOutput 不重试；overflow 压缩重试；runFailure 枚举。
+- [x] `coding_test`：Read/Write/Edit（hashline `textfile` 文档重建/seen 守卫/stale recovery，C++ hashline 单测已在 `tests/hashline_test.cpp`）/Ls/Grep/Glob/Bash 超时截断/read-image。
+- [x] `approvals_test`：ask 模式 gate wait→signal→允许/拒绝；重启重入同 key；auto 自动放行；approval_resolved。
+- [x] `compaction_test`：阈值公式/输出预留/microcompact 规则（保 5 组/护 error 与媒体/256 门槛）/双熔断/摘要落 entry/重注入 project_instructions。
+- [x] `reminders_test`：预算 50/25/10、用户输入 re-anchor、compaction re-arm、每 turn≤3、同字节去重、doom 单签名 3 批每情节一次、maxTurns 0。
+- [x] `prompt_test`：九段装配确定性（同输入同字节、空段省略、tools 摘要 override/首句、environment 行省略、AGENTS 32KiB 截断/排序、addendum）；`prompt` 文档与 recipe sections hash 一致。
+- [x] `subagent_test`：fresh/history_seeded/background；等待 session 终态；只读视图；abort 级联。
+- [x] `codemode_test`：嵌套调用 journal 重放、abort 取消、10min 缺省超时、diverged 报错、输出 spill。
+- [x] `spill_test`、`todo_test`（虚拟句柄 schema 校验）、`mcp_test`（stdio mock server 基本 tools/list+call）、`opencode_integration_test`（命令 login/login_select/login_api_key/login_cancel、401 强刷重试不降级、目录缓存、用量事件；mock console）。
+- [x] `recipe_bytes_test`（I4 全场景回归）。
+- [x] 端到端：mock SSE 多轮工具循环 + 审批 + compaction + resume/fork + 重启混沌（`tests/e2e/{mock_wire.ts,e2e_agent_test.cpp,chaos_restart_test.cpp}`；fork 本体在 T5.2 补）。
 - 退出：以上全绿；TUI 完整功能手测（登录卡、子代理页签、检查面板、/命令）。
 
 ### S5（导出 · 收尾 · 发布 v0.1）

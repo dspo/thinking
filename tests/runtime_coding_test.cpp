@@ -152,6 +152,19 @@ static ToolRunResult runTool(Host &host, const std::string &root, const std::str
         }
     }
     if (!result.taskDone && !result.taskFailed) check(false, "coding.tool_wait_timeout");
+    // 事件可能在最后一次 poll 之后、任务终态提交之前入队；终态确认后再排空一次，
+    // 保证收集到全部 live.patch（避免慢速 sanitizer 下的测试竞态）。
+    for (;;) {
+        auto events = host.poll(128, 0);
+        if (!events) break;
+        if (events->empty()) break;
+        for (const auto &event : *events) {
+            if (event.find("type") != nullptr && event.find("type")->isString() &&
+                event.find("type")->asString() == "live.patch") {
+                result.livePatches.push_back(event);
+            }
+        }
+    }
     if (result.body.isObject()) {
         const Json *isError = result.body.find("isError");
         result.isError = isError != nullptr && isError->isBool() && isError->asBool();

@@ -9,6 +9,9 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 
 #include "kernel/log/open.h"
 #include "kernel/task/scheduler.h"
@@ -77,7 +80,33 @@ struct Host::Impl {
             }
         }
         context.pool = &pool;
+        startRuntimeThread();
+    }
+
+    void startRuntimeThread() {
+#if defined(_WIN32)
         runtimeThread = std::thread([this] { runtimeLoop(); });
+#else
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) != 0) {
+            runtimeThread = std::thread([this] { runtimeLoop(); });
+            return;
+        }
+        // QuickJS 的 JS_SetMaxStackSize 为 1MiB；宿主工作线程需要足够原生栈，
+        // 避免 ASan/深层 async 在触达 JS 限制前撞上默认小线程栈（macOS 512KiB）。
+        (void)pthread_attr_setstacksize(&attr, 8U << 20U);
+        pthreadThreadActive = pthread_create(
+                                  &pthreadThread, &attr,
+                                  [](void *arg) -> void * {
+                                      static_cast<Impl *>(arg)->runtimeLoop();
+                                      return nullptr;
+                                  },
+                                  this) == 0;
+        pthread_attr_destroy(&attr);
+        if (!pthreadThreadActive) {
+            runtimeThread = std::thread([this] { runtimeLoop(); });
+        }
+#endif
     }
 
     void notifyRuntime() {
@@ -119,7 +148,16 @@ struct Host::Impl {
             m_stop = true;
         }
         m_wakeCv.notify_all();
+#if defined(_WIN32)
         if (runtimeThread.joinable()) runtimeThread.join();
+#else
+        if (pthreadThreadActive) {
+            pthread_join(pthreadThread, nullptr);
+            pthreadThreadActive = false;
+        } else if (runtimeThread.joinable()) {
+            runtimeThread.join();
+        }
+#endif
     }
 
     runtime::Clock clock;
@@ -134,6 +172,10 @@ struct Host::Impl {
     bool m_stop = false;
     std::atomic<bool> wakeRequested{false};
     std::thread runtimeThread;
+#if !defined(_WIN32)
+    pthread_t pthreadThread{};
+    bool pthreadThreadActive = false;
+#endif
 };
 
 Host::Host(HostOptions options) : m_options(std::move(options)) {}

@@ -496,7 +496,7 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
         return std::unexpected(kernel::Error{"js_error", "cannot create QuickJS runtime"});
     }
     JS_SetMemoryLimit(guard.rt, limits.memoryLimitBytes);
-    JS_SetMaxStackSize(guard.rt, limits.stackLimitBytes);
+    JS_SetMaxStackSize(guard.rt, effectiveJsStackLimit(limits.stackLimitBytes));
     JSClassID classId = 0;
     JS_NewClassID(guard.rt, &classId);
     JSClassDef classDef{};
@@ -591,7 +591,7 @@ std::expected<EvalOutput, kernel::Error> evaluateModule(const std::string &sourc
         return std::unexpected(kernel::Error{"js_error", "cannot create QuickJS runtime"});
     }
     JS_SetMemoryLimit(guard.rt, limits.memoryLimitBytes);
-    JS_SetMaxStackSize(guard.rt, limits.stackLimitBytes);
+    JS_SetMaxStackSize(guard.rt, effectiveJsStackLimit(limits.stackLimitBytes));
     JSClassID classId = 0;
     JS_NewClassID(guard.rt, &classId);
     JSClassDef classDef{};

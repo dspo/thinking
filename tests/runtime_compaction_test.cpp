@@ -21,6 +21,7 @@
 #include "kernel/recipe/projection.h"
 #include "kernel/signal/sha256.h"
 #include "kernel/state/fold.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -421,7 +422,7 @@ static void testAutoCompactionSuccess(MockSseServer &server) {
                                                         {"text", Json("compact me")},
                                                         {"mode", Json("prompt")}})});
     check(input.has_value(), "compaction.auto_send_input");
-    check(pollLive(*host, liveIdle, std::chrono::milliseconds(8000)),
+    check(pollLive(*host, liveIdle, thinking::test::scaledTimeout(8000)),
           "compaction.auto_finishes_idle");
     check(server.summaryHits("/v1/compact") == 1, "compaction.auto_one_summary_request");
     const std::string summaryBody = server.summaryBody("/v1/compact", 0);
@@ -484,7 +485,7 @@ static void testFailureFuseAndNextRunReset(MockSseServer &server) {
                                                         {"text", Json("fail compact")},
                                                         {"mode", Json("prompt")}})});
     check(input.has_value(), "compaction.fuse_send_input");
-    check(pollLive(*host, liveIdle, std::chrono::milliseconds(8000)),
+    check(pollLive(*host, liveIdle, thinking::test::scaledTimeout(8000)),
           "compaction.fuse_finishes_idle");
     check(server.summaryHits("/v1/failcompact") == 3, "compaction.fuse_three_failed_attempts");
     SessionStore store(root);
@@ -518,7 +519,7 @@ static void testFailureFuseAndNextRunReset(MockSseServer &server) {
                                                          {"text", Json("second run")},
                                                          {"mode", Json("prompt")}})});
     check(second.has_value(), "compaction.fuse_second_run_send");
-    check(pollLive(*host, liveIdle, std::chrono::milliseconds(8000)),
+    check(pollLive(*host, liveIdle, thinking::test::scaledTimeout(8000)),
           "compaction.fuse_second_run_idle");
     check(server.summaryHits("/v1/failcompact") == 6,
           "compaction.fuse_next_run_resets_guard_and_retries");
@@ -553,7 +554,7 @@ static void testRapidRefillFuse(MockSseServer &server) {
                                                         {"text", Json("rapid")},
                                                         {"mode", Json("prompt")}})});
     check(input.has_value(), "compaction.rapid_send_input");
-    check(pollLive(*host, liveIdle, std::chrono::milliseconds(8000)),
+    check(pollLive(*host, liveIdle, thinking::test::scaledTimeout(8000)),
           "compaction.rapid_finishes_idle");
     check(server.summaryHits("/v1/rapid") == 3, "compaction.rapid_three_compactions");
     SessionStore store(root);
@@ -653,7 +654,7 @@ static void testMicrocompact(MockSseServer &server) {
         objectOf(
             {{"session", Json(sessionId)}, {"text", Json("micro")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "compaction.micro_send_input");
-    check(pollLive(*host, liveIdle, std::chrono::milliseconds(8000)),
+    check(pollLive(*host, liveIdle, thinking::test::scaledTimeout(8000)),
           "compaction.micro_finishes_idle");
     check(server.summaryHits("/v1/micro") == 0, "compaction.micro_no_compaction_task");
     SessionStore store(root);
@@ -716,7 +717,7 @@ static void testManualCompact(MockSseServer &server) {
     check(compact.has_value() && compact->find("taskId")->isString(), "compaction.manual_command");
     const std::string taskId = compact ? compact->find("taskId")->asString() : "";
     bool done = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(5000);
     while (std::chrono::steady_clock::now() < deadline) {
         auto ro = store.openReadOnly(sessionId);
         if (ro) {

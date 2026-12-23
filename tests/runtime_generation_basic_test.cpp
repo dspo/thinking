@@ -22,6 +22,7 @@
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "kernel/task/step.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -362,7 +363,7 @@ static void testBasicGeneration(MockSseServer &server) {
         input.has_value() && input->find("queued")->asBool() && input->find("inboxId")->isString(),
         "generation.send_input_queued");
     CollectedEvents collected;
-    const bool idle = pollUntilIdle(*host, collected, std::chrono::milliseconds(4000));
+    const bool idle = pollUntilIdle(*host, collected, thinking::test::scaledTimeout(4000));
     check(idle, "generation.live_patch_and_commit_to_idle");
     drain(*host, collected);
 
@@ -476,7 +477,7 @@ static void testModelError(MockSseServer &server) {
                                                         {"mode", Json("prompt")}})});
     check(input.has_value() && input->find("queued")->asBool(), "generation.error_send_input");
     CollectedEvents collected;
-    const bool idle = pollUntilIdle(*host, collected, std::chrono::milliseconds(4000));
+    const bool idle = pollUntilIdle(*host, collected, thinking::test::scaledTimeout(4000));
     check(idle, "generation.model_error_commits_idle");
     drain(*host, collected);
     SessionStore store(root);
@@ -550,7 +551,7 @@ static void testRestartMidRunRecovery(MockSseServer &server) {
         host->submit(CommandEnvelope{2, "openView", objectOf({{"session", Json(sessionId)}})});
     check(view.has_value(), "generation.recovery_open_view");
     CollectedEvents collected;
-    const bool idle = pollUntilIdle(*host, collected, std::chrono::milliseconds(4000));
+    const bool idle = pollUntilIdle(*host, collected, thinking::test::scaledTimeout(4000));
     check(idle, "generation.recovery_requeued_and_completed");
     drain(*host, collected);
     SessionStore store(root);

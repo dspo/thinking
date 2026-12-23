@@ -19,6 +19,7 @@
 #include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/signal/sha256.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -394,7 +395,7 @@ static void testBudgetReminder(MockSseServer &server) {
                                                         {"text", Json("budget please")},
                                                         {"mode", Json("prompt")}})});
     check(input.has_value(), "reminders.budget_send");
-    check(pollLiveIdle(*host, std::chrono::milliseconds(8000)), "reminders.budget_idle");
+    check(pollLiveIdle(*host, thinking::test::scaledTimeout(8000)), "reminders.budget_idle");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
     if (ro) {
@@ -452,7 +453,7 @@ static void testDoomLoop(MockSseServer &server) {
                                                         {"text", Json("doom loop")},
                                                         {"mode", Json("prompt")}})});
     check(input.has_value(), "reminders.doom_send");
-    check(pollLiveIdle(*host, std::chrono::milliseconds(10000)), "reminders.doom_idle");
+    check(pollLiveIdle(*host, thinking::test::scaledTimeout(10000)), "reminders.doom_idle");
     const auto bodies = server.bodies("/v1/doom");
     check(bodies.size() == 4, "reminders.doom_four_requests");
     if (bodies.size() == 4) {
@@ -535,7 +536,7 @@ static void testMaxTurns(MockSseServer &server) {
         objectOf(
             {{"session", Json(sessionId)}, {"text", Json("turn")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "reminders.turns_send");
-    check(pollLiveIdle(*host, std::chrono::milliseconds(8000)), "reminders.turns_idle");
+    check(pollLiveIdle(*host, thinking::test::scaledTimeout(8000)), "reminders.turns_idle");
     check(server.bodies("/v1/turns").size() == 1, "reminders.turns_stops_after_one");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);

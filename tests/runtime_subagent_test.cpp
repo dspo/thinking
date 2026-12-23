@@ -19,6 +19,7 @@
 #include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/signal/sha256.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -466,7 +467,7 @@ static void testDispatchFreshAndHistory(MockSseServer &server, const std::string
                       {"text", Json(history ? "PARENT-HISTORY-MARKER" : "PARENT-FRESH-PROMPT")},
                       {"mode", Json("prompt")}})});
         check(input.has_value(), ("subagent." + tag + ".send").c_str());
-        check(pollLiveIdle(*host, std::chrono::milliseconds(10000)),
+        check(pollLiveIdle(*host, thinking::test::scaledTimeout(10000)),
               ("subagent." + tag + ".idle").c_str());
         SessionStore store(root);
         auto ro = store.openReadOnly(sessionId);
@@ -568,7 +569,7 @@ static void testBackground(MockSseServer &server, const std::string &root,
                                                         {"text", Json("parent background start")},
                                                         {"mode", Json("prompt")}})});
     check(input.has_value(), "subagent.bg.send");
-    check(pollLiveIdle(*host, std::chrono::milliseconds(10000)), "subagent.bg.parent_idle");
+    check(pollLiveIdle(*host, thinking::test::scaledTimeout(10000)), "subagent.bg.parent_idle");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
     const std::string resultText = ro ? firstToolResultContent(ro->state()) : "";
@@ -583,7 +584,8 @@ static void testBackground(MockSseServer &server, const std::string &root,
         bool childDone = false;
         bool subTaskDone = false;
         std::string subTaskId;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
+        const auto deadline =
+            std::chrono::steady_clock::now() + thinking::test::scaledTimeout(10000);
         while (std::chrono::steady_clock::now() < deadline) {
             auto parentRo = store.openReadOnly(sessionId);
             auto childRo = store.openReadOnly(childId);
@@ -643,7 +645,7 @@ static void testBackground(MockSseServer &server, const std::string &root,
         }
         bool finishedEvent = false;
         const auto eventDeadline =
-            std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
+            std::chrono::steady_clock::now() + thinking::test::scaledTimeout(2000);
         while (std::chrono::steady_clock::now() < eventDeadline && !finishedEvent) {
             auto events = host->poll(128, 20);
             if (!events) break;
@@ -688,7 +690,7 @@ static void testAbortCascade(MockSseServer &server, const std::string &root,
     SessionStore store(root);
     std::string childId;
     bool childGate = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10000);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(10000);
     while (std::chrono::steady_clock::now() < deadline) {
         const auto children = childSessions(root, sessionId);
         if (!children.empty()) {
