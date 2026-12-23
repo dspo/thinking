@@ -38,6 +38,8 @@ add_library(thinking_kernel STATIC
     src/kernel/commit/validate.cpp
     src/kernel/task/transition.cpp
     src/kernel/task/apply.cpp
+    src/kernel/task/scheduler.cpp
+    src/kernel/signal/signals.cpp
     src/kernel/state/apply.cpp
     src/kernel/state/fold.cpp
     src/kernel/state/serialize.cpp
@@ -154,6 +156,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_step_apply_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_step_apply_test)
     add_test(NAME kernel_step_apply COMMAND kernel_step_apply_test)
+
+    add_executable(kernel_scheduler_test tests/kernel_scheduler_test.cpp)
+    target_link_libraries(kernel_scheduler_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_scheduler_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_scheduler_test)
+    add_test(NAME kernel_scheduler COMMAND kernel_scheduler_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P

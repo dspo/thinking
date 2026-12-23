@@ -46,7 +46,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 ### S2（`docs/tasks/S2.md`）
 - [x] T2.1 Task 迁移 op 校验与 CAS
 - [x] T2.2 TaskCatalog / StepRequest-Outcome 应用
-- [ ] T2.3 调度器、locks、时钟与 wakeState
+- [x] T2.3 调度器、locks、时钟与 wakeState
 - [ ] T2.4 所有权、abort、completing 与跨会话等待
 - [ ] T2.5 Effect journal 与 onUncertain
 - [ ] T2.6 Signal 等待与审批 key helper
