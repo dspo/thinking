@@ -131,15 +131,16 @@ std::expected<Projection, Error> activeTranscript(const SessionState &state,
         applied.replacementText = replacement;
         const auto it = indexById.find(applied.target);
         if (it != indexById.end()) {
-            auto &projected = projection.entries[it->second];
+            const std::size_t position = it->second;
+            auto &projected = projection.entries[position];
             if (omit) {
                 projected.replacementText.reset();
                 projected.body = Json::object();
                 projection.entries.erase(projection.entries.begin() +
-                                         static_cast<std::ptrdiff_t>(it->second));
+                                         static_cast<std::ptrdiff_t>(position));
                 indexById.erase(it);
                 // 删除后重新建立后续索引。
-                for (std::size_t i = it->second; i < projection.entries.size(); ++i) {
+                for (std::size_t i = position; i < projection.entries.size(); ++i) {
                     indexById[projection.entries[i].entryId] = i;
                 }
             } else if (replacement) {

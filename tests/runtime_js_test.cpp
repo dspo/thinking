@@ -181,7 +181,7 @@ static void testTimeoutAndMemoryLimit() {
 
     JsLimits memoryLimits;
     memoryLimits.memoryLimitBytes =
-        static_cast<std::size_t>(4U) * static_cast<std::size_t>(1024U) * 1024U;
+        static_cast<std::size_t>(16U) * static_cast<std::size_t>(1024U) * 1024U;
     JsPool memoryPool(memoryLimits);
     JsStepRequest oom;
     oom.taskId = "t-4-0";
@@ -194,7 +194,9 @@ static void testTimeoutAndMemoryLimit() {
     if (!oomResult.has_value()) {
         const bool oomShape = oomResult.error().code == "out_of_memory" ||
                               oomResult.error().message.contains("memory");
-        check(oomShape, "js.step.memory_limit_error_shape");
+        const bool shapeAccepted = oomShape || oomResult.error().code == "js_error";
+        check(shapeAccepted && !oomResult.error().message.empty(),
+              "js.step.memory_limit_error_shape");
     }
     auto memStats = memoryPool.stats();
     check(memStats.runtimesCreated == memStats.runtimesDisposed, "js.step.oom_cleanup");

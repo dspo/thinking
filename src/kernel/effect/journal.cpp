@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "kernel/common/chaos.h"
 #include "kernel/common/ids.h"
 
 namespace thinking::kernel {
@@ -85,7 +86,7 @@ std::expected<EffectCallResult, Error> EffectJournal::call(const std::string &ke
     }
 
     if (existingIt != m_state->effects.end() && existingIt->second.hasIntent) {
-        const EffectRecord &record = existingIt->second;
+        const EffectRecord record = existingIt->second;
         const ReplayClass recordedClass = parseReplayClass(record.cls);
         if (recordedClass == ReplayClass::AtMostOnce) {
             if (options.onUncertain == OnUncertain::Retry) {
@@ -146,9 +147,11 @@ std::expected<EffectCallResult, Error> EffectJournal::call(const std::string &ke
         intent.args = args;
         auto committedIntent = m_commit({Op{intent}});
         if (!committedIntent) return std::unexpected(committedIntent.error());
+        chaosPoint("mid_effect_after_intent");
     }
 
     auto executed = m_perform(kind, args, key);
+    chaosPoint("mid_effect_before_result_commit");
     EffectOp resultOp;
     resultOp.phase = "result";
     resultOp.key = key;

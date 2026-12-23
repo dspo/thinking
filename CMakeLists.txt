@@ -22,6 +22,16 @@ option(THINKING_BUILD_CLI "Build thinking_cli" ${PROJECT_IS_TOP_LEVEL})
 option(THINKING_BUILD_EXTENSIONS "Build TS extension bundles" ${PROJECT_IS_TOP_LEVEL})
 option(THINKING_BUILD_TUI "Build TUI assets" ${PROJECT_IS_TOP_LEVEL})
 set(THINKING_SANITIZERS "OFF" CACHE STRING "Sanitizer build: OFF|asan|ubsan|tsan")
+if(THINKING_SANITIZERS STREQUAL "asan")
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address)
+elseif(THINKING_SANITIZERS STREQUAL "ubsan")
+    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=undefined)
+elseif(THINKING_SANITIZERS STREQUAL "tsan")
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif()
 
 # ---- kernel：durable log / fold / task / effect / recipe / view ----
 add_library(thinking_kernel STATIC
@@ -414,6 +424,24 @@ if(THINKING_BUILD_TESTS)
             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.py
                     $<TARGET_FILE:thinking_cli>)
     endif()
+
+    add_executable(runtime_chaos_test tests/runtime_chaos_test.cpp)
+    target_link_libraries(runtime_chaos_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_chaos_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_chaos_test)
+    add_test(NAME runtime_chaos COMMAND runtime_chaos_test)
+
+    add_executable(runtime_determinism_test tests/runtime_determinism_test.cpp)
+    target_link_libraries(runtime_determinism_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_determinism_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_determinism_test)
+    add_test(NAME runtime_determinism COMMAND runtime_determinism_test)
+
+    add_executable(runtime_js_isolation_test tests/runtime_js_isolation_test.cpp)
+    target_link_libraries(runtime_js_isolation_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_js_isolation_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_js_isolation_test)
+    add_test(NAME runtime_js_isolation COMMAND runtime_js_isolation_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P

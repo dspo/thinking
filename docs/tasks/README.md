@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S3 进行中 —— T3.1–T3.7 已提交，下一任务为 T3.8 llm-stream OpenAI 两 wire；详见 `docs/handoff/S3.md`。
+> 未完成点（handoff）：S3 进行中 —— T3.1–T3.11 已提交，下一任务为 T3.12 最小 TUI（bun:ffi + Ink）；详见 `docs/handoff/S3.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
@@ -60,15 +60,15 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 ### S3（`docs/tasks/S3.md`）
 - [x] T3.1 Host 核心与线程模型
 - [x] T3.2 QuickJS 池与 step 执行
-- [ ] T3.3 engine:* 模块桥
+- [x] T3.3 engine:* 模块桥
 - [x] T3.4 fs 效应 provider + 围栏
 - [x] T3.5 process / crypto / granted provider
-- [ ] T3.6 net provider
+- [x] T3.6 net provider
 - [x] T3.7 llm-stream 核心（传输 + SSE + Anthropic）
 - [x] T3.8 llm-stream OpenAI 两 wire + 回放 + 错误面
-- [ ] T3.9 C ABI 共享库 + 宿主命令/事件面
+- [x] T3.9 C ABI 共享库 + 宿主命令/事件面
 - [x] T3.10 CLI
-- [ ] T3.11 混沌/确定性测试（I3/I5）
+- [x] T3.11 混沌/确定性测试（I3/I5）
 - [ ] T3.12 最小 TUI（bun:ffi + Ink）
 
 ### S4（`docs/tasks/S4.md`）
