@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S4 进行中 —— T4.0–T4.4 已提交，下一任务为 T4.5 `compaction`；详见 `docs/handoff/S4.md`。
+> 未完成点（handoff）：S4 进行中 —— T4.0–T4.5 已提交，下一任务为 T4.6 系统提示词九段/project_context/skills；详见 `docs/handoff/S4.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。

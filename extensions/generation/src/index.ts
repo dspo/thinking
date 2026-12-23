@@ -1,6 +1,15 @@
 // generation@1.0.0：T4.1 基础文本循环（prepare → request → done/idle）。
 // 状态全部来自 ctx.session 快照与 journal；不依赖进程内隐藏状态。
 
+import {
+  autoCompactThreshold,
+  MAX_COMPACTION_CONSECUTIVE_FAILURES,
+  MAX_CONSECUTIVE_RAPID_REFILLS,
+  microcompactThreshold,
+  RAPID_REFILL_TOOL_TURN_THRESHOLD,
+} from "../../compaction/src/policy.ts";
+import { planMicrocompact } from "../../compaction/src/microcompact.ts";
+
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
 const DEFAULT_MAX_TOKENS = 1024;
@@ -255,9 +264,102 @@ function usageNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
+interface CompactionState {
+  consecutiveFailures: number;
+  consecutiveRapidRefills: number;
+  disabledByFailures: boolean;
+  pendingTaskId: string;
+  lastSuccessSeq: number;
+}
+
+function initialCompactionState(): CompactionState {
+  return {
+    consecutiveFailures: 0,
+    consecutiveRapidRefills: 0,
+    disabledByFailures: false,
+    pendingTaskId: "",
+    lastSuccessSeq: 0,
+  };
+}
+
+function readCompactionState(live: Record<string, unknown>): CompactionState {
+  const raw = live.compaction;
+  const base = initialCompactionState();
+  if (!raw || typeof raw !== "object") return base;
+  const record = raw as Record<string, unknown>;
+  return {
+    consecutiveFailures: typeof record.consecutiveFailures === "number" ? record.consecutiveFailures : 0,
+    consecutiveRapidRefills: typeof record.consecutiveRapidRefills === "number" ? record.consecutiveRapidRefills : 0,
+    disabledByFailures: record.disabledByFailures === true,
+    pendingTaskId: typeof record.pendingTaskId === "string" ? record.pendingTaskId : "",
+    lastSuccessSeq: typeof record.lastSuccessSeq === "number" ? record.lastSuccessSeq : 0,
+  };
+}
+
+function latestCompactionEntry(entries: SnapshotEntry[]): SnapshotEntry | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (entries[i].kind === "compaction") return entries[i];
+  }
+  return null;
+}
+
+function activeEntriesForCompaction(entries: SnapshotEntry[]): SnapshotEntry[] {
+  const compaction = latestCompactionEntry(entries);
+  if (compaction === null) return entries;
+  const head = compaction.body?.head;
+  if (typeof head !== "string") return entries;
+  const index = entries.findIndex((entry) => entry.id === head);
+  if (index < 0) return entries;
+  return entries.slice(index).filter((entry) => entry.kind !== "compaction");
+}
+
+function entryApproxText(entry: SnapshotEntry): string {
+  const body = entry.body ?? {};
+  if (entry.kind === "user" || entry.kind === "assistant") {
+    const message = body.message;
+    if (message && typeof message === "object") {
+      const content = (message as Record<string, unknown>).content;
+      if (typeof content === "string") return content;
+      if (Array.isArray(content)) return JSON.stringify(content);
+    }
+    return JSON.stringify(body);
+  }
+  if (entry.kind === "tool_result") {
+    const content = body.content;
+    if (typeof content === "string") return content;
+    return JSON.stringify(content ?? "");
+  }
+  return JSON.stringify(body);
+}
+
+function estimateCompactionTokens(entries: SnapshotEntry[]): number {
+  let chars = 0;
+  for (const entry of activeEntriesForCompaction(entries)) chars += entryApproxText(entry).length;
+  const compaction = latestCompactionEntry(entries);
+  if (compaction !== null && typeof compaction.body?.summary === "string") {
+    chars += (compaction.body.summary as string).length;
+  }
+  return chars === 0 ? 0 : Math.ceil(chars / 4);
+}
+
+function toolTurnsAfterSeq(entries: SnapshotEntry[], seq: number): number {
+  let turns = 0;
+  for (const entry of entries) {
+    if (entry.kind !== "assistant" || typeof entry.seq !== "number" || entry.seq <= seq) continue;
+    const message = entry.body?.message;
+    if (!message || typeof message !== "object") continue;
+    const content = (message as Record<string, unknown>).content;
+    if (Array.isArray(content) && content.some((block) =>
+      block && typeof block === "object" && (block as Record<string, unknown>).type === "tool_use")) {
+      turns += 1;
+    }
+  }
+  return turns;
+}
+
 async function prepare(ctx: StepCtx): Promise<Outcome> {
   const snapshot = snapshotOf(ctx);
-  const live = docValue(ctx, "live");
+  let live = docValue(ctx, "live");
   const cfg = llmConfig(ctx);
   const inbox = docArray(ctx, "inbox").map((item) =>
     item && typeof item === "object" ? { ...(item as Record<string, unknown>) } : item,
@@ -280,10 +382,17 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     runId = "run-" + ctx.sha256(`${ctx.sessionId}:${Number(snapshot.seq ?? 0)}`).slice(0, 8);
     ctx.appendEntry("user", { message: { role: "user", content: text } });
     ctx.setDoc("inbox", 1, inbox);
-    const freshLive: Record<string, unknown> = { ...live, runId, status: "running", tools: [] };
+    const freshLive: Record<string, unknown> = {
+      ...live,
+      runId,
+      status: "running",
+      tools: [],
+      compaction: initialCompactionState(),
+    };
     delete freshLive.runFailure;
     delete freshLive.pendingGate;
-    ctx.setDoc("live", 1, freshLive);
+    live = freshLive;
+    ctx.setDoc("live", 1, live);
     entries = [
       ...entries,
       {
@@ -323,6 +432,98 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     });
     return { kind: "failed", error: "no_model" };
   }
+
+  let compaction = readCompactionState(live);
+  if (compaction.pendingTaskId !== "") {
+    const task = snapshot.tasks?.[compaction.pendingTaskId];
+    if (task && typeof task.status === "string" && (task.status === "done" || task.status === "failed")) {
+      const finishedId = compaction.pendingTaskId;
+      compaction.pendingTaskId = "";
+      if (task.status === "done") {
+        compaction.consecutiveFailures = 0;
+        const latest = latestCompactionEntry(entries);
+        if (latest !== null && typeof latest.seq === "number") {
+          compaction.lastSuccessSeq = latest.seq;
+        }
+        void finishedId;
+      } else {
+        compaction.consecutiveFailures += 1;
+        if (compaction.consecutiveFailures >= MAX_COMPACTION_CONSECUTIVE_FAILURES) {
+          compaction.disabledByFailures = true;
+          ctx.emit("compaction_disabled", { failures: compaction.consecutiveFailures });
+        }
+      }
+      live = { ...live, compaction };
+      ctx.setDoc("live", 1, live);
+    }
+  }
+
+  const configDoc = docValue(ctx, "x.compaction");
+  const agentDoc = docValue(ctx, "agent");
+  const window = typeof agentDoc.contextWindow === "number"
+    ? agentDoc.contextWindow
+    : typeof configDoc.window === "number" ? configDoc.window : 100000;
+  const budgetCfg = {
+    reserveTokens: typeof configDoc.reserveTokens === "number" ? configDoc.reserveTokens : 0,
+    maxOutputTokens: typeof agentDoc.maxOutputTokens === "number"
+      ? agentDoc.maxOutputTokens
+      : typeof configDoc.maxOutputTokens === "number" ? configDoc.maxOutputTokens : undefined,
+  };
+  const autoThreshold = typeof configDoc.autoCompactThreshold === "number"
+    ? Math.max(0, Math.floor(configDoc.autoCompactThreshold))
+    : autoCompactThreshold(window, budgetCfg);
+  const microThreshold = typeof configDoc.microcompactThreshold === "number"
+    ? Math.max(0, Math.floor(configDoc.microcompactThreshold))
+    : microcompactThreshold(autoThreshold);
+  let estimate = estimateCompactionTokens(entries);
+  if (microThreshold > 0 && estimate > microThreshold) {
+    const existingEdits = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind === "context_edit" && typeof entry.body?.target === "string") {
+        existingEdits.add(entry.body.target as string);
+      }
+    }
+    const plan = planMicrocompact(entries, existingEdits);
+    for (const edit of plan.edits) {
+      ctx.appendEntry("context_edit", { target: edit.target, replacement: edit.replacement });
+    }
+    estimate = Math.max(0, estimate - plan.savingsTokens);
+  }
+  if (!compaction.disabledByFailures && estimate > autoThreshold) {
+    let allowCreate = true;
+    if (compaction.lastSuccessSeq > 0) {
+      const turns = toolTurnsAfterSeq(orderedEntries(ctx), compaction.lastSuccessSeq);
+      if (turns < RAPID_REFILL_TOOL_TURN_THRESHOLD) {
+        compaction.consecutiveRapidRefills += 1;
+        if (compaction.consecutiveRapidRefills >= MAX_CONSECUTIVE_RAPID_REFILLS) {
+          compaction.disabledByFailures = true;
+          allowCreate = false;
+          ctx.emit("compaction_disabled", { rapidRefills: compaction.consecutiveRapidRefills });
+        }
+      } else {
+        compaction.consecutiveRapidRefills = 0;
+      }
+    }
+    if (allowCreate) {
+      const compactId = `t-${nextSeqOf(ctx)}-0`;
+      compaction.pendingTaskId = compactId;
+      live = { ...live, compaction };
+      ctx.setDoc("live", 1, live);
+      ctx.draftOp({
+        op: "task",
+        type: "create",
+        id: compactId,
+        name: "compact",
+        version: "1.0.0",
+        phase: "run",
+        owner: ctx.taskId,
+        checkpoint: {},
+      });
+      return { kind: "waiting", waitingOn: ["task:" + compactId] };
+    }
+  }
+  live = { ...live, compaction };
+  ctx.setDoc("live", 1, live);
   writeRecipe(ctx, entries, cfg, runId);
   return {
     kind: "yield",
