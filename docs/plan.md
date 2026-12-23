@@ -1,10 +1,10 @@
 # Thinking —— C++ + QuickJS 的 durable agent kernel · 计划书
 
 > 状态：计划（待开工）。仓库：本地 `~/projects/dspo/thinking`，发展期直接在 `main` 上开发（无 MR 概念）。
-> 定位：做一个 **C++ + QuickJS 版的 Pi Durable**——通用 durable agent kernel，独立维护；
+> 定位：做一个 **C++ + QuickJS 的 durable agent kernel**——通用、独立维护；
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
 > 在此之前自带 CLI 与轻量 TUI（FTXUI），**在仓库内即可体验完整 agent**，不必等宿主集成。
-> 参考：`@earendil-works/pi-durable` 的公开设计哲学（不是代码）。实现原创，遵守 `AGENTS.md` 的 Clean-Room 隔离墙。
+> 设计出处：语义对齐参考实现的公开文档与行为，实现原创（见 `README.md` 致意与 `AGENTS.md` 出处纪律）；仅在关键决策处引用。
 
 ---
 
@@ -89,7 +89,7 @@
 | `signal` | `{key, name, version, value}` | 具名 typed 信号；读侧取该 key 最新值 |
 | `recipe` | 见 §3.6 | 一次模型请求的 recipe（不可变，按 id 引用） |
 
-**Entry 词汇**（转录的不可变记录）：`user` / `assistant` / `tool_result` / `system` / `reset` / `compaction`（带 `head` 指向保留段第一项）/ `context_edit`（append-only 投影期替换）/ `custom`（不进模型上下文）/ `usage`（只归因不进上下文）/ `recipe_ref`（请求时指向 recipe）。既有 pi 的 entry 词汇在适配器里一一映射（§3.9）。
+**Entry 词汇**（转录的不可变记录）：`user` / `assistant` / `tool_result` / `system` / `reset` / `compaction`（带 `head` 指向保留段第一项）/ `context_edit`（append-only 投影期替换）/ `custom`（不进模型上下文）/ `usage`（只归因不进上下文）/ `recipe_ref`（请求时指向 recipe）。转录是自有词汇；导出见 §3.9。
 
 ### 3.3 文档（Docs，会话的横向状态）
 
@@ -173,14 +173,13 @@ Recipe = { id, seq, model, effort,
 ### 3.8 Fork 与子会话
 
 - 子会话（subagent）= 任务拥有的独立会话（独立日志目录），ownership 记录落父会话日志；重入按 ownership 索引找到同一个孩子。
-- fork = 新日志 + `parent`/`forkedFrom` 指针 + 继承前缀（只读共享到 fork 点，导出时展开为 pi v3 树）；provider 会话身份（用于 prompt cache/会话亲和）随 fork 新建。
+- fork = 新日志 + `parent`/`forkedFrom` 指针 + 继承前缀（只读共享到 fork 点，导出时展开为线性转录）；provider 会话身份（用于 prompt cache/会话亲和）随 fork 新建。
 
-### 3.9 pi v3 适配器
+### 3.9 导出（Export）
 
-- `importPiSession(file) → 日志`：header、id/parentId 树、全部 entry 词汇（compaction / context_edit / branch_summary / custom / custom_message / label / model_change / thinking_level_change / usage / session_info），v1→v3 读迁移在导入期内存计算。
-- `exportPiSession(日志) → pi v3 文件`：从日志投影，不反写在线状态。
-- 往返测试：import → export → import 语义等价（entry 顺序、树形、compaction head、custom）。
-- 兼容旧 `~/.pi` 会话的审阅/导入体验（TUI 的 import 命令）。
+- `exportTranscript(session, format)`：Markdown（人类可读转录）与 JSONL（自有结构，带 schema 版本，供机器处理/调试）；从日志只读投影，不反写在线状态。
+- fork 的前缀展开走同一导出器。
+- **不做任何外部 agent 的会话格式适配器**（见 §9 D7）：不是 durable agent kernel 的职责，且会绑定外部格式的演进。
 
 ---
 
@@ -212,7 +211,7 @@ Recipe = { id, seq, model, effort,
 | **S2** | Task Engine · Signal · Effect Journal | kernel（C++） | 任务状态机/调度/所有权/等待/wake/信号/效应重放/版本闸门 + 测试 |
 | **S3** | Runtime · View · CLI · 最小 TUI | runtime（C++）+ CLI/TUI | 可弃求值池、确定性 step 环境、效应执行器与围栏、宿主通道、会话门面与视图协议、新 CLI、最小 TUI（FTXUI）+ 混沌测试 |
 | **S4** | Extensions & Agent as Tasks · 完整体验 TUI | extensions（TS）+ TUI | 扩展模型与全部内建扩展（generation/tool/coding/codemode/subagent/approvals/…）+ recipe 定理回归 + 完整 TUI 体验 |
-| **S5** | pi v3 适配器 · 收尾 · 发布 v0.1 | adapters + 全仓 | 导入导出、fork/只读视图、跨端构建、文档/CI、TUI 收尾、库消费指南、tag |
+| **S5** | 导出 · 收尾 · 发布 v0.1 | 全仓 | 会话导出、fork/只读视图、跨端构建、文档/CI、TUI 收尾、库消费指南、tag |
 
 ---
 
@@ -281,7 +280,7 @@ Recipe = { id, seq, model, effort,
    - step 调用协议：加载扩展导出的 phase 函数 / tool execute 函数，传（checkpoint, ctx），收 Outcome；序列化与校验；上下文释放后检查无泄漏（`JS_FreeRuntime` gc 断言）。
    - 热更新：registry 快照替换 bundle（内容寻址），运行中任务钉旧版本，由内核闸门处理重入。
 2. `src/runtime/effect/`：
-   - Effect Provider 接口（C++）：`fs`（read/write/edit hashline/grep/glob/ls 等）、`process`（shell exec、进程组、超时、sandbox fence）、`net`（fetch/SSE）、`llm-stream`（三 wire 解析，可复用 Qink 既有 `src/thinking/src/harness/llm/` 的自有实现，自有代码不受 Clean-Room 限制）、`mcp`。
+   - Effect Provider 接口（C++）：`fs`（read/write/edit hashline/grep/glob/ls 等）、`process`（shell exec、进程组、超时、sandbox fence）、`net`（fetch/SSE）、`llm-stream`（三 wire 解析，可复用 Qink 既有 `src/thinking/src/harness/llm/` 的自有实现）、`mcp`。
    - **ExecutionWorld 围栏**：路径白名单 fail-closed、进程/网络权限刻度。
    - 取消/追踪上下文：每 step 的 CancellationToken + TraceID 沿 provider 传递；取消 wait 不取消 work 的 API 区分。
 3. `src/runtime/host/` 与 `src/runtime/clock/`：
@@ -328,25 +327,24 @@ Recipe = { id, seq, model, effort,
 
 ---
 
-### S5 — pi v3 适配器 · 收尾 · 发布 v0.1
+### S5 — 导出 · 收尾 · 发布 v0.1
 
-**目标**：对外可消费的 v0.1 库 + 完整文档与跨端 CI + pi v3 互操作 + TUI 收尾。
+**目标**：对外可消费的 v0.1 库 + 完整文档与跨端 CI + 会话导出 + TUI 收尾。
 
 **范围**
-1. **pi v3 适配器** `src/adapters/pi-v3/`：
-   - import（含 v1→v3 读迁移、compaction/context_edit/custom/label/model_change/thinking_level_change/usage/session_info/树形 branch）与 export（从日志投影）；往返测试与真实旧会话 fixture 导入测试（`~/.pi` 会话）。
-   - TUI 的 `/import`、`/export` 接上。
+1. **会话导出** `src/export/`：
+   - Markdown 转录与 JSONL（自有格式 + schema 版本）；从日志只读投影、不反写；导出确定性（同日志同输出）；TUI 的 `/export` 接上。
 2. **会话门面收尾**：多会话索引（标题、cwd、模型、时间）；`fork`（新日志 + 父指针 + 共享前缀）与子会话只读视图；视图协议性质测试（窗口/缺口/断线/并发写入下只增不改、id 稳定、无重复）。
 3. **库消费指南**（`docs/consumption.md`）：
    - `find_package(thinking CONFIG)` 与 FetchContent 两种方式；目标 `thinking::kernel` / `thinking::runtime`；`THINKING_BUILD_{CLI,TESTS,EXTENSIONS,TUI}` 被消费时默认 OFF。
    - 宿主注入项：会话根目录、扩展搜索路径（含内建 bundle 路径）、模型凭据（宿主注入，库不拥有密钥存储）、时钟。
    - 依赖复用策略：`find_package` 优先，缺才 FetchContent；第三方以 PRIVATE 方式链入并正确 export，避免与宿主的 libuv/simdjson/xxhash/curl target 冲突。
    - 版本分层：库 semver（tag）、日志 `format` 版本、扩展/任务 `name@version`、宿主 JSON 协议版本；升级迁移矩阵。
-4. **TUI 收尾**：多会话管理、导入/导出/fork/resume、任务图与文档检查器、键位帮助与主题；可选脚本模式（`--script` 回放按键做冒烟）。
+4. **TUI 收尾**：多会话管理、导出/fork/resume、任务图与文档检查器、键位帮助与主题；可选脚本模式（`--script` 回放按键做冒烟）。
 5. **工程收尾**：
    - 跨端构建与 CI 配置（macOS / Linux / Windows 11）；ASan/UBSan/TSan 构建；`ctest` 全绿（七条不变量套件）。
    - 文档：`docs/architecture.md`（= 本计划定稿）、`docs/spec/`（日志格式、任务/效应语义、扩展 API、视图协议）、`docs/extension-guide.md`、`docs/adr/`（记录决策）。
-   - 许可证落盘（待负责人拍板；倾向 MIT）+ NOTICE/出处声明（设计哲学参考 pi-durable 公开文档、实现原创）。
+   - 许可证落盘（待负责人拍板；倾向 MIT）；README 致意参考设计并注明实现原创。
    - 打 tag `v0.1.0`。Qink 侧接入是后续独立事项（见 §7）。
 
 **退出条件**：新仓可 `find_package` 消费；`ctest` + sanitizers + 三端构建绿；TUI 可日常使用；v0.1 tag 就绪。
@@ -366,9 +364,9 @@ Recipe = { id, seq, model, effort,
 
 | 区域 | 内容 | 阶段 |
 |---|---|---|
-| 会话列表 | 新建（cwd 可选）/打开/重命名/删除；S5：import/export/fork | S3 / S5 |
+| 会话列表 | 新建（cwd 可选）/打开/重命名/删除；S5：export/fork | S3 / S5 |
 | 转录视图 | 条目窗口（自动 load earlier、缺口提示）、流式文本/思考（live 补丁）、工具卡（参数/输出/错误）、压缩/重置分隔、`effect_uncertain` 卡（重试/跳过） | S3 文本；S4 完整 |
-| Composer | 输入框 + 发送模式（prompt / steer / follow_up）；`/model` `/effort` `/compact` `/access` `/fork` `/rename` `/import` `/export` `/quit` | S3 基础命令；S4 完整 |
+| Composer | 输入框 + 发送模式（prompt / steer / follow_up）；`/model` `/effort` `/compact` `/access` `/fork` `/rename` `/export` `/quit` | S3 基础命令；S4 完整 |
 | 审批/提问卡 | allow / deny；选择题；输入题（prompt-card 语义） | S3 toy；S4 完整 |
 | 子代理 | 名册（状态/任务）+ 只读查看页签（openReadOnly） | S4 |
 | 检查面板 | 任务图（状态 / waitingOn / wakeAt / 所有权树）、文档（live/inbox/usage/approvals/prompt）、recipe 与缓存（bytesHash、cacheRead/Write） | S4 |
@@ -385,7 +383,7 @@ Recipe = { id, seq, model, effort,
 - 公开头：`include/thinking/session.h`（会话门面）、`view.h`（视图协议）、`host.h`（命令/事件通道）、`version.h`。
 - 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking_tui` / `thinking_cli`（可选工具）。
 - 运行期注入：会话根目录、扩展搜索路径、模型凭据、时钟/环境；会话目录布局是契约（§3.1）。
-- 版本：库 semver tag；日志 `format`、文档 `v`、signal/task `version`、宿主协议版本分层；Qink 侧钉精确 tag 并跑消费冒烟（打开 fixture 会话、视图快照、导出 pi v3）。
+- 版本：库 semver tag；日志 `format`、文档 `v`、signal/task `version`、宿主协议版本分层；Qink 侧钉精确 tag 并跑消费冒烟（打开 fixture 会话、视图快照、导出转录）。
 - Qink 切换（不在本仓范围）：删 `src/thinking/` 旧栈、`find_package(thinking)`、`Steer/thinking/*.qml` 改接视图协议由后续前端计划负责。
 
 ---
@@ -394,7 +392,7 @@ Recipe = { id, seq, model, effort,
 
 - 本地仓 `~/projects/dspo/thinking`，直接在 `main` 开发，无 MR/PR 概念；GitHub `dspo/thinking` 以后创建并仅作镜像。
 - 阶段 S1–S5 是验收门；每个阶段退出条件满足后再进入下一阶段。
-- 大块工作可派 subagent（独立 worktree/branch），主 agent 照单验收后合入 `main`；Clean-Room 隔离墙见 `AGENTS.md`。
+- 大块工作可派 subagent（独立 worktree/branch），主 agent 照单验收后合入 `main`；出处与提及纪律见 `AGENTS.md`。
 - 许可证待定；许可与出处声明在 S5 落盘。
 - 依赖（免费商用）：quickjs-ng（MIT）、libuv（MIT）、simdjson（Apache-2.0）、xxhash（BSD-2）、libcurl（curl）、FTXUI（MIT）、esbuild/bun（构建期）、CMake/Ninja。
 
@@ -410,7 +408,7 @@ Recipe = { id, seq, model, effort,
 - D4 效应三类 + `effect_uncertain` 一等结果（atMostOnce 不自动重试）。
 - D5 扩展 `name@version`、会话只存名字、registry 快照进 recipe。
 - D6 fork = 新日志 + 父指针 + 只读共享前缀。
-- D7 pi v3 只做导入/导出适配器。
+- D7 不做外部 agent 会话格式适配器（含 pi 会话格式）；只提供自有导出（Markdown / JSONL）。
 - D8 独立仓、main 直推、无 MR；TUI 用 FTXUI，作为视图协议第一消费方；将来 Qink 以 lib 依赖接入。
 
 待拍板（不阻塞 S1–S2）：
@@ -435,7 +433,7 @@ Recipe = { id, seq, model, effort,
 │  │  ├─ log/ state/ commit/ task/ effect/ signal/ recipe/ registry/ view/
 │  ├─ runtime/                   # C++23 + QuickJS + libuv
 │  │  ├─ js/ effect/ host/ clock/ loop/
-│  ├─ adapters/pi-v3/            # 导入/导出
+│  ├─ export/                    # 会话导出（Markdown / JSONL）
 │  └─ cli/                       # thinking_cli
 ├─ extensions/                   # TS 内建扩展（esbuild → JS bundle）
 │  ├─ generation/ tool/ coding/ codemode/ subagent/ approvals/

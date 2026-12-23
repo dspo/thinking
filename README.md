@@ -15,6 +15,10 @@ C++23 + QuickJS 的 durable agent kernel。
 
 阶段 S1 之前（仅文档）。
 
-## 许可证
+## 许可
 
 待定（待负责人拍板；倾向 MIT，与 QuickJS / libuv / simdjson / xxhash / FTXUI 等依赖的 MIT/BSD 许可兼容）。
+
+## 致意
+
+本项目的设计受 [pi-durable](https://github.com/earendil-works/pi)（`@earendil-works/pi-durable`，Earendil Works，MIT）公开文档所阐述的持久化 agent 运行时理念启发——提交日志、文档、持久任务、typed signal、扩展注册表、提交态视图。实现为原创（C++23 + QuickJS），不含其源码。
