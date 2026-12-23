@@ -124,6 +124,38 @@ async function runTool(ctx: StepCtx): Promise<Outcome> {
         };
       }
     }
+    const defer = record.defer;
+    if (defer && typeof defer === "object") {
+      const deferRecord = defer as Record<string, unknown>;
+      const rawWaiting = deferRecord.waitingOn;
+      if (Array.isArray(rawWaiting)) {
+        const waitingOn = rawWaiting.filter(
+          (item): item is string => typeof item === "string" && item !== "",
+        );
+        if (waitingOn.length > 0) {
+          const baseCheckpoint =
+            ctx.checkpoint && typeof ctx.checkpoint === "object"
+              ? { ...(ctx.checkpoint as Record<string, unknown>) }
+              : { ...originalCheckpoint };
+          const extra =
+            deferRecord.checkpoint && typeof deferRecord.checkpoint === "object"
+              ? (deferRecord.checkpoint as Record<string, unknown>)
+              : {};
+          const mergedCheckpoint = { ...baseCheckpoint, ...extra };
+          let nextLive = liveWithTool(live, callId, name, "waiting", waitingOn);
+          if (nextLive.pendingGate && typeof nextLive.pendingGate === "object") {
+            const gate = nextLive.pendingGate as Record<string, unknown>;
+            if (gate.taskId === ctx.taskId) {
+              const copy: Record<string, unknown> = { ...nextLive };
+              delete copy.pendingGate;
+              nextLive = copy;
+            }
+          }
+          ctx.setDoc("live", 1, nextLive);
+          return { kind: "waiting", waitingOn, checkpoint: mergedCheckpoint };
+        }
+      }
+    }
   }
 
   let result: ToolResult;

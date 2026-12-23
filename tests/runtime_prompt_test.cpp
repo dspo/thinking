@@ -422,10 +422,24 @@ static void testPromptAssemblyAndDeterminism(MockSseServer &server) {
                   "prompt.section_origins_and_hashes");
             if (promptDoc.isObject() && promptDoc.find("tools") != nullptr) {
                 const auto &tools = promptDoc.find("tools")->asArray();
-                check(tools.size() == 8 && tools[0].find("name")->asString() == "Bash" &&
+                const std::vector<std::string> expectedTools = {"Bash",  "Edit",     "Glob",
+                                                                "Grep",  "Ls",       "Read",
+                                                                "Write", "dispatch", "read-image"};
+                std::vector<std::string> toolNames;
+                for (const auto &tool : tools) {
+                    toolNames.push_back(tool.find("name")->asString());
+                }
+                const auto dispatchIt = std::ranges::find_if(tools, [](const Json &tool) {
+                    return tool.find("name") != nullptr &&
+                           tool.find("name")->asString() == "dispatch";
+                });
+                check(tools.size() == 9 && toolNames == expectedTools &&
                           tools[0].find("origin")->asString() == "coding" &&
-                          tools[0].find("hash")->asString().size() == 16,
-                      "prompt.tools_doc_eight_sorted");
+                          tools[0].find("hash")->asString().size() == 16 &&
+                          dispatchIt != tools.end() &&
+                          dispatchIt->find("origin")->asString() == "subagent" &&
+                          dispatchIt->find("hash")->asString().size() == 16,
+                      "prompt.tools_doc_sorted_builtin");
             }
             // recipe 与 prompt doc hash 一致。
             const thinking::kernel::RecipeRecord *latestRecipe = nullptr;

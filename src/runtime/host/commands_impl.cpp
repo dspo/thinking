@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,6 +11,7 @@
 #include "kernel/task/abort.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/view/messages.h"
+#include "runtime/host/execution.h"
 #include "runtime/host/host_context.h"
 #include "runtime/js/registry.h"
 
@@ -380,65 +382,98 @@ std::expected<Json, Error> approvalCommand(HostCommandContext &context, const Js
     return objectOf({{"ok", Json(true)}});
 }
 
+std::expected<void, Error> abortSessionTree(HostCommandContext &context,
+                                            const std::string &sessionId,
+                                            std::set<std::string> &visited) {
+    if (!visited.insert(sessionId).second) return {};
+    std::vector<std::string> children;
+    if (auto ids = context.store->listSessions()) {
+        for (const auto &candidate : *ids) {
+            if (candidate == sessionId) continue;
+            auto ro = context.store->openReadOnly(candidate);
+            if (!ro) continue;
+            const auto metaIt = ro->state().docs.find("meta");
+            if (metaIt == ro->state().docs.end() || !metaIt->second.value.isObject()) continue;
+            const Json *parent = metaIt->second.value.find("parent");
+            if (parent != nullptr && parent->isString() && parent->asString() == sessionId) {
+                children.push_back(candidate);
+            }
+        }
+    }
+    for (const auto &child : children) {
+        auto aborted = abortSessionTree(context, child, visited);
+        if (!aborted) return std::unexpected(aborted.error());
+    }
+    {
+        auto session = context.store->openWritable(sessionId);
+        if (!session) return std::unexpected(session.error());
+        auto &state = session->mutableState();
+        std::vector<std::string> roots;
+        for (const auto &[id, task] : state.tasks) {
+            if (!task.owner && task.status != "done" && task.status != "failed") {
+                roots.push_back(id);
+            }
+        }
+        for (const auto &rootId : roots) {
+            kernel::AbortCoordinator coordinator(
+                &state,
+                [&session](std::vector<kernel::Op> ops) -> std::expected<void, Error> {
+                    auto committed = session->commit(std::move(ops));
+                    if (!committed) return std::unexpected(committed.error());
+                    return {};
+                },
+                [](std::string_view, int, std::function<void()> settled) { settled(); },
+                [&context](std::string_view childId) {
+                    return isSessionTerminal(*context.store, childId);
+                });
+            auto aborted = coordinator.requestAbort(rootId);
+            if (!aborted) return std::unexpected(aborted.error());
+        }
+        if (!roots.empty()) {
+            Json live = Json::object();
+            if (const auto liveIt = session->state().docs.find("live");
+                liveIt != session->state().docs.end() && liveIt->second.value.isObject()) {
+                live = liveIt->second.value;
+            }
+            if (live.isObject()) {
+                auto &liveObj = live.asObject();
+                liveObj.insert_or_assign("status", Json("idle"));
+                liveObj.insert_or_assign("runId", Json(nullptr));
+                liveObj.insert_or_assign("runFailure", Json("aborted"));
+                liveObj.erase("pendingGate");
+                if (const Json *tools = live.find("tools"); tools != nullptr && tools->isArray()) {
+                    Json::Array updated;
+                    for (const auto &tool : tools->asArray()) {
+                        if (tool.isObject()) {
+                            Json copy = tool;
+                            const Json *status = copy.find("status");
+                            if (status != nullptr && status->isString() &&
+                                status->asString() != "done" && status->asString() != "error") {
+                                copy.asObject().insert_or_assign("status", Json("error"));
+                            }
+                            updated.push_back(std::move(copy));
+                        } else {
+                            updated.push_back(tool);
+                        }
+                    }
+                    live.asObject().insert_or_assign("tools", Json(std::move(updated)));
+                }
+                auto liveCommitted =
+                    session->commit({kernel::Op{kernel::DocOp{"live", 1, std::move(live)}}});
+                if (!liveCommitted) return std::unexpected(liveCommitted.error());
+            }
+        }
+        emitAfterCommit(context, sessionId, session->state());
+    }
+    return {};
+}
+
 std::expected<Json, Error> abortCommand(HostCommandContext &context, const Json &args) {
     const std::string sessionId = sessionArg(args);
     if (sessionId.empty()) return std::unexpected(Error{"invalid_args", "session required"});
-    auto session = openWritable(context, sessionId);
-    if (!session) return std::unexpected(session.error());
-    auto &state = session->mutableState();
-    std::vector<std::string> roots;
-    for (const auto &[id, task] : state.tasks) {
-        if (!task.owner && task.status != "done" && task.status != "failed") {
-            roots.push_back(id);
-        }
-    }
-    for (const auto &rootId : roots) {
-        kernel::AbortCoordinator coordinator(
-            &state,
-            [&session](std::vector<kernel::Op> ops) -> std::expected<void, Error> {
-                auto committed = session->commit(std::move(ops));
-                if (!committed) return std::unexpected(committed.error());
-                return {};
-            },
-            [](std::string_view, int, std::function<void()> settled) { settled(); });
-        auto aborted = coordinator.requestAbort(rootId);
-        if (!aborted) return std::unexpected(aborted.error());
-    }
-    if (!roots.empty()) {
-        Json live = Json::object();
-        if (const auto liveIt = session->state().docs.find("live");
-            liveIt != session->state().docs.end() && liveIt->second.value.isObject()) {
-            live = liveIt->second.value;
-        }
-        if (live.isObject()) {
-            auto &liveObj = live.asObject();
-            liveObj.insert_or_assign("status", Json("idle"));
-            liveObj.insert_or_assign("runId", Json(nullptr));
-            liveObj.insert_or_assign("runFailure", Json("aborted"));
-            liveObj.erase("pendingGate");
-            if (const Json *tools = live.find("tools"); tools != nullptr && tools->isArray()) {
-                Json::Array updated;
-                for (const auto &tool : tools->asArray()) {
-                    if (tool.isObject()) {
-                        Json copy = tool;
-                        const Json *status = copy.find("status");
-                        if (status != nullptr && status->isString() &&
-                            status->asString() != "done" && status->asString() != "error") {
-                            copy.asObject().insert_or_assign("status", Json("error"));
-                        }
-                        updated.push_back(std::move(copy));
-                    } else {
-                        updated.push_back(tool);
-                    }
-                }
-                live.asObject().insert_or_assign("tools", Json(std::move(updated)));
-            }
-            auto liveCommitted =
-                session->commit({kernel::Op{kernel::DocOp{"live", 1, std::move(live)}}});
-            if (!liveCommitted) return std::unexpected(liveCommitted.error());
-        }
-    }
-    emitAfterCommit(context, sessionId, session->state());
+    std::set<std::string> visited;
+    auto aborted = abortSessionTree(context, sessionId, visited);
+    if (!aborted) return std::unexpected(aborted.error());
     return objectOf({{"aborted", Json(true)}});
 }
 

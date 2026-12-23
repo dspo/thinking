@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
+#include <filesystem>
 #include <string>
 #include <utility>
 #include <vector>
@@ -378,6 +379,195 @@ std::string callIdOfTask(const SessionState &state, const std::string &taskId) {
     return callId != nullptr && callId->isString() ? callId->asString() : "";
 }
 
+bool isTerminalState(const SessionState &state, bool *okOut = nullptr,
+                     std::string *textOut = nullptr) {
+    bool hasRootGeneration = false;
+    bool rootDone = false;
+    for (const auto &[id, task] : state.tasks) {
+        (void)id;
+        if (task.status == "pending" || task.status == "running" || task.status == "waiting" ||
+            task.status == "sleeping" || task.status == "completing") {
+            return false;
+        }
+        if (task.name == "generation" && !task.owner) {
+            hasRootGeneration = true;
+            if (task.status == "done") rootDone = true;
+        }
+    }
+    if (!hasRootGeneration) return false;
+    if (okOut != nullptr) *okOut = rootDone;
+    if (textOut != nullptr) {
+        std::string text;
+        for (const auto &id : state.entryOrder) {
+            const auto it = state.entries.find(id);
+            if (it == state.entries.end() || it->second.kind != "assistant") continue;
+            text.clear();
+            const Json *message = it->second.body.find("message");
+            const Json *content = message != nullptr ? message->find("content") : nullptr;
+            if (content != nullptr && content->isArray()) {
+                for (const auto &block : content->asArray()) {
+                    if (block.find("type") != nullptr && block.find("type")->asString() == "text" &&
+                        block.find("text") != nullptr) {
+                        text += block.find("text")->asString();
+                    }
+                }
+            }
+        }
+        *textOut = text;
+    }
+    return true;
+}
+
+bool isSessionTerminalStore(const kernel::SessionStore &store, const std::string &sessionId) {
+    auto ro = store.openReadOnly(sessionId);
+    if (!ro) return false;
+    return isTerminalState(ro->state());
+}
+
+std::string subagentSessionId(const std::string &parentSessionId, const std::string &taskId,
+                              const std::string &text) {
+    const std::string digest = kernel::sha256Hex(parentSessionId + ":" + taskId + ":" + text);
+    const std::string hex = digest.substr(0, 32);
+    return hex.substr(0, 8) + "-" + hex.substr(8, 4) + "-7" + hex.substr(13, 3) + "-" +
+           hex.substr(16, 4) + "-" + hex.substr(20, 12);
+}
+
+EffectExecution performSubagentSpawn(HostCommandContext &context, Session &parent,
+                                     const std::string &parentSessionId,
+                                     const std::string &parentTaskId, const Json &args) {
+    const Json *modeArg = args.find("mode");
+    const std::string mode =
+        modeArg != nullptr && modeArg->isString() ? modeArg->asString() : "fresh";
+    const bool background = mode == "background";
+    const bool seeded = mode == "history_seeded";
+    const Json *taskArg = args.find("task");
+    if (taskArg == nullptr || !taskArg->isString() || taskArg->asString().empty()) {
+        return EffectExecution{true, Json::object(), ""};
+    }
+    const std::string text = taskArg->asString();
+    const std::string childId = subagentSessionId(parentSessionId, parentTaskId, text);
+    const std::string childPath = context.store->sessionPath(childId);
+    std::error_code ec;
+    if (!std::filesystem::exists(childPath, ec)) {
+        auto created = context.store->createSession(childId, context.clock->nowMs());
+        if (!created) {
+            return EffectExecution{false, Json(), created.error().message};
+        }
+        auto child = context.store->openWritable(childId);
+        if (!child) return EffectExecution{false, Json(), child.error().message};
+        const Json *parentMeta = nullptr;
+        if (const auto metaIt = parent.state().docs.find("meta");
+            metaIt != parent.state().docs.end() && metaIt->second.value.isObject()) {
+            parentMeta = &metaIt->second.value;
+        }
+        std::string title = "Subagent";
+        std::string cwd = "/";
+        std::string accessMode = "full";
+        std::string approvalMode = "auto";
+        Json::Array writableRoots;
+        if (parentMeta != nullptr) {
+            if (const Json *v = parentMeta->find("title"); v && v->isString())
+                title = v->asString();
+            if (const Json *v = parentMeta->find("cwd"); v && v->isString()) cwd = v->asString();
+            if (const Json *v = parentMeta->find("accessMode"); v && v->isString()) {
+                accessMode = v->asString();
+            }
+            if (const Json *v = parentMeta->find("approvalMode"); v && v->isString()) {
+                approvalMode = v->asString();
+            }
+            if (const Json *v = parentMeta->find("writableRoots"); v && v->isArray()) {
+                writableRoots = v->asArray();
+            }
+        }
+        const Json *nameArg = args.find("name");
+        if (nameArg != nullptr && nameArg->isString() && !nameArg->asString().empty()) {
+            title = nameArg->asString();
+        }
+        Json::Object childMeta{
+            {"sessionId", Json(childId)},
+            {"title", Json(title)},
+            {"cwd", Json(cwd)},
+            {"writableRoots", Json(std::move(writableRoots))},
+            {"accessMode", Json(accessMode)},
+            {"approvalMode", Json(approvalMode)},
+            {"createdAt", Json(context.clock->nowMs())},
+            {"parent", Json(parentSessionId)},
+            {"ownerTaskId", Json(parentTaskId)},
+        };
+        if (seeded && parent.state().head) {
+            childMeta.emplace("forkedFrom", Json(*parent.state().head));
+        } else {
+            childMeta.emplace("forkedFrom", Json(nullptr));
+        }
+        std::vector<Op> ops;
+        ops.emplace_back(kernel::DocOp{"meta", 1, Json(std::move(childMeta))});
+        if (const auto agentIt = parent.state().docs.find("agent");
+            agentIt != parent.state().docs.end() && agentIt->second.value.isObject()) {
+            ops.emplace_back(kernel::DocOp{"agent", 1, agentIt->second.value});
+        }
+        for (const char *docName : {"x.generation.llm", "x.compaction"}) {
+            const auto docIt = parent.state().docs.find(docName);
+            if (docIt != parent.state().docs.end()) {
+                ops.emplace_back(kernel::DocOp{docName, docIt->second.v, docIt->second.value});
+            }
+        }
+        if (seeded) {
+            for (const auto &entryId : parent.state().entryOrder) {
+                const auto entryIt = parent.state().entries.find(entryId);
+                if (entryIt == parent.state().entries.end()) continue;
+                const std::string &kind = entryIt->second.kind;
+                if (kind != "user" && kind != "assistant" && kind != "tool_result") continue;
+                kernel::EntryOp entry;
+                entry.kind = kind;
+                entry.body = entryIt->second.body;
+                ops.emplace_back(entry);
+            }
+        }
+        Json inbox = kernel::arrayOf({objectOf({{"id", Json("inbox-1")},
+                                                {"kind", Json("prompt")},
+                                                {"content", Json(text)},
+                                                {"seq", Json(1)},
+                                                {"state", Json("queued")}})});
+        ops.emplace_back(kernel::DocOp{"inbox", 1, Json(std::move(inbox))});
+        TaskOp create;
+        create.type = "create";
+        create.id = "t-1-0";
+        create.name = "generation";
+        create.version = "1.0.0";
+        create.phase = "prepare";
+        ops.emplace_back(create);
+        auto committed = child->commit(std::move(ops));
+        if (!committed) return EffectExecution{false, Json(), committed.error().message};
+    }
+    Json result = objectOf({{"sessionId", Json(childId)},
+                            {"taskId", Json("t-1-0")},
+                            {"mode", Json(mode)},
+                            {"background", Json(background)}});
+    return EffectExecution{true, std::move(result), ""};
+}
+
+EffectExecution performSubagentRead(HostCommandContext &context, const Json &args) {
+    const Json *sessionArg = args.find("sessionId");
+    if (sessionArg == nullptr || !sessionArg->isString()) {
+        return EffectExecution{false, Json(), "subagent.read sessionId required"};
+    }
+    const std::string childId = sessionArg->asString();
+    auto ro = context.store->openReadOnly(childId);
+    if (!ro) {
+        return EffectExecution{
+            true, objectOf({{"sessionId", Json(childId)}, {"terminal", Json(false)}}), ""};
+    }
+    bool ok = false;
+    std::string text;
+    const bool terminal = isTerminalState(ro->state(), &ok, &text);
+    return EffectExecution{true,
+                           objectOf({{"sessionId", Json(childId)},
+                                     {"terminal", Json(terminal)},
+                                     {"ok", Json(ok)},
+                                     {"text", Json(text)}}),
+                           ""};
+}
+
 EffectExecution performHostEffect(HostCommandContext &context, Session &session,
                                   const std::string &sessionId, const std::string &taskId,
                                   const std::string &kind, const Json &args) {
@@ -451,6 +641,12 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
         }
         return EffectExecution{true, *performed, ""};
     }
+    if (kind == "subagent.spawn") {
+        return performSubagentSpawn(context, session, sessionId, taskId, args);
+    }
+    if (kind == "subagent.read") {
+        return performSubagentRead(context, args);
+    }
     return EffectExecution{false, Json(), "unsupported_effect: " + kind};
 }
 
@@ -472,7 +668,10 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             if (!committed) return std::unexpected(committed.error());
             return {};
         },
-        SchedulerOptions{8, sessionId});
+        SchedulerOptions{8, sessionId},
+        [&store](std::string_view childId) {
+            return isSessionTerminalStore(store, std::string(childId));
+        });
     std::uint64_t beforeSeq = session.state().seq;
     auto requests = scheduler.pump(clock.nowMs());
     if (session.state().seq != beforeSeq) {
@@ -579,6 +778,67 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
 
 }  // namespace
 
+bool isSessionTerminal(const kernel::SessionStore &store, std::string_view sessionId) {
+    return isSessionTerminalStore(store, std::string(sessionId));
+}
+
+bool notifySubagentParents(HostCommandContext &context, kernel::SessionStore &store) {
+    auto ids = store.listSessions();
+    if (!ids) return false;
+    bool progressed = false;
+    for (const auto &childId : *ids) {
+        auto child = store.openReadOnly(childId);
+        if (!child) continue;
+        const auto metaIt = child->state().docs.find("meta");
+        if (metaIt == child->state().docs.end() || !metaIt->second.value.isObject()) continue;
+        const Json *parentArg = metaIt->second.value.find("parent");
+        if (parentArg == nullptr || !parentArg->isString() || parentArg->asString().empty()) {
+            continue;
+        }
+        const std::string parentId = parentArg->asString();
+        bool ok = false;
+        std::string text;
+        if (!isTerminalState(child->state(), &ok, &text)) continue;
+        const Json *ownerArg = metaIt->second.value.find("ownerTaskId");
+        if (ownerArg == nullptr || !ownerArg->isString()) continue;
+        const std::string &ownerTaskId = ownerArg->asString();
+        auto parentRo = store.openReadOnly(parentId);
+        if (!parentRo) continue;
+        const auto ownerIt = parentRo->state().tasks.find(ownerTaskId);
+        if (ownerIt == parentRo->state().tasks.end()) continue;
+        const Json ownerCheckpoint = ownerIt->second.checkpoint.value_or(Json());
+        const Json *mode = ownerCheckpoint.isObject() ? ownerCheckpoint.find("mode") : nullptr;
+        if (mode == nullptr || !mode->isString() || mode->asString() != "background") continue;
+        if (const auto liveIt = parentRo->state().docs.find("live");
+            liveIt != parentRo->state().docs.end() && liveIt->second.value.isObject()) {
+            const Json *failure = liveIt->second.value.find("runFailure");
+            if (failure != nullptr && failure->isString() && failure->asString() == "aborted") {
+                continue;
+            }
+        }
+        const std::string key = "subagent:" + childId;
+        if (parentRo->state().signals.contains(key)) continue;
+        auto parent = store.openWritable(parentId);
+        if (!parent) continue;
+        kernel::SignalOp signal;
+        signal.key = key;
+        signal.name = "subagent";
+        signal.version = 1;
+        signal.value = objectOf({{"ok", Json(ok)}, {"text", Json(text)}});
+        auto committed = parent->commit({Op{signal}});
+        if (!committed) continue;
+        emitAfterCommit(context, parentId, parent->state());
+        context.events->push(objectOf(
+            {{"type", Json("event")},
+             {"session", Json(parentId)},
+             {"name", Json("subagent_finished")},
+             {"payload",
+              objectOf({{"sessionId", Json(childId)}, {"ok", Json(ok)}, {"text", Json(text)}})}}));
+        progressed = true;
+    }
+    return progressed;
+}
+
 bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, Clock &clock,
                       js::JsPool &pool) {
     bool hasTaskDefs = false;
@@ -606,6 +866,7 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
         auto pass = runSessionPass(context, sessionId, store, clock, pool);
         if (pass.progressed) anyProgress = true;
     }
+    if (notifySubagentParents(context, store)) anyProgress = true;
     return anyProgress;
 }
 

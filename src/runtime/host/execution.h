@@ -8,6 +8,8 @@
 
 namespace thinking::runtime {
 
+[[nodiscard]] bool isSessionTerminal(const kernel::SessionStore &store, std::string_view sessionId);
+
 // 一次宿主运行时泵：枚举会话、调度就绪任务、执行扩展 phase、提交 outcome/effect。
 // 返回 true 表示本次有状态推进（调用方应继续泵）。
 [[nodiscard]] bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store,

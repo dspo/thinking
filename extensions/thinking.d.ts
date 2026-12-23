@@ -20,6 +20,7 @@ interface ToolResult {
   output: string | ContentBlock[];
   isError?: boolean;
   details?: unknown;
+  [key: string]: unknown;
 }
 
 type Outcome =
