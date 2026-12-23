@@ -43,6 +43,8 @@ add_library(thinking_kernel STATIC
     src/kernel/task/abort.cpp
     src/kernel/effect/journal.cpp
     src/kernel/signal/signals.cpp
+    src/kernel/signal/sha256.cpp
+    src/kernel/signal/approval_key.cpp
     src/kernel/state/apply.cpp
     src/kernel/state/fold.cpp
     src/kernel/state/serialize.cpp
@@ -177,6 +179,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_effect_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_effect_test)
     add_test(NAME kernel_effect COMMAND kernel_effect_test)
+
+    add_executable(kernel_signal_test tests/kernel_signal_test.cpp)
+    target_link_libraries(kernel_signal_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_signal_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_signal_test)
+    add_test(NAME kernel_signal COMMAND kernel_signal_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
