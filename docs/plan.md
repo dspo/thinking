@@ -319,6 +319,7 @@ Recipe = { id, seq, model, effort,
    - `codemode`：脚本本身是 `codemode@1` 任务；嵌套工具调用是带 key 的效应（journal 重放续跑）；仅剩 parked 调用时脚本 park；虚拟时钟/随机一致。
    - `subagent`：`subagent@1` 任务拥有子会话（独立日志）；dispatch/message/background/history-seeded（继承父前缀共享缓存）；ownership 索引重入找同一孩子；abort 级联。
    - `approvals`（权限）：`beforeTool` gate wrap——需要审批时任务 `waiting` 于 `approval:<digest>`（digest = 工具名+参数+变异路径），决定落 `approvals` 文档 + signal；重启/换版同 key 同决定；Full/Sandbox 两态 + grants 文档 + 提权请求（waiting 等管理者信号）。
+   - `providers/opencode`（已先行搬运）：console（device flow / refresh / user / orgs）、auth_store（opencode v2 SQLite 凭证库 RMW、未知字段保留、ensureFresh 并发去重）、login（事件编排）、catalog（公开目录 → 路由 + 缓存 + models 事件）、usage（Go 用量）、registry、route_auth（credential 引用解析 + `x-opencode-session` 头）、login_ui（TUI 视图状态机）。
    - 其余内建：`compaction`（阈值触发/手动，summary entry + head，唯一前缀重写）、`context_edit` 投影、`spill`/`spill_read`、`tokenmeter`/`pruner`、`warming`、`title`、`mcp`、`skills`/`instructions`、`usage`、`stream-json` 修复、`structured output`（outputSchema）、`todo`（做成扩展）。
 3. **Recipe 渲染器与字节相等**：
    - `render(fold(log), recipe)` 纯函数；每次请求后断言 `bytesHash` 相等（I4）；回归套件含工具增删、system 变更、compaction、retry、steering、resume、fork、模型切换场景。
@@ -372,6 +373,7 @@ Recipe = { id, seq, model, effort,
 | 转录视图 | 条目窗口（自动 load earlier、缺口提示）、**stream Markdown 增量渲染**（标题/列表/表格/行内格式/围栏代码 ANSI 高亮/引用/链接）、流式思考（live 补丁）、工具卡（参数/输出/错误）、压缩/重置分隔、`effect_uncertain` 卡（重试/跳过） | S3 基础流式渲染；S4 完整 |
 | Composer | 输入框 + 发送模式（prompt / steer / follow_up）；`/model` `/effort` `/compact` `/access` `/fork` `/rename` `/export` `/quit` | S3 基础命令；S4 完整 |
 | 审批/提问卡 | allow / deny；选择题；输入题（prompt-card 语义） | S3 toy；S4 完整 |
+| 登录卡（opencode） | form（provider 列表 + API Key 入口）/ code（大号验证码 + 复制 + 打开验证链接 + 取消）/ success / error / cancelled / expired 六态；视图状态机 `extensions/providers/opencode/login_ui.ts`（已搬运，FTXUI 屏幕待 TUI 目标落地） | S4 |
 | 子代理 | 名册（状态/任务）+ 只读查看页签（openReadOnly） | S4 |
 | 检查面板 | 任务图（状态 / waitingOn / wakeAt / 所有权树）、文档（live/inbox/usage/approvals/prompt）、recipe 与缓存（bytesHash、cacheRead/Write） | S4 |
 | 状态栏 | model/effort、run 状态、context tokens、cache 命中、`wakeState`、key 提示 | S3 基础；S4 完整 |
@@ -438,6 +440,8 @@ Recipe = { id, seq, model, effort,
 │  ├─ export/                    # 会话导出（Markdown / JSONL）
 │  └─ cli/                       # thinking_cli
 ├─ extensions/                   # TS 内建扩展（esbuild → JS bundle）
+│  ├─ providers/opencode/        # 已搬运：登录/认证/目录/用量/路由鉴权 + login_ui（TUI 状态机）
+│  ├─ providers/inflight.ts · providers/types.ts · router.ts · effort.ts
 │  ├─ generation/ tool/ coding/ codemode/ subagent/ approvals/
 │  ├─ compaction/ spill/ pruner/ tokenmeter/ warming/ title/ usage/
 │  ├─ mcp/ skills/ instructions/ structured-output/ todo/

@@ -13,7 +13,7 @@ C++23 + QuickJS 的 durable agent kernel。
 
 ## 状态
 
-阶段 S1 之前（已移植：`runtime/textfile` hashline 文本读写套件；opencode 登录与认证集成）。
+阶段 S1 之前（已移植：`runtime/textfile` hashline 文本读写套件；opencode 登录与认证集成 + TUI 登录交互状态机）。进度见 `docs/status.md`。
 
 ## 许可
 
