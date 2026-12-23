@@ -128,6 +128,7 @@ add_library(thinking_runtime STATIC
     src/runtime/js/registry.cpp
     src/runtime/js/bundle.cpp
     src/runtime/js/loader.cpp
+    src/runtime/js/sandbox/codemode.cpp
     src/runtime/effect/fence.cpp
     src/runtime/effect/fs_provider.cpp
     src/runtime/effect/process_provider.cpp
@@ -162,7 +163,8 @@ if(CURL_INCLUDE_DIRS)
 endif()
 target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
 target_compile_definitions(thinking_runtime PRIVATE
-    THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js")
+    THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js"
+    THINKING_SANDBOX_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/sandbox/prelude.js")
 if(THINKING_DEFAULT_BUILTINS_MANIFEST)
     target_compile_definitions(thinking_runtime PRIVATE
         THINKING_DEFAULT_BUILTINS_MANIFEST="${THINKING_DEFAULT_BUILTINS_MANIFEST}")
@@ -544,6 +546,24 @@ if(THINKING_BUILD_TESTS)
         add_dependencies(runtime_subagent_test thinking_extensions)
     endif()
     add_test(NAME runtime_subagent COMMAND runtime_subagent_test)
+
+    add_executable(runtime_codemode_test tests/runtime_codemode_test.cpp)
+    target_link_libraries(runtime_codemode_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_codemode_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_codemode_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_codemode_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_codemode COMMAND runtime_codemode_test)
+
+    add_executable(runtime_spill_test tests/runtime_spill_test.cpp)
+    target_link_libraries(runtime_spill_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_spill_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_spill_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_spill_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_spill COMMAND runtime_spill_test)
 
     add_executable(runtime_commands_test tests/runtime_commands_test.cpp)
     target_link_libraries(runtime_commands_test PRIVATE thinking_runtime)

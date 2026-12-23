@@ -153,17 +153,27 @@ std::expected<Json, Error> Host::submit(const CommandEnvelope &command) {
     if (m_impl->shuttingDown.load()) {
         return std::unexpected(Error{"shutting_down", "host is shutting down"});
     }
+    std::string cancelSession;
+    if (command.cmd == "abort" && command.args.isObject()) {
+        const Json *session = command.args.find("session");
+        if (session == nullptr) session = command.args.find("sessionId");
+        if (session != nullptr && session->isString()) cancelSession = session->asString();
+        m_impl->context.requestAbortCancel(cancelSession);
+    }
     std::scoped_lock lock(m_impl->commandMutex);
     if (m_impl->shuttingDown.load()) {
+        if (!cancelSession.empty()) m_impl->context.clearAbortCancel(cancelSession);
         return std::unexpected(Error{"shutting_down", "host is shutting down"});
     }
     if (command.cmd == "shutdown") {
+        if (!cancelSession.empty()) m_impl->context.clearAbortCancel(cancelSession);
         m_impl->shuttingDown.store(true);
         m_impl->events.close();
         m_impl->stopThread();
         return objectOf({{"ok", Json(true)}});
     }
     auto result = runtime::dispatchHostCommand(m_impl->context, command);
+    if (!cancelSession.empty()) m_impl->context.clearAbortCancel(cancelSession);
     m_impl->notifyRuntime();
     return result;
 }

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 
@@ -30,6 +31,24 @@ struct HostCommandContext {
     std::uint64_t liveSeq = 0;
     std::string hostPlatform;
     std::string hostShell;
+
+    void requestAbortCancel(const std::string &sessionId) {
+        if (sessionId.empty()) return;
+        std::scoped_lock lock(m_cancelMutex);
+        m_abortCancel.insert(sessionId);
+    }
+    void clearAbortCancel(const std::string &sessionId) {
+        std::scoped_lock lock(m_cancelMutex);
+        m_abortCancel.erase(sessionId);
+    }
+    [[nodiscard]] bool abortCancelRequested(const std::string &sessionId) const {
+        std::scoped_lock lock(m_cancelMutex);
+        return m_abortCancel.contains(sessionId);
+    }
+
+private:
+    mutable std::mutex m_cancelMutex;
+    std::set<std::string> m_abortCancel;
 };
 
 [[nodiscard]] std::expected<kernel::Json, kernel::Error> dispatchHostCommand(

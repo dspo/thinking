@@ -188,12 +188,14 @@ async function runTool(ctx: StepCtx): Promise<Outcome> {
   if (after !== undefined) result = toToolResult(after);
 
   const isError = result.isError === true;
-  ctx.appendEntry("tool_result", {
+  const entryBody: Record<string, unknown> = {
     toolUseId: callId,
     name,
     content: result.output,
     isError,
-  });
+  };
+  if (result.details !== undefined) entryBody.details = result.details;
+  ctx.appendEntry("tool_result", entryBody);
   live = liveWithTool(live, callId, name, isError ? "error" : "done");
   if (live.pendingGate && typeof live.pendingGate === "object") {
     const gate = live.pendingGate as Record<string, unknown>;
@@ -204,14 +206,16 @@ async function runTool(ctx: StepCtx): Promise<Outcome> {
     }
   }
   ctx.setDoc("live", 1, live);
+  const resultRecord: Record<string, unknown> = {
+    callId,
+    name,
+    content: result.output,
+    isError,
+  };
+  if (result.details !== undefined) resultRecord.details = result.details;
   return {
     kind: "done",
-    result: {
-      callId,
-      name,
-      content: result.output,
-      isError,
-    },
+    result: resultRecord,
   };
 }
 

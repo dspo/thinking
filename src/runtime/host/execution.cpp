@@ -1,11 +1,13 @@
 #include "runtime/host/execution.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +26,7 @@
 #include "runtime/effect/fs_provider.h"
 #include "runtime/effect/process_provider.h"
 #include "runtime/js/registry.h"
+#include "runtime/js/sandbox/codemode.h"
 #include "runtime/llm/stream.h"
 #include "runtime/textfile/hashline.h"
 
@@ -35,6 +38,9 @@ using kernel::applyOutcome;
 using kernel::EffectCallOptions;
 using kernel::EffectExecution;
 using kernel::EffectJournal;
+using kernel::EffectOp;
+using kernel::EffectRecord;
+using kernel::EffectResult;
 using kernel::Error;
 using kernel::Json;
 using kernel::objectOf;
@@ -90,6 +96,7 @@ Json buildSessionSnapshot(const HostCommandContext &context, const std::string &
     Json snapshot = kernel::stateToJson(state);
     if (snapshot.isObject()) {
         snapshot.asObject().emplace("sessionId", Json(sessionId));
+        snapshot.asObject().emplace("sessionDir", Json(context.store->sessionPath(sessionId)));
         snapshot.asObject().emplace("registry", context.registry.snapshot());
         const char *home = std::getenv("HOME");
         snapshot.asObject().emplace(
@@ -117,8 +124,7 @@ std::expected<void, Error> failTask(Session &session, const std::string &taskId,
     return commitOps(session, {Op{op}});
 }
 
-std::string taskPhaseScript(const Registry &registry, const std::string &taskName,
-                            const std::string &taskVersion, const std::string &phase) {
+std::string buildRegistryContextScript(const Registry &registry) {
     std::string script;
     script.append("const __thinkingDefs = [];\n");
     for (const auto &extension : registry.extensions()) {
@@ -242,6 +248,12 @@ std::string taskPhaseScript(const Registry &registry, const std::string &taskNam
     script.append("  __tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);\n");
     script.append("  return __tools;\n");
     script.append("};\n");
+    return script;
+}
+
+std::string taskPhaseScript(const Registry &registry, const std::string &taskName,
+                            const std::string &taskVersion, const std::string &phase) {
+    std::string script = buildRegistryContextScript(registry);
     script.append("let __thinkingTask = null;\n");
     script.append("for (const def of __thinkingDefs) {\n");
     script.append("  for (const task of (def.tasks || [])) {\n");
@@ -262,6 +274,17 @@ std::string taskPhaseScript(const Registry &registry, const std::string &taskNam
         "if (typeof __thinkingPhaseFn !== 'function') throw new Error('task phase "
         "missing');\n");
     script.append("return await __thinkingPhaseFn(__thinkingCtx, __thinkingCtx.checkpoint);\n");
+    return script;
+}
+
+std::string toolExecutionScript(const Registry &registry, const std::string &toolName,
+                                const Json &args) {
+    std::string script = buildRegistryContextScript(registry);
+    script.append("const __result = await __thinkingCtx.callTool(");
+    script.append(kernel::canonical(Json(toolName)));
+    script.append(", ");
+    script.append(kernel::canonical(args));
+    script.append(");\nreturn { kind: \"done\", result: __result };\n");
     return script;
 }
 
@@ -317,12 +340,17 @@ std::string sessionRunId(const SessionState &state) {
     return runId->asString();
 }
 
-EffectContext makeEffectContext(const Session &session, const std::string &sessionId,
-                                const std::string &taskId) {
+EffectContext makeEffectContext(HostCommandContext &context, const Session &session,
+                                const std::string &sessionId, const std::string &taskId,
+                                std::function<bool()> extraCancelled = {}) {
     EffectContext effectContext;
     effectContext.sessionId = sessionId;
     effectContext.taskId = taskId;
     effectContext.cwd = "/";
+    effectContext.cancelled = [&context, sessionId, extraCancelled = std::move(extraCancelled)]() {
+        if (context.abortCancelRequested(sessionId)) return true;
+        return extraCancelled && extraCancelled();
+    };
     if (const auto it = session.state().docs.find("meta");
         it != session.state().docs.end() && it->second.value.isObject()) {
         const Json &meta = it->second.value;
@@ -568,9 +596,269 @@ EffectExecution performSubagentRead(HostCommandContext &context, const Json &arg
                            ""};
 }
 
+const ToolDefMeta *findRegistryTool(const Registry &registry, std::string_view name) {
+    for (const auto &extension : registry.extensions()) {
+        for (const auto &tool : extension.definition.tools) {
+            if (tool.name == name) return &tool;
+        }
+    }
+    return nullptr;
+}
+
+Json buildToolInfos(const Registry &registry) {
+    struct Entry {
+        std::string name;
+        Json value;
+    };
+    std::vector<Entry> entries;
+    for (const auto &extension : registry.extensions()) {
+        for (const auto &tool : extension.definition.tools) {
+            Json::Array required;
+            for (const auto &item : tool.requirements) required.emplace_back(item);
+            entries.push_back(
+                Entry{tool.name, objectOf({{"name", Json(tool.name)},
+                                           {"origin", Json(extension.name)},
+                                           {"description", Json(tool.description)},
+                                           {"parameters", tool.parameters},
+                                           {"replayClass", Json(tool.replayClass)},
+                                           {"requires", Json(std::move(required))},
+                                           {"readOnly", Json(tool.readOnly)},
+                                           {"requiresApproval", Json(tool.requiresApproval)}})});
+        }
+    }
+    std::ranges::sort(entries, [](const Entry &a, const Entry &b) { return a.name < b.name; });
+    Json::Array out;
+    for (auto &entry : entries) out.push_back(std::move(entry.value));
+    return Json(std::move(out));
+}
+
+Json uncertainToolResult() {
+    return objectOf(
+        {{"output", Json("effect_uncertain")},
+         {"isError", Json(true)},
+         {"details", objectOf({{"uncertain", Json(true)}, {"code", Json("effect_uncertain")}})}});
+}
+
+bool nestedIdentityMatches(const EffectRecord &record, const std::string &toolName,
+                           const std::string &argsDigest, const Json &args) {
+    if (record.hasIntent) {
+        if (record.kind != "tool:" + toolName) return false;
+        if (kernel::canonical(record.args) != kernel::canonical(args)) return false;
+    }
+    if (record.result && record.result->ok) {
+        const Json &value = record.result->value;
+        if (!value.isObject()) return false;
+        const Json *tool = value.find("tool");
+        const Json *digest = value.find("argsDigest");
+        if (tool == nullptr || !tool->isString() || digest == nullptr || !digest->isString()) {
+            return false;
+        }
+        if (tool->asString() != toolName || digest->asString() != argsDigest) return false;
+    }
+    return true;
+}
+
+Json wrapNestedResult(const std::string &toolName, const std::string &argsDigest, Json result) {
+    return objectOf({{"tool", Json(toolName)},
+                     {"argsDigest", Json(argsDigest)},
+                     {"result", std::move(result)}});
+}
+
 EffectExecution performHostEffect(HostCommandContext &context, Session &session,
                                   const std::string &sessionId, const std::string &taskId,
-                                  const std::string &kind, const Json &args) {
+                                  const std::string &effectKey, const std::string &kind,
+                                  const Json &args, js::JsPool *pool,
+                                  std::function<bool()> extraCancelled);
+
+std::expected<Json, Error> performNestedCodemodeTool(
+    HostCommandContext &context, Session &session, const std::string &sessionId,
+    const std::string &outerTaskId, const std::string &outerKey, std::size_t ordinal,
+    const std::string &toolName, const Json &args, js::JsPool *pool,
+    std::chrono::steady_clock::time_point deadline, const std::function<bool()> &hostCancelled) {
+    const ToolDefMeta *meta = findRegistryTool(context.registry, toolName);
+    if (meta == nullptr) {
+        return objectOf(
+            {{"output", Json("codemode tool not found: " + toolName)}, {"isError", Json(true)}});
+    }
+    const std::string argsDigest = kernel::sha256Hex(kernel::canonical(args)).substr(0, 16);
+    const std::string childKey = outerKey + "#" + std::to_string(ordinal);
+    const auto existing = session.state().effects.find(childKey);
+    if (existing != session.state().effects.end()) {
+        const EffectRecord &record = existing->second;
+        if (!nestedIdentityMatches(record, toolName, argsDigest, args)) {
+            return std::unexpected(
+                Error{"codemode_replay_diverged", "codemode replay diverged at " + childKey});
+        }
+        if (record.result) {
+            const EffectResult &result = *record.result;
+            if (result.ok) {
+                if (result.value.isObject()) {
+                    const Json *value = result.value.find("result");
+                    if (value != nullptr) return *value;
+                }
+                return result.value;
+            }
+            if (result.uncertain) return uncertainToolResult();
+            return std::unexpected(
+                Error{result.error.empty() ? "codemode_nested_failed" : result.error,
+                      result.error.empty() ? "codemode nested call failed" : result.error});
+        }
+        if (record.hasIntent && meta->replayClass == "atMostOnce") {
+            EffectOp op;
+            op.phase = "result";
+            op.key = childKey;
+            op.ok = false;
+            op.error = "effect_uncertain";
+            op.uncertain = true;
+            auto committed = session.commit({Op{std::move(op)}});
+            if (!committed) return std::unexpected(committed.error());
+            return uncertainToolResult();
+        }
+    }
+
+    if (meta->replayClass == "atMostOnce") {
+        EffectOp intent;
+        intent.phase = "intent";
+        intent.key = childKey;
+        intent.cls = "atMostOnce";
+        intent.kind = "tool:" + toolName;
+        intent.hasArgs = true;
+        intent.args = args;
+        auto committed = session.commit({Op{std::move(intent)}});
+        if (!committed) return std::unexpected(committed.error());
+    }
+    if (pool == nullptr) {
+        return std::unexpected(Error{"codemode_error", "JS pool unavailable"});
+    }
+    auto cancelled = [deadline, hostCancelled]() {
+        if (hostCancelled && hostCancelled()) return true;
+        return std::chrono::steady_clock::now() >= deadline;
+    };
+    js::JsStepRequest request;
+    request.taskId = outerTaskId;
+    request.sessionId = sessionId;
+    request.phase = "codemode#" + std::to_string(ordinal);
+    request.checkpoint = Json::object();
+    request.sessionSnapshot = buildSessionSnapshot(context, sessionId, session.state());
+    request.nowMs = context.clock->nowMs();
+    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               deadline - std::chrono::steady_clock::now())
+                               .count();
+    request.timeoutMs = std::max<std::int64_t>(1, remaining);
+    request.script = toolExecutionScript(context.registry, toolName, args);
+    js::JsStepCallbacks callbacks;
+    callbacks.effect = [&context, &session, &sessionId, &outerTaskId, &childKey, pool, &cancelled](
+                           const std::string &kind, const Json &effectArgs,
+                           const std::string &) -> Json {
+        const std::string nestedKey = childKey + ":nested";
+        auto effect = performHostEffect(context, session, sessionId, outerTaskId, nestedKey, kind,
+                                        effectArgs, pool, cancelled);
+        if (effect.ok) {
+            return objectOf({{"ok", Json(true)}, {"value", std::move(effect.value)}});
+        }
+        return objectOf({{"ok", Json(false)}, {"error", Json(effect.error)}});
+    };
+    auto step = pool->runStep(request, callbacks);
+    if (cancelled()) {
+        const bool aborted = hostCancelled && hostCancelled();
+        return std::unexpected(Error{aborted ? "aborted" : "timeout",
+                                     aborted ? "codemode cancelled" : "codemode timed out"});
+    }
+    Json toolResult = objectOf({{"output", Json("")}, {"isError", Json(false)}});
+    std::vector<Op> nestedDraftOps;
+    if (!step) {
+        if (step.error().code == "aborted" || step.error().code == "timeout") {
+            return std::unexpected(step.error());
+        }
+        toolResult = objectOf({{"output", Json("codemode tool failed: " + step.error().message)},
+                               {"isError", Json(true)}});
+    } else {
+        nestedDraftOps = std::move(step->draftOps);
+        const Json *resultValue = step->outcome.find("result");
+        if (resultValue != nullptr && resultValue->isObject()) toolResult = *resultValue;
+    }
+    EffectOp resultOp;
+    resultOp.phase = "result";
+    resultOp.key = childKey;
+    resultOp.ok = true;
+    resultOp.hasValue = true;
+    resultOp.value = wrapNestedResult(toolName, argsDigest, toolResult);
+    std::vector<Op> ops;
+    ops.reserve(nestedDraftOps.size() + 1);
+    for (auto &op : nestedDraftOps) ops.push_back(std::move(op));
+    ops.emplace_back(std::move(resultOp));
+    auto committed = session.commit(std::move(ops));
+    if (!committed) return std::unexpected(committed.error());
+    return toolResult;
+}
+
+EffectExecution performCodemodeEffect(HostCommandContext &context, Session &session,
+                                      const std::string &sessionId, const std::string &taskId,
+                                      const std::string &effectKey, const Json &args,
+                                      js::JsPool *pool) {
+    const Json *codeArg = args.find("code");
+    if (codeArg == nullptr || !codeArg->isString() || codeArg->asString().empty()) {
+        return EffectExecution{false, Json(), "code required"};
+    }
+    std::int64_t timeoutMs = 600000;
+    if (const Json *timeoutArg = args.find("timeoutMs");
+        timeoutArg != nullptr && timeoutArg->isInt() && timeoutArg->asInt() > 0) {
+        timeoutMs = std::min<std::int64_t>(timeoutArg->asInt(), 600000);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    Json store = Json::object();
+    if (const auto storeIt = session.state().docs.find("x.codemode.store");
+        storeIt != session.state().docs.end() && storeIt->second.value.isObject()) {
+        store = storeIt->second.value;
+    }
+    auto hostCancelled = [&context, &sessionId]() {
+        return context.abortCancelRequested(sessionId);
+    };
+    js::sandbox::CodemodeRequest request;
+    request.script = codeArg->asString();
+    request.timeoutMs = timeoutMs;
+    request.nowMs = context.clock->nowMs();
+    request.seed = effectKey;
+    request.toolInfos = buildToolInfos(context.registry);
+    request.cancelled = hostCancelled;
+    request.load = [&store](const std::string &key) {
+        if (!store.isObject()) return Json(nullptr);
+        const Json *value = store.find(key);
+        return value == nullptr ? Json(nullptr) : *value;
+    };
+    request.store = [&store](const std::string &key, const Json &value) {
+        if (!store.isObject()) store = Json::object();
+        store.asObject().insert_or_assign(key, value);
+    };
+    std::size_t ordinal = 0;
+    request.callTool = [&context, &session, &sessionId, &taskId, &effectKey, pool, deadline,
+                        &hostCancelled, &ordinal](const std::string &name, const Json &callArgs) {
+        return performNestedCodemodeTool(context, session, sessionId, taskId, effectKey, ordinal++,
+                                         name, callArgs, pool, deadline, hostCancelled);
+    };
+    auto result = js::sandbox::runCodemode(request);
+    if (!result) {
+        std::string error = result.error().code;
+        if (error != "timeout" && error != "aborted" && error != "codemode_replay_diverged" &&
+            !result.error().message.empty()) {
+            error += ": " + result.error().message;
+        }
+        return EffectExecution{false, Json(), std::move(error)};
+    }
+    Json::Array logs;
+    for (const auto &line : result->logs) logs.emplace_back(line);
+    Json value = objectOf({{"output", result->output},
+                           {"calls", result->calls},
+                           {"logs", Json(std::move(logs))},
+                           {"store", std::move(store)}});
+    return EffectExecution{true, std::move(value), ""};
+}
+
+EffectExecution performHostEffect(HostCommandContext &context, Session &session,
+                                  const std::string &sessionId, const std::string &taskId,
+                                  const std::string &effectKey, const std::string &kind,
+                                  const Json &args, js::JsPool *pool,
+                                  std::function<bool()> extraCancelled) {
     if (kind == "llm.stream") {
         const std::string runId = sessionRunId(session.state());
         const llm::LlmStreamProvider provider(
@@ -608,7 +896,8 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
         return EffectExecution{true, objectOf({{"hex", Json(kernel::sha256Hex(text->asString()))}}),
                                ""};
     }
-    EffectContext effectContext = makeEffectContext(session, sessionId, taskId);
+    EffectContext effectContext =
+        makeEffectContext(context, session, sessionId, taskId, std::move(extraCancelled));
     if (kind == "process.exec") {
         const std::string runId = sessionRunId(session.state());
         const std::string callId = callIdOfTask(session.state(), taskId);
@@ -646,6 +935,9 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
     }
     if (kind == "subagent.read") {
         return performSubagentRead(context, args);
+    }
+    if (kind == "codemode.exec") {
+        return performCodemodeEffect(context, session, sessionId, taskId, effectKey, args, pool);
     }
     return EffectExecution{false, Json(), "unsupported_effect: " + kind};
 }
@@ -718,7 +1010,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             }
         }
         js::JsStepCallbacks callbacks;
-        callbacks.effect = [&context, &session, &sessionId, &request, &ordinal](
+        callbacks.effect = [&context, &session, &sessionId, &request, &ordinal, &pool](
                                const std::string &kind, const Json &args,
                                const std::string &cls) -> Json {
             const std::string key = kernel::effectKey(request.taskId, request.phase, ordinal++);
@@ -731,10 +1023,11 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
                     if (!committed) return std::unexpected(committed.error());
                     return {};
                 },
-                [&context, &session, &sessionId, &request](
-                    const std::string &effectKind, const Json &effectArgs, const std::string &) {
-                    return performHostEffect(context, session, sessionId, request.taskId,
-                                             effectKind, effectArgs);
+                [&context, &session, &sessionId, &request, &pool](const std::string &effectKind,
+                                                                  const Json &effectArgs,
+                                                                  const std::string &effectKey) {
+                    return performHostEffect(context, session, sessionId, request.taskId, effectKey,
+                                             effectKind, effectArgs, &pool, {});
                 });
             auto called = journal.call(key, kind, args, options);
             if (!called) {
@@ -751,6 +1044,10 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             return Json(std::move(response));
         };
         auto step = pool.runStep(jsRequest, callbacks);
+        if (context.abortCancelRequested(sessionId)) {
+            result.progressed = false;
+            return result;
+        }
         if (!step) {
             std::string message = step.error().code + ": " + step.error().message;
             auto failed = failTask(session, request.taskId, message, "failed");
@@ -851,6 +1148,7 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
     bool anyProgress = false;
     for (const auto &sessionId : *ids) {
         if (context.readOnlySessions.contains(sessionId)) continue;
+        if (context.abortCancelRequested(sessionId)) continue;
         auto peek = store.openReadOnly(sessionId);
         if (!peek) continue;
         bool hasActiveTask = false;

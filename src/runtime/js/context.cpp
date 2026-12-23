@@ -516,11 +516,13 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
         state.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(limits.timeoutMs);
     }
+    EvalState *const previousState = g_state;
     g_state = &state;
     JS_SetInterruptHandler(guard.rt, interruptHandler, nullptr);
     struct StateReset {
-        ~StateReset() { g_state = nullptr; }
-    } reset;
+        EvalState *previous = nullptr;
+        ~StateReset() { g_state = previous; }
+    } reset{previousState};
 
     installContext(&state);
 
@@ -608,11 +610,13 @@ std::expected<EvalOutput, kernel::Error> evaluateModule(const std::string &sourc
         state.deadline =
             std::chrono::steady_clock::now() + std::chrono::milliseconds(limits.timeoutMs);
     }
+    EvalState *const previousState = g_state;
     g_state = &state;
     JS_SetInterruptHandler(guard.rt, interruptHandler, nullptr);
     struct StateReset {
-        ~StateReset() { g_state = nullptr; }
-    } reset;
+        EvalState *previous = nullptr;
+        ~StateReset() { g_state = previous; }
+    } reset{previousState};
     installContext(&state);
     JSValue moduleResult =
         JS_Eval(guard.ctx, source.c_str(), source.size(), "<module>", JS_EVAL_TYPE_MODULE);
