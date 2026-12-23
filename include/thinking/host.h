@@ -23,6 +23,8 @@ struct HostOptions {
     int runtimeThreads = 1;
     std::vector<std::string> grantedFiles;
     std::map<std::string, std::string> grantedStores;
+    std::string platform;
+    std::string shell;
 };
 
 struct CommandEnvelope {

@@ -53,12 +53,26 @@ interface StepCtx {
     tasks: Record<string, Record<string, unknown>>;
     recipes: Record<string, Record<string, unknown>>;
     registry: { name: string; version: string; hash: string }[];
+    host?: { platform: string; shell: string; home: string };
   };
   hash64(data: string): string;
   sha256(data: string): string;
   tag32(data: string): string;
   draftOp(op: Record<string, unknown>): void;
   callTool(name: string, args: unknown): Promise<ToolResult>;
+  readTextFile(path: string): string | null;
+  listDir(path: string): { name: string; isDir: boolean; size: number }[];
+  renderRegistrySections(): Promise<{ name: string; origin: string; order: number; text: string }[]>;
+  registryTools(): {
+    name: string;
+    origin: string;
+    description: string;
+    parameters: JsonSchema;
+    requires: string[];
+    readOnly: boolean;
+    requiresApproval: boolean;
+    replayClass: string;
+  }[];
   toolInfo(name: string): {
     name: string;
     description: string;
@@ -110,7 +124,7 @@ interface ToolDef {
 interface SectionDef {
   name: string;
   order?: number;
-  render(ctx: { session: SessionSnapshot }): string | undefined;
+  render(ctx: { session: SessionSnapshot; ctx?: StepCtx }): string | undefined | Promise<string | undefined>;
 }
 
 interface SessionSnapshot {

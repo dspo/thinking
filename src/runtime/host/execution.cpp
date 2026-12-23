@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <string>
 #include <utility>
@@ -89,6 +90,12 @@ Json buildSessionSnapshot(const HostCommandContext &context, const std::string &
     if (snapshot.isObject()) {
         snapshot.asObject().emplace("sessionId", Json(sessionId));
         snapshot.asObject().emplace("registry", context.registry.snapshot());
+        const char *home = std::getenv("HOME");
+        snapshot.asObject().emplace(
+            "host",
+            objectOf({{"platform", Json(context.hostPlatform)},
+                      {"shell", Json(context.hostShell)},
+                      {"home", Json(home != nullptr ? std::string(home) : std::string())}}));
     }
     return snapshot;
 }
@@ -182,6 +189,57 @@ std::string taskPhaseScript(const Registry &registry, const std::string &taskNam
     script.append("    next = () => run(__thinkingCtx, payload, inner);\n");
     script.append("  }\n");
     script.append("  return await next();\n");
+    script.append("};\n");
+    script.append("__thinkingCtx.renderRegistrySections = async () => {\n");
+    script.append("  const __sections = [];\n");
+    script.append("  for (const def of __thinkingDefs) {\n");
+    script.append("    for (const section of (def.sections || [])) {\n");
+    script.append(
+        "      if (section && typeof section.name === 'string' && typeof "
+        "section.render === 'function') __sections.push({ def, section });\n");
+    script.append("    }\n");
+    script.append("  }\n");
+    script.append("  __sections.sort((a, b) => {\n");
+    script.append("    const ao = typeof a.section.order === 'number' ? a.section.order : 0;\n");
+    script.append("    const bo = typeof b.section.order === 'number' ? b.section.order : 0;\n");
+    script.append("    if (ao !== bo) return ao - bo;\n");
+    script.append("    if (a.def.name !== b.def.name) return a.def.name < b.def.name ? -1 : 1;\n");
+    script.append(
+        "    return a.section.name < b.section.name ? -1 : a.section.name > b.section.name ? 1 : "
+        "0;\n");
+    script.append("  });\n");
+    script.append("  const __out = [];\n");
+    script.append("  for (const item of __sections) {\n");
+    script.append(
+        "    const text = await item.section.render({ session: __thinkingCtx.session, ctx: "
+        "__thinkingCtx });\n");
+    script.append("    if (typeof text === 'string' && text !== '') {\n");
+    script.append(
+        "      __out.push({ name: item.section.name, origin: item.def.name, order: "
+        "typeof item.section.order === 'number' ? item.section.order : 0, text });\n");
+    script.append("    }\n");
+    script.append("  }\n");
+    script.append("  return __out;\n");
+    script.append("};\n");
+    script.append("__thinkingCtx.registryTools = () => {\n");
+    script.append("  const __tools = [];\n");
+    script.append("  for (const def of __thinkingDefs) {\n");
+    script.append("    for (const tool of (def.tools || [])) {\n");
+    script.append("      if (!tool || typeof tool.name !== 'string') continue;\n");
+    script.append(
+        "      const replay = tool.replay && typeof tool.replay === 'object' ? tool.replay : "
+        "{};\n");
+    script.append(
+        "      __tools.push({ name: tool.name, origin: def.name, description: typeof "
+        "tool.description === 'string' ? tool.description : '', parameters: tool.parameters || {}, "
+        "requires: Array.isArray(tool.requires) ? tool.requires : [], readOnly: tool.readOnly === "
+        "true, "
+        "requiresApproval: tool.requiresApproval === true, replayClass: replay.class || 'pure' "
+        "});\n");
+    script.append("    }\n");
+    script.append("  }\n");
+    script.append("  __tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);\n");
+    script.append("  return __tools;\n");
     script.append("};\n");
     script.append("let __thinkingTask = null;\n");
     script.append("for (const def of __thinkingDefs) {\n");

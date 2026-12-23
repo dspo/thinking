@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -343,6 +344,39 @@ JSValue jsDraftOp(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     return JS_UNDEFINED;
 }
 
+JSValue jsReadTextFile(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    const std::string path = argString(ctx, argc, argv, 0);
+    auto content = kernel::readWholeFile(path);
+    if (!content) return JS_NULL;
+    return JS_NewStringLen(ctx, content->data(), content->size());
+}
+
+JSValue jsListDir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    const std::string path = argString(ctx, argc, argv, 0);
+    std::vector<kernel::Json> entries;
+    std::error_code ec;
+    for (auto it = std::filesystem::directory_iterator(path, ec);
+         it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        const std::string name = it->path().filename().string();
+        std::error_code infoEc;
+        const bool isDir = it->is_directory(infoEc);
+        std::uintmax_t size = 0;
+        if (!isDir) {
+            size = std::filesystem::file_size(it->path(), infoEc);
+            if (infoEc) size = 0;
+        }
+        entries.push_back(
+            kernel::objectOf({{"name", kernel::Json(name)},
+                              {"isDir", kernel::Json(isDir)},
+                              {"size", kernel::Json(static_cast<std::int64_t>(size))}}));
+    }
+    std::ranges::sort(entries, [](const kernel::Json &a, const kernel::Json &b) {
+        return a.find("name")->asString() < b.find("name")->asString();
+    });
+    return jsonToJs(ctx, kernel::Json(std::move(entries)));
+}
+
 JSValue jsDefineExtension(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_UNDEFINED;
     JsVal global(ctx, JS_GetGlobalObject(ctx));
@@ -420,6 +454,8 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "emit", jsEmit, 2);
     defineFunction(ctx, ctxObj.get(), "log", jsLog, 2);
     defineFunction(ctx, ctxObj.get(), "hash64", jsHash64, 1);
+    defineFunction(ctx, ctxObj.get(), "readTextFile", jsReadTextFile, 1);
+    defineFunction(ctx, ctxObj.get(), "listDir", jsListDir, 1);
     defineFunction(ctx, ctxObj.get(), "sha256", jsSha256, 1);
     defineFunction(ctx, ctxObj.get(), "tag32", jsTag32, 1);
     defineFunction(ctx, ctxObj.get(), "draftOp", jsDraftOp, 1);

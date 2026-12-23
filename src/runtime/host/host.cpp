@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -30,6 +31,21 @@ struct Host::Impl {
         context.registry = std::move(registry);
         context.extensionsDir = options.extensionsDir;
         context.builtinsBundlePath = options.builtinsBundlePath;
+        context.hostPlatform = options.platform;
+        if (context.hostPlatform.empty()) {
+#if defined(__APPLE__)
+            context.hostPlatform = "darwin";
+#elif defined(_WIN32)
+            context.hostPlatform = "win32";
+#else
+            context.hostPlatform = "linux";
+#endif
+        }
+        context.hostShell = options.shell;
+        if (context.hostShell.empty()) {
+            const char *shell = std::getenv("SHELL");
+            context.hostShell = shell != nullptr && *shell != '\0' ? shell : "/bin/sh";
+        }
         runtimeThread = std::thread([this] { runtimeLoop(); });
     }
 

@@ -28,6 +28,8 @@ struct HostCommandContext {
     std::string extensionsDir;
     std::string builtinsBundlePath;
     std::uint64_t liveSeq = 0;
+    std::string hostPlatform;
+    std::string hostShell;
 };
 
 [[nodiscard]] std::expected<kernel::Json, kernel::Error> dispatchHostCommand(

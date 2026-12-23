@@ -9,6 +9,14 @@ import {
   RAPID_REFILL_TOOL_TURN_THRESHOLD,
 } from "../../compaction/src/policy.ts";
 import { planMicrocompact } from "../../compaction/src/microcompact.ts";
+import { discoverProjectFiles, formatProjectReinjection } from "../../instructions/src/project_context.ts";
+import {
+  buildPromptState,
+  promptTools,
+  renderToolListForBody,
+  type PromptState,
+} from "./prompt_build.ts";
+import { computeToolDeltas, stableJson } from "./tool_delta.ts";
 
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
@@ -55,6 +63,27 @@ function docValue(ctx: StepCtx, name: string): Record<string, unknown> {
   return envelope && typeof envelope === "object" && !Array.isArray(envelope)
     ? (envelope as Record<string, unknown>)
     : {};
+}
+
+function readPromptState(live: Record<string, unknown>): PromptState | null {
+  const raw = live.promptState;
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.systemText !== "string") return null;
+  if (!Array.isArray(record.sections) || !Array.isArray(record.tools)) return null;
+  return {
+    sections: record.sections as PromptState["sections"],
+    tools: record.tools as PromptState["tools"],
+    systemText: record.systemText,
+    toolDeltas: Array.isArray(record.toolDeltas) ? (record.toolDeltas as Record<string, unknown>[]) : [],
+    knownTools: record.knownTools && typeof record.knownTools === "object"
+      ? (record.knownTools as Record<string, string>)
+      : {},
+    lastReinjectedCompactionId: typeof record.lastReinjectedCompactionId === "string"
+      ? record.lastReinjectedCompactionId
+      : "",
+    pendingReinject: typeof record.pendingReinject === "string" ? record.pendingReinject : "",
+  };
 }
 
 function docArray(ctx: StepCtx, name: string): unknown[] {
@@ -189,14 +218,25 @@ function llmConfig(ctx: StepCtx): LlmConfig {
   return { url, wire, model, provider, effort, headers };
 }
 
-function renderBody(cfg: LlmConfig, entries: SnapshotEntry[]): string {
-  return JSON.stringify({
+function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: PromptState): string {
+  const messages: unknown[] = requestMessages(entries);
+  if (promptState.toolDeltas.length > 0) {
+    messages.push({ role: "assistant", content: promptState.toolDeltas });
+  }
+  if (promptState.pendingReinject !== "") {
+    messages.push({ role: "user", content: promptState.pendingReinject });
+  }
+  const payload: Record<string, unknown> = {
     model: cfg.model,
     max_tokens: DEFAULT_MAX_TOKENS,
     stream: true,
-    system: PREAMBLE_TEXT,
-    messages: requestMessages(entries),
-  });
+    system: promptState.systemText,
+    messages,
+  };
+  if (promptState.tools.length > 0) {
+    payload.tools = renderToolListForBody(promptState.tools);
+  }
+  return stableJson(payload);
 }
 
 function nextSeqOf(ctx: StepCtx): number {
@@ -208,16 +248,16 @@ function writeRecipe(
   entries: SnapshotEntry[],
   cfg: LlmConfig,
   runId: string,
+  promptState: PromptState,
 ): string {
   if (cfg.url === "") return "";
-  const body = renderBody(cfg, entries);
+  const body = renderBody(cfg, entries, promptState);
   const bodyHash = ctx.hash64(body);
-  const sectionHash = ctx.hash64(PREAMBLE_TEXT);
   const snapshot = snapshotOf(ctx);
   const seq = nextSeqOf(ctx);
   const recipeId = `r-${seq}-0`;
-  const sections = [{ name: "preamble", hash: sectionHash }];
-  const tools: unknown[] = [];
+  const sections = promptState.sections.map((section) => ({ name: section.name, hash: section.hash }));
+  const tools = promptState.tools.map((tool) => ({ name: tool.name, hash: tool.hash }));
   ctx.draftOp({
     op: "recipe",
     v: 1,
@@ -227,7 +267,7 @@ function writeRecipe(
     effort: cfg.effort,
     sections,
     tools,
-    toolDeltas: [],
+    toolDeltas: promptState.toolDeltas,
     cacheBreakpoints: ["system-end", "tools-last", "last-user-end"],
     contextHead: null,
     registrySnapshot: Array.isArray(snapshot.registry) ? snapshot.registry : [],
@@ -237,8 +277,16 @@ function writeRecipe(
   });
   ctx.setDoc("prompt", 1, {
     recipeId,
-    sections: [{ name: "preamble", origin: "builtin", hash: sectionHash }],
-    tools: [],
+    sections: promptState.sections.map((section) => ({
+      name: section.name,
+      origin: section.origin,
+      hash: section.hash,
+    })),
+    tools: promptState.tools.map((tool) => ({
+      name: tool.name,
+      origin: tool.origin,
+      hash: tool.hash,
+    })),
     missing: [],
   });
   void runId;
@@ -382,12 +430,14 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     runId = "run-" + ctx.sha256(`${ctx.sessionId}:${Number(snapshot.seq ?? 0)}`).slice(0, 8);
     ctx.appendEntry("user", { message: { role: "user", content: text } });
     ctx.setDoc("inbox", 1, inbox);
+    const freshPrompt = await buildPromptState(ctx);
     const freshLive: Record<string, unknown> = {
       ...live,
       runId,
       status: "running",
       tools: [],
       compaction: initialCompactionState(),
+      promptState: freshPrompt,
     };
     delete freshLive.runFailure;
     delete freshLive.pendingGate;
@@ -422,6 +472,27 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     if (inboxChanged) ctx.setDoc("inbox", 1, inbox);
   }
 
+  if (runId !== "" && readPromptState(live) === null) {
+    const built = await buildPromptState(ctx);
+    live = { ...live, promptState: built };
+    ctx.setDoc("live", 1, live);
+  }
+  let promptState = readPromptState(live);
+  if (promptState === null) {
+    promptState = await buildPromptState(ctx);
+    live = { ...live, promptState };
+  }
+  const currentTools = promptTools(ctx);
+  const delta = computeToolDeltas(promptState.knownTools, currentTools);
+  if (delta.blocks.length > 0) {
+    promptState = {
+      ...promptState,
+      knownTools: delta.knownTools,
+      toolDeltas: [...promptState.toolDeltas, ...delta.blocks],
+    };
+    live = { ...live, promptState };
+    ctx.setDoc("live", 1, live);
+  }
   if (cfg.url === "") {
     ctx.setDoc("live", 1, {
       ...live,
@@ -458,6 +529,25 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     }
   }
 
+  if (compaction.pendingTaskId === "") {
+    const latest = latestCompactionEntry(orderedEntries(ctx));
+    if (latest !== null && typeof latest.id === "string" &&
+        promptState.lastReinjectedCompactionId !== latest.id) {
+      const files = discoverProjectFiles(ctx);
+      const text = formatProjectReinjection(files);
+      if (text !== undefined) {
+        promptState = {
+          ...promptState,
+          pendingReinject: text,
+          lastReinjectedCompactionId: latest.id,
+        };
+      } else {
+        promptState = { ...promptState, lastReinjectedCompactionId: latest.id };
+      }
+      live = { ...live, promptState };
+      ctx.setDoc("live", 1, live);
+    }
+  }
   const configDoc = docValue(ctx, "x.compaction");
   const agentDoc = docValue(ctx, "agent");
   const window = typeof agentDoc.contextWindow === "number"
@@ -507,7 +597,7 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     if (allowCreate) {
       const compactId = `t-${nextSeqOf(ctx)}-0`;
       compaction.pendingTaskId = compactId;
-      live = { ...live, compaction };
+      live = { ...live, compaction, promptState };
       ctx.setDoc("live", 1, live);
       ctx.draftOp({
         op: "task",
@@ -522,9 +612,9 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
       return { kind: "waiting", waitingOn: ["task:" + compactId] };
     }
   }
-  live = { ...live, compaction };
+  live = { ...live, compaction, promptState };
   ctx.setDoc("live", 1, live);
-  writeRecipe(ctx, entries, cfg, runId);
+  writeRecipe(ctx, entries, cfg, runId, promptState);
   return {
     kind: "yield",
     nextPhase: "request",
@@ -545,15 +635,24 @@ function nextRequestEffectBase(ctx: StepCtx): number {
 }
 
 async function request(ctx: StepCtx): Promise<Outcome> {
-  const live = docValue(ctx, "live");
+  let live = docValue(ctx, "live");
   const cfg = llmConfig(ctx);
+  let promptState = readPromptState(live);
+  if (promptState === null) {
+    promptState = await buildPromptState(ctx);
+    live = { ...live, promptState };
+  }
   const runId = typeof live.runId === "string" ? live.runId : "";
   if (runId === "" || cfg.url === "") {
     ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "no_model" });
     return { kind: "failed", error: "no_model" };
   }
   const recipe = latestRecipe(ctx);
-  const body = renderBody(cfg, orderedEntries(ctx));
+  const body = renderBody(cfg, orderedEntries(ctx), promptState);
+  if (promptState.pendingReinject !== "") {
+    promptState = { ...promptState, pendingReinject: "" };
+    live = { ...live, promptState };
+  }
   const bodyHash = ctx.hash64(body);
   const recipeHash = recipe && typeof recipe.bodyHash === "string" ? recipe.bodyHash : "";
   if (recipeHash !== "" && recipeHash !== bodyHash) {
