@@ -56,6 +56,7 @@ interface StepCtx {
   };
   hash64(data: string): string;
   sha256(data: string): string;
+  tag32(data: string): string;
   draftOp(op: Record<string, unknown>): void;
   callTool(name: string, args: unknown): Promise<ToolResult>;
   toolInfo(name: string): {

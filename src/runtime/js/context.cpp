@@ -16,6 +16,7 @@
 #include "kernel/common/io.h"
 #include "kernel/signal/sha256.h"
 #include "runtime/js/modules/modules.h"
+#include "runtime/textfile/hashline.h"
 
 namespace thinking::runtime::js {
 
@@ -328,6 +329,11 @@ JSValue jsSha256(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     return JS_NewString(ctx, kernel::sha256Hex(text).c_str());
 }
 
+JSValue jsTag32(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    const std::string text = argString(ctx, argc, argv, 0);
+    return JS_NewString(ctx, thinking::edit::Tag(text).c_str());
+}
+
 JSValue jsDraftOp(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (g_state == nullptr) return JS_UNDEFINED;
     const kernel::Json arg = argJson(ctx, argc, argv, 0);
@@ -415,6 +421,7 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "log", jsLog, 2);
     defineFunction(ctx, ctxObj.get(), "hash64", jsHash64, 1);
     defineFunction(ctx, ctxObj.get(), "sha256", jsSha256, 1);
+    defineFunction(ctx, ctxObj.get(), "tag32", jsTag32, 1);
     defineFunction(ctx, ctxObj.get(), "draftOp", jsDraftOp, 1);
     defineFunction(ctx, ctxObj.get(), "__setTimeout", jsSetTimeout, 3);
     defineFunction(ctx, global.get(), "__engine_effect", jsEngineEffect, 3);

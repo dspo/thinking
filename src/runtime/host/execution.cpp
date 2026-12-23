@@ -10,6 +10,7 @@
 
 #include "kernel/common/hash.h"
 #include "kernel/common/ids.h"
+#include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/effect/journal.h"
 #include "kernel/signal/sha256.h"
@@ -18,8 +19,11 @@
 #include "kernel/task/catalog.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/task/step.h"
+#include "runtime/effect/fs_provider.h"
+#include "runtime/effect/process_provider.h"
 #include "runtime/js/registry.h"
 #include "runtime/llm/stream.h"
+#include "runtime/textfile/hashline.h"
 
 namespace thinking::runtime {
 
@@ -254,6 +258,68 @@ std::string sessionRunId(const SessionState &state) {
     return runId->asString();
 }
 
+EffectContext makeEffectContext(const Session &session, const std::string &sessionId,
+                                const std::string &taskId) {
+    EffectContext effectContext;
+    effectContext.sessionId = sessionId;
+    effectContext.taskId = taskId;
+    effectContext.cwd = "/";
+    if (const auto it = session.state().docs.find("meta");
+        it != session.state().docs.end() && it->second.value.isObject()) {
+        const Json &meta = it->second.value;
+        if (const Json *cwd = meta.find("cwd"); cwd != nullptr && cwd->isString()) {
+            effectContext.cwd = cwd->asString();
+        }
+        if (const Json *mode = meta.find("accessMode"); mode != nullptr && mode->isString()) {
+            effectContext.accessMode = mode->asString();
+        }
+        if (const Json *roots = meta.find("writableRoots"); roots != nullptr && roots->isArray()) {
+            for (const auto &root : roots->asArray()) {
+                if (root.isString()) effectContext.writableRoots.push_back(root.asString());
+            }
+        }
+    }
+    return effectContext;
+}
+
+void syncTextfileSnapshots(const SessionState &state) {
+    auto &store = thinking::edit::SnapshotStore::Instance();
+    store.Reset();
+    const auto it = state.docs.find("textfile");
+    if (it == state.docs.end() || !it->second.value.isObject()) return;
+    for (const auto &[path, raw] : it->second.value.asObject()) {
+        if (!raw.isObject()) continue;
+        auto content = kernel::readWholeFile(path);
+        if (!content) continue;
+        const Json *provenance = raw.find("provenance");
+        const Json *seen = raw.find("seen");
+        std::vector<std::size_t> lines;
+        if (seen != nullptr && seen->isArray()) {
+            for (const auto &item : seen->asArray()) {
+                if (item.isInt() && item.asInt() > 0) {
+                    lines.push_back(static_cast<std::size_t>(item.asInt()));
+                }
+            }
+        }
+        if (provenance != nullptr && provenance->isString() &&
+            provenance->asString() == "authored") {
+            (void)store.RecordWritten(path, *content);
+        } else {
+            const std::string tag = store.RecordText(path, *content, lines);
+            store.RecordSeenLines(path, tag, lines);
+        }
+    }
+}
+
+std::string callIdOfTask(const SessionState &state, const std::string &taskId) {
+    const auto it = state.tasks.find(taskId);
+    if (it == state.tasks.end()) return "";
+    const Json checkpoint = it->second.checkpoint.value_or(Json());
+    if (!checkpoint.isObject()) return "";
+    const Json *callId = checkpoint.find("callId");
+    return callId != nullptr && callId->isString() ? callId->asString() : "";
+}
+
 EffectExecution performHostEffect(HostCommandContext &context, Session &session,
                                   const std::string &sessionId, const std::string &taskId,
                                   const std::string &kind, const Json &args) {
@@ -293,6 +359,39 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
         }
         return EffectExecution{true, objectOf({{"hex", Json(kernel::sha256Hex(text->asString()))}}),
                                ""};
+    }
+    EffectContext effectContext = makeEffectContext(session, sessionId, taskId);
+    if (kind == "process.exec") {
+        const std::string runId = sessionRunId(session.state());
+        const std::string callId = callIdOfTask(session.state(), taskId);
+        ProcessProvider provider(
+            [&context, &sessionId, runId, callId](std::string_view stream, std::string_view chunk) {
+                if (callId.empty() || stream != "stdout" || chunk.empty()) return;
+                Json delta = objectOf(
+                    {{"target", Json("tools." + callId + ".output")}, {"append", Json(chunk)}});
+                Json event = objectOf({{"type", Json("live.patch")},
+                                       {"session", Json(sessionId)},
+                                       {"runId", Json(runId)},
+                                       {"seq", Json(static_cast<std::int64_t>(++context.liveSeq))},
+                                       {"deltas", Json(Json::Array{std::move(delta)})},
+                                       {"committed", Json(false)}});
+                context.events->push(std::move(event));
+            });
+        auto performed = provider.perform(kind, args, effectContext);
+        if (!performed) {
+            return EffectExecution{false, Json(),
+                                   performed.error().code + ": " + performed.error().message};
+        }
+        return EffectExecution{true, *performed, ""};
+    }
+    if (kind.starts_with("fs.")) {
+        FsProvider provider;
+        auto performed = provider.perform(kind, args, effectContext);
+        if (!performed) {
+            return EffectExecution{false, Json(),
+                                   performed.error().code + ": " + performed.error().message};
+        }
+        return EffectExecution{true, *performed, ""};
     }
     return EffectExecution{false, Json(), "unsupported_effect: " + kind};
 }
@@ -343,6 +442,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             emitAfterCommit(context, sessionId, session.state());
             continue;
         }
+        if (request.name == "tool") syncTextfileSnapshots(session.state());
         js::JsStepRequest jsRequest;
         jsRequest.taskId = request.taskId;
         jsRequest.sessionId = sessionId;
