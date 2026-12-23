@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S3 进行中 —— T3.1–T3.5 已提交，下一任务为 T3.6 net provider；详见 `docs/handoff/S3.md`。
+> 未完成点（handoff）：S3 进行中 —— T3.1–T3.6 已提交，下一任务为 T3.7 llm-stream 核心；详见 `docs/handoff/S3.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
