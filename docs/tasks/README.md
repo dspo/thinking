@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S4 进行中 —— T4.0–T4.1 已提交，下一任务为 T4.2 `tool` 任务与 `approvals`；详见 `docs/handoff/S4.md`。
+> 未完成点（handoff）：S4 进行中 —— T4.0–T4.2 已提交，下一任务为 T4.3 inbox 队列与 abort 接线；详见 `docs/handoff/S4.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
@@ -74,7 +74,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 ### S4（`docs/tasks/S4.md`）
 - [x] T4.0 扩展构建/注册表/加载/热更新
 - [x] T4.1 `generation` 基础循环（mock SSE）
-- [ ] T4.2 `tool` 任务 + `approvals`
+- [x] T4.2 `tool` 任务 + `approvals`
 - [ ] T4.3 inbox 队列（prompt/steer/follow_up）+ abort 接线
 - [ ] T4.4 `coding` 工具 + textfile doc + todo 虚拟句柄
 - [ ] T4.5 `compaction`（阈值/microcompact/摘要/熔断）

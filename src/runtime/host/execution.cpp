@@ -105,30 +105,100 @@ std::expected<void, Error> failTask(Session &session, const std::string &taskId,
     return commitOps(session, {Op{op}});
 }
 
-std::string taskPhaseScript(const std::string &source, const std::string &taskName,
+std::string taskPhaseScript(const Registry &registry, const std::string &taskName,
                             const std::string &taskVersion, const std::string &phase) {
-    std::string script = source;
+    std::string script;
+    script.append("const __thinkingDefs = [];\n");
+    for (const auto &extension : registry.extensions()) {
+        script.append("globalThis.__thinkingCapturedDefinition = undefined;\n");
+        script.append("(() => {\n");
+        script.append(extension.source);
+        script.append(
+            "\n;const __thinkingOne = (typeof __thinkingExtension !== \"undefined\" && "
+            "__thinkingExtension && __thinkingExtension.default) ? "
+            "__thinkingExtension.default : globalThis.__thinkingCapturedDefinition;\n");
+        script.append("if (__thinkingOne) __thinkingDefs.push(__thinkingOne);\n");
+        script.append("})();\n");
+    }
+    script.append("const __thinkingCtx = globalThis.ctx;\n");
+    script.append("const __thinkingFindTool = (name) => {\n");
+    script.append("  for (const def of __thinkingDefs) {\n");
     script.append(
-        "\n;const __thinkingMod = (typeof __thinkingExtension !== \"undefined\") ? "
-        "__thinkingExtension : globalThis.__thinkingExtension;\n");
+        "    for (const tool of (def.tools || [])) { if (tool && tool.name === name) "
+        "return tool; }\n");
+    script.append("  }\n");
+    script.append("  return null;\n");
+    script.append("};\n");
+    script.append("__thinkingCtx.callTool = async (name, args) => {\n");
+    script.append("  const tool = __thinkingFindTool(name);\n");
     script.append(
-        "const __thinkingDef = (__thinkingMod && __thinkingMod.default) ? "
-        "__thinkingMod.default : globalThis.__thinkingCapturedDefinition;\n");
-    script.append("if (!__thinkingDef) throw new Error(\"extension definition missing\");\n");
+        "  if (!tool || typeof tool.execute !== 'function') throw new Error('tool "
+        "not found: ' + name);\n");
+    script.append("  try {\n");
+    script.append("    const result = await tool.execute(args, __thinkingCtx);\n");
+    script.append("    if (result === undefined || result === null) return { output: '' };\n");
+    script.append("    if (typeof result === 'string') return { output: result };\n");
+    script.append("    return result;\n");
+    script.append("  } catch (err) {\n");
+    script.append("    const message = err && err.message ? err.message : String(err);\n");
+    script.append("    return { output: message, isError: true };\n");
+    script.append("  }\n");
+    script.append("};\n");
+    script.append("__thinkingCtx.toolInfo = (name) => {\n");
+    script.append("  const tool = __thinkingFindTool(name);\n");
+    script.append("  if (!tool) return null;\n");
     script.append(
-        "const __thinkingTask = (__thinkingDef.tasks || []).find((t) => t && t.name === ");
+        "  return { name: tool.name, description: tool.description || '', readOnly: "
+        "tool.readOnly === true, requiresApproval: tool.requiresApproval === true, "
+        "requires: Array.isArray(tool.requires) ? tool.requires : [] };\n");
+    script.append("};\n");
+    script.append("__thinkingCtx.toolPaths = (name, args) => {\n");
+    script.append("  const tool = __thinkingFindTool(name);\n");
+    script.append("  if (!tool || typeof tool.mutatesThroughPaths !== 'function') return [];\n");
+    script.append("  try {\n");
+    script.append("    const raw = tool.mutatesThroughPaths(args);\n");
+    script.append("    if (!Array.isArray(raw)) return [];\n");
+    script.append(
+        "    return Array.from(new Set(raw.filter((x) => typeof x === 'string'))).sort();\n");
+    script.append("  } catch (err) { return []; }\n");
+    script.append("};\n");
+    script.append("__thinkingCtx.runWraps = async (target, hook, payload, finalFn) => {\n");
+    script.append("  const wraps = [];\n");
+    script.append("  for (const def of __thinkingDefs) {\n");
+    script.append("    for (const wrap of (def.wraps || [])) {\n");
+    script.append(
+        "      if (wrap && wrap.target === target && wrap.hook === hook && typeof "
+        "wrap.run === 'function') wraps.push(wrap.run);\n");
+    script.append("    }\n");
+    script.append("  }\n");
+    script.append("  let next = finalFn;\n");
+    script.append("  for (let i = wraps.length - 1; i >= 0; --i) {\n");
+    script.append("    const run = wraps[i];\n");
+    script.append("    const inner = next;\n");
+    script.append("    next = () => run(__thinkingCtx, payload, inner);\n");
+    script.append("  }\n");
+    script.append("  return await next();\n");
+    script.append("};\n");
+    script.append("let __thinkingTask = null;\n");
+    script.append("for (const def of __thinkingDefs) {\n");
+    script.append("  for (const task of (def.tasks || [])) {\n");
+    script.append("    if (task && task.name === ");
     script.append(kernel::canonical(Json(taskName)));
-    script.append(" && t.version === ");
+    script.append(" && task.version === ");
     script.append(kernel::canonical(Json(taskVersion)));
-    script.append(");\n");
-    script.append("if (!__thinkingTask) throw new Error(\"task definition missing\");\n");
-    script.append("const __thinkingPhaseFn = __thinkingTask.phases && __thinkingTask.phases[");
+    script.append(") __thinkingTask = task;\n");
+    script.append("  }\n");
+    script.append("}\n");
+    script.append("if (!__thinkingTask) throw new Error('task definition missing');\n");
+    script.append(
+        "const __thinkingPhaseFn = __thinkingTask.phases && "
+        "__thinkingTask.phases[");
     script.append(kernel::canonical(Json(phase)));
     script.append("];\n");
     script.append(
-        "if (typeof __thinkingPhaseFn !== \"function\") throw new Error(\"task phase "
-        "missing\");\n");
-    script.append("return await __thinkingPhaseFn(globalThis.ctx, globalThis.ctx.checkpoint);\n");
+        "if (typeof __thinkingPhaseFn !== 'function') throw new Error('task phase "
+        "missing');\n");
+    script.append("return await __thinkingPhaseFn(__thinkingCtx, __thinkingCtx.checkpoint);\n");
     return script;
 }
 
@@ -282,8 +352,14 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         jsRequest.sessionSnapshot = buildSessionSnapshot(context, sessionId, session.state());
         jsRequest.nowMs = clock.nowMs();
         jsRequest.script =
-            taskPhaseScript(extension->source, request.name, request.version, request.phase);
+            taskPhaseScript(context.registry, request.name, request.version, request.phase);
         std::size_t ordinal = 0;
+        if (request.checkpoint && request.checkpoint->isObject()) {
+            if (const Json *base = request.checkpoint->find("effectBase");
+                base != nullptr && base->isInt() && base->asInt() >= 0) {
+                ordinal = static_cast<std::size_t>(base->asInt());
+            }
+        }
         js::JsStepCallbacks callbacks;
         callbacks.effect = [&context, &session, &sessionId, &request, &ordinal](
                                const std::string &kind, const Json &args,

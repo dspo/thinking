@@ -26,6 +26,7 @@ interface SessionSnapshot {
   docs?: Record<string, DocEnvelope | unknown>;
   tasks?: Record<string, Record<string, unknown>>;
   recipes?: Record<string, Record<string, unknown>>;
+  effects?: Record<string, unknown>;
   registry?: { name: string; version: string; hash: string }[];
 }
 
@@ -86,15 +87,70 @@ function messageText(body: Record<string, unknown> | undefined): string {
   return parts.join("");
 }
 
-function requestMessages(entries: SnapshotEntry[]): { role: string; content: string }[] {
-  const messages: { role: string; content: string }[] = [];
-  for (const entry of entries) {
-    if (entry.kind === "user" || entry.kind === "assistant") {
+interface WireMessage {
+  role: string;
+  content: unknown;
+}
+
+function requestMessages(entries: SnapshotEntry[]): WireMessage[] {
+  const messages: WireMessage[] = [];
+  let index = 0;
+  while (index < entries.length) {
+    const entry = entries[index];
+    if (entry.kind === "user") {
       const text = messageText(entry.body);
-      if (text !== "") {
-        messages.push({ role: entry.kind === "user" ? "user" : "assistant", content: text });
-      }
+      if (text !== "") messages.push({ role: "user", content: text });
+      index += 1;
+      continue;
     }
+    if (entry.kind === "assistant") {
+      const content = entry.body?.message && typeof entry.body.message === "object"
+        ? (entry.body.message as Record<string, unknown>).content
+        : undefined;
+      if (typeof content === "string") {
+        if (content !== "") messages.push({ role: "assistant", content });
+      } else if (Array.isArray(content)) {
+        const blocks: Record<string, unknown>[] = [];
+        for (const raw of content) {
+          if (!raw || typeof raw !== "object") continue;
+          const block = raw as Record<string, unknown>;
+          if (block.type === "text" && typeof block.text === "string" && block.text !== "") {
+            blocks.push({ type: "text", text: block.text });
+          } else if (block.type === "tool_use") {
+            blocks.push({
+              type: "tool_use",
+              id: block.id,
+              name: block.name,
+              input: block.input ?? {},
+            });
+          } else if (block.type === "thinking" && typeof block.thinking === "string") {
+            const item: Record<string, unknown> = { type: "thinking", thinking: block.thinking };
+            if (typeof block.signature === "string") item.signature = block.signature;
+            blocks.push(item);
+          }
+        }
+        if (blocks.length > 0) messages.push({ role: "assistant", content: blocks });
+      }
+      index += 1;
+      continue;
+    }
+    if (entry.kind === "tool_result") {
+      const results: Record<string, unknown>[] = [];
+      while (index < entries.length && entries[index].kind === "tool_result") {
+        const body = entries[index].body ?? {};
+        const item: Record<string, unknown> = {
+          type: "tool_result",
+          tool_use_id: typeof body.toolUseId === "string" ? body.toolUseId : "",
+          content: body.content ?? "",
+        };
+        if (body.isError === true) item.is_error = true;
+        results.push(item);
+        index += 1;
+      }
+      if (results.length > 0) messages.push({ role: "user", content: results });
+      continue;
+    }
+    index += 1;
   }
   return messages;
 }
@@ -246,7 +302,23 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     return { kind: "failed", error: "no_model" };
   }
   writeRecipe(ctx, entries, cfg, runId);
-  return { kind: "yield", nextPhase: "request" };
+  return {
+    kind: "yield",
+    nextPhase: "request",
+    checkpoint: { effectBase: nextRequestEffectBase(ctx) },
+  };
+}
+
+function nextRequestEffectBase(ctx: StepCtx): number {
+  const effects = snapshotOf(ctx).effects ?? {};
+  const prefix = `${ctx.taskId}:request:`;
+  let highest = -1;
+  for (const key of Object.keys(effects)) {
+    if (!key.startsWith(prefix)) continue;
+    const ordinal = Number(key.slice(prefix.length));
+    if (Number.isInteger(ordinal) && ordinal > highest) highest = ordinal;
+  }
+  return highest + 1;
 }
 
 async function request(ctx: StepCtx): Promise<Outcome> {
@@ -254,7 +326,7 @@ async function request(ctx: StepCtx): Promise<Outcome> {
   const cfg = llmConfig(ctx);
   const runId = typeof live.runId === "string" ? live.runId : "";
   if (runId === "" || cfg.url === "") {
-    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", tools: [], runFailure: "no_model" });
+    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "no_model" });
     return { kind: "failed", error: "no_model" };
   }
   const recipe = latestRecipe(ctx);
@@ -262,7 +334,7 @@ async function request(ctx: StepCtx): Promise<Outcome> {
   const bodyHash = ctx.hash64(body);
   const recipeHash = recipe && typeof recipe.bodyHash === "string" ? recipe.bodyHash : "";
   if (recipeHash !== "" && recipeHash !== bodyHash) {
-    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", tools: [], runFailure: "model_error" });
+    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "model_error" });
     return { kind: "failed", error: "recipe_bytes_mismatch" };
   }
   const url = recipe && typeof recipe.url === "string" && recipe.url !== "" ? recipe.url : cfg.url;
@@ -274,7 +346,7 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     { class: "idempotent" },
   );
   const failure = (error: string): Outcome => {
-    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", tools: [], runFailure: "model_error" });
+    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "model_error" });
     return { kind: "failed", error };
   };
   if (!effect || !effect.ok) return failure("model_error");
@@ -306,8 +378,10 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     (block) => block && typeof block === "object" && (block as Record<string, unknown>).type === "tool_use",
   );
   if (hasToolUse) {
-    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", tools: [], runFailure: "model_error" });
-    return { kind: "failed", error: "tool_execution_not_configured" };
+    const nextLive: Record<string, unknown> = { ...live, status: "running" };
+    delete nextLive.runFailure;
+    ctx.setDoc("live", 1, nextLive);
+    return { kind: "yield", nextPhase: "tools" };
   }
   const text = blocks
     .filter(
@@ -318,13 +392,56 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     .map((block) => (block as Record<string, unknown>).text as string)
     .join("");
   if (text.trim() === "") {
-    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", tools: [], runFailure: "nothing_to_answer" });
+    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "nothing_to_answer" });
     return { kind: "failed", error: "nothing_to_answer" };
   }
-  const nextLive: Record<string, unknown> = { ...live, runId: null, status: "idle", tools: [] };
+  const nextLive: Record<string, unknown> = { ...live, runId: null, status: "idle" };
   delete nextLive.runFailure;
   ctx.setDoc("live", 1, nextLive);
   return { kind: "done", result: { runId, stopReason } };
+}
+
+async function tools(ctx: StepCtx): Promise<Outcome> {
+  const entries = orderedEntries(ctx);
+  const completed = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== "tool_result") continue;
+    const id = entry.body?.toolUseId;
+    if (typeof id === "string") completed.add(id);
+  }
+  const pending: { id: string; name: string; input: unknown }[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "assistant") continue;
+    const content = entry.body?.message && typeof entry.body.message === "object"
+      ? (entry.body.message as Record<string, unknown>).content
+      : undefined;
+    if (!Array.isArray(content)) continue;
+    for (const raw of content) {
+      if (!raw || typeof raw !== "object") continue;
+      const block = raw as Record<string, unknown>;
+      if (block.type !== "tool_use" || typeof block.id !== "string" || typeof block.name !== "string") continue;
+      if (completed.has(block.id)) continue;
+      pending.push({ id: block.id, name: block.name, input: block.input ?? {} });
+    }
+  }
+  if (pending.length === 0) return { kind: "yield", nextPhase: "prepare" };
+  const nextSeq = Number(snapshotOf(ctx).seq ?? 0) + 1;
+  const waitingOn: string[] = [];
+  pending.forEach((call, index) => {
+    const childId = `t-${nextSeq}-${index}`;
+    ctx.draftOp({
+      op: "task",
+      type: "create",
+      id: childId,
+      name: "tool",
+      version: "1.0.0",
+      phase: "run",
+      owner: ctx.taskId,
+      checkpoint: { callId: call.id, name: call.name, args: call.input },
+    });
+    waitingOn.push("task:" + childId);
+  });
+  return { kind: "waiting", waitingOn };
 }
 
 export default defineExtension({
@@ -338,6 +455,7 @@ export default defineExtension({
       phases: {
         prepare,
         request,
+        tools,
       },
     },
   ],

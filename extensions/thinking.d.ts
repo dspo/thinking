@@ -57,6 +57,21 @@ interface StepCtx {
   hash64(data: string): string;
   sha256(data: string): string;
   draftOp(op: Record<string, unknown>): void;
+  callTool(name: string, args: unknown): Promise<ToolResult>;
+  toolInfo(name: string): {
+    name: string;
+    description: string;
+    readOnly: boolean;
+    requiresApproval: boolean;
+    requires: string[];
+  } | null;
+  toolPaths(name: string, args: unknown): string[];
+  runWraps(
+    target: "generation" | "tool",
+    hook: string,
+    payload: unknown,
+    finalFn: () => Promise<unknown> | unknown,
+  ): Promise<unknown>;
   now(): number;
   random(): number;
   sleep(ms: number): Promise<void>;
