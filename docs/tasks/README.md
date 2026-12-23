@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S5 进行中 —— T5.1–T5.2 已提交，下一任务为 T5.3 安装/消费封装与消费指南；详见 `docs/handoff/S5.md`。
+> 未完成点（handoff）：S5 进行中 —— T5.1–T5.3 已提交，下一任务为 T5.4 跨端构建与 CI；详见 `docs/handoff/S5.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
@@ -92,7 +92,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 ### S5（`docs/tasks/S5.md`）
 - [x] T5.1 导出（Markdown/JSONL）
 - [ ] T5.2 Fork 与多会话管理 + view 性质测试
-- [ ] T5.3 安装/消费封装与消费指南
+- [x] T5.3 安装/消费封装与消费指南
 - [ ] T5.4 跨端构建与 CI（macOS/Linux/Windows + sanitizers）
 - [ ] T5.5 文档定稿、许可/致意、v0.1 tag 清单
 

@@ -15,6 +15,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(ThinkingStrictWarnings)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 find_package(xxHash CONFIG REQUIRED)
 
@@ -162,8 +164,9 @@ target_include_directories(thinking_runtime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_compile_features(thinking_runtime PUBLIC cxx_std_23)
-target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs thinking_textfile
-                      ${THINKING_SQLITE3_LIBRARY} ${CURL_LIBRARIES})
+target_link_libraries(thinking_runtime PUBLIC thinking_kernel
+    PRIVATE $<BUILD_INTERFACE:qjs> $<INSTALL_INTERFACE:thinking_qjs>
+            thinking_textfile CURL::libcurl ${THINKING_SQLITE3_LIBRARY})
 if(THINKING_SQLITE3_INCLUDE_DIR)
     target_include_directories(thinking_runtime SYSTEM PRIVATE ${THINKING_SQLITE3_INCLUDE_DIRS})
 endif()
@@ -211,12 +214,17 @@ if(THINKING_BUILD_CLI)
 endif()
 
 add_library(thinking_c SHARED src/runtime/c_api/c_api.cpp)
+add_library(thinking::c ALIAS thinking_c)
 target_include_directories(thinking_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<INSTALL_INTERFACE:include>)
 target_compile_features(thinking_c PUBLIC cxx_std_23)
 target_link_libraries(thinking_c PRIVATE thinking_runtime)
 thinking_enable_strict_warnings(thinking_c)
+set_target_properties(thinking_c PROPERTIES
+    EXPORT_NAME c
+    INSTALL_NAME_DIR "@rpath")
 
 # ---- runtime/textfile：hashline 文本文件读写套件 ----
 # 机制层：Tag 指纹、hashline patch 解析/应用、快照出处（seen 守卫 + stale Recovery）、
@@ -237,6 +245,51 @@ target_compile_features(thinking_textfile PUBLIC cxx_std_23)
 target_link_libraries(thinking_textfile PRIVATE xxHash::xxhash)
 thinking_enable_strict_warnings(thinking_textfile)
 set_target_properties(thinking_textfile PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(thinking_kernel PROPERTIES EXPORT_NAME kernel)
+set_target_properties(thinking_runtime PROPERTIES EXPORT_NAME runtime)
+set_target_properties(thinking_textfile PROPERTIES EXPORT_NAME textfile)
+
+# ---- 安装与 CMake 包导出（v0.1 消费面） ----
+if(TARGET qjs)
+    install(TARGETS qjs
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+install(TARGETS thinking_kernel thinking_textfile thinking_runtime thinking_c
+    EXPORT thinkingTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(TARGET thinking_cli)
+    install(TARGETS thinking_cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+install(DIRECTORY include/thinking DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY src/kernel DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+    FILES_MATCHING PATTERN "*.h")
+if(THINKING_DEFAULT_BUILTINS_MANIFEST)
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/extensions/dist/"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/thinking/extensions"
+        FILES_MATCHING PATTERN "*.js" PATTERN "manifest.json")
+endif()
+set(THINKING_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/thinking")
+install(EXPORT thinkingTargets
+    FILE thinkingTargets.cmake
+    NAMESPACE thinking::
+    DESTINATION "${THINKING_CMAKE_INSTALL_DIR}")
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/thinkingConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/thinkingConfig.cmake"
+    INSTALL_DESTINATION "${THINKING_CMAKE_INSTALL_DIR}")
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/thinkingConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/thinkingConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/thinkingConfigVersion.cmake"
+    DESTINATION "${THINKING_CMAKE_INSTALL_DIR}")
 
 if(THINKING_BUILD_TESTS)
     enable_testing()
@@ -678,6 +731,13 @@ if(THINKING_BUILD_TESTS)
     thinking_enable_strict_warnings(runtime_js_isolation_test)
     add_test(NAME runtime_js_isolation COMMAND runtime_js_isolation_test)
 
+    if(THINKING_SANITIZERS STREQUAL "OFF" AND TARGET thinking_cli)
+        add_test(NAME consumption_smoke
+            COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/consumption_smoke/run_smoke.py
+                    ${CMAKE_BINARY_DIR}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/consumption_smoke
+                    ${CMAKE_CURRENT_BINARY_DIR}/consumption_smoke_work)
+    endif()
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_link_check.cmake)
