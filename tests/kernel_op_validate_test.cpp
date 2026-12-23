@@ -228,71 +228,74 @@ static void testTaskTransitions() {
               state.tasks.at("t-1-0").waitingOn.size() == 1,
           "op.task.wait_record");
     auto requeue = taskOp("requeue", "t-1-0");
-    check(!runOps(4, {Op{requeue}}), "op.task.requeue_requires_running");
+    check(runOps(4, {Op{requeue}}) && state.tasks.at("t-1-0").status == "pending",
+          "op.task.requeue_from_waiting");
+    check(runOps(5, {Op{taskOp("start", "t-1-0")}}), "op.task.restart_waiting_task");
+    check(state.tasks.at("t-1-0").attempt == 2, "op.task.attempt_counts_restarts");
     auto failWaiting = taskOp("fail", "t-1-0");
     failWaiting.error = "aborted";
     failWaiting.errorKind = "aborted";
-    check(runOps(4, {Op{failWaiting}}), "op.task.fail_from_waiting");
+    check(runOps(6, {Op{failWaiting}}), "op.task.fail_from_waiting");
     check(state.tasks.at("t-1-0").status == "failed" &&
               state.tasks.at("t-1-0").errorKind == "aborted",
           "op.task.fail_record");
-    check(!runOps(5, {Op{failWaiting}}), "op.task.fail_twice_rejected");
+    check(!runOps(7, {Op{failWaiting}}), "op.task.fail_twice_rejected");
 
     // new task for sleep/requeue/completing
-    TaskOp create2 = taskCreate("t-5-0");
-    check(runOps(5, {Op{create2}}), "op.task.create_second");
-    check(runOps(6, {Op{taskOp("start", "t-5-0")}}), "op.task.start_second");
-    auto sleep = taskOp("sleep", "t-5-0");
+    TaskOp create2 = taskCreate("t-7-0");
+    check(runOps(7, {Op{create2}}), "op.task.create_second");
+    check(runOps(8, {Op{taskOp("start", "t-7-0")}}), "op.task.start_second");
+    auto sleep = taskOp("sleep", "t-7-0");
     sleep.phase = "later";
-    check(!runOps(7, {Op{sleep}}), "op.task.sleep_requires_until");
+    check(!runOps(9, {Op{sleep}}), "op.task.sleep_requires_until");
     sleep.until = 1700000100000LL;
-    check(runOps(7, {Op{sleep}}), "op.task.sleep_ok");
-    check(state.tasks.at("t-5-0").status == "sleeping" && state.tasks.at("t-5-0").phase == "later",
+    check(runOps(9, {Op{sleep}}), "op.task.sleep_ok");
+    check(state.tasks.at("t-7-0").status == "sleeping" && state.tasks.at("t-7-0").phase == "later",
           "op.task.sleep_record");
-    auto upgrade = taskOp("upgrade", "t-5-0");
+    auto upgrade = taskOp("upgrade", "t-7-0");
     upgrade.version = "2.0.0";
     upgrade.checkpoint = objectOf({{"v", Json(2)}});
-    check(runOps(8, {Op{upgrade}}), "op.task.upgrade_ok");
+    check(runOps(10, {Op{upgrade}}), "op.task.upgrade_ok");
     check(
-        state.tasks.at("t-5-0").version == "2.0.0" && state.tasks.at("t-5-0").status == "sleeping",
+        state.tasks.at("t-7-0").version == "2.0.0" && state.tasks.at("t-7-0").status == "sleeping",
         "op.task.upgrade_record");
     upgrade.version = "bad";
-    check(!runOps(9, {Op{upgrade}}), "op.task.upgrade_bad_semver");
-    auto failSleep = taskOp("fail", "t-5-0");
+    check(!runOps(11, {Op{upgrade}}), "op.task.upgrade_bad_semver");
+    auto failSleep = taskOp("fail", "t-7-0");
     failSleep.error = "stop";
-    check(runOps(9, {Op{failSleep}}), "op.task.fail_sleeping");
+    check(runOps(11, {Op{failSleep}}), "op.task.fail_sleeping");
 
     // completing/done with owned child
-    TaskOp create3 = taskCreate("t-10-0");
-    check(runOps(10, {Op{create3}}), "op.task.create_parent");
-    check(runOps(11, {Op{taskOp("start", "t-10-0")}}), "op.task.start_parent");
-    TaskOp child = taskCreate("t-11-0");
-    child.owner = "t-10-0";
-    check(runOps(11, {Op{child}}), "op.task.create_child_same_commit");
-    check(runOps(12, {Op{taskOp("start", "t-11-0")}}), "op.task.start_child");
+    TaskOp create3 = taskCreate("t-12-0");
+    check(runOps(12, {Op{create3}}), "op.task.create_parent");
+    check(runOps(13, {Op{taskOp("start", "t-12-0")}}), "op.task.start_parent");
+    TaskOp child = taskCreate("t-13-0");
+    child.owner = "t-12-0";
+    check(runOps(13, {Op{child}}), "op.task.create_child_same_commit");
+    check(runOps(14, {Op{taskOp("start", "t-13-0")}}), "op.task.start_child");
     // parent completing while child running: allowed to completing
-    TaskOp completing = taskOp("completing", "t-10-0");
+    TaskOp completing = taskOp("completing", "t-12-0");
     completing.result = objectOf({{"partial", Json(true)}});
-    check(runOps(13, {Op{completing}}), "op.task.completing_ok");
-    check(state.tasks.at("t-10-0").status == "completing", "op.task.completing_record");
-    auto done = taskOp("done", "t-10-0");
-    check(!runOps(14, {Op{done}}), "op.task.done_blocked_by_live_child");
-    TaskOp childDone = taskOp("done", "t-11-0");
-    check(runOps(14, {Op{childDone}}), "op.task.child_done");
-    check(runOps(15, {Op{done}}), "op.task.done_after_child_terminal");
-    check(state.tasks.at("t-10-0").status == "done", "op.task.done_record");
-    check(!runOps(16, {Op{taskOp("fail", "t-10-0")}}), "op.task.fail_done_rejected");
+    check(runOps(15, {Op{completing}}), "op.task.completing_ok");
+    check(state.tasks.at("t-12-0").status == "completing", "op.task.completing_record");
+    auto done = taskOp("done", "t-12-0");
+    check(!runOps(16, {Op{done}}), "op.task.done_blocked_by_live_child");
+    TaskOp childDone = taskOp("done", "t-13-0");
+    check(runOps(16, {Op{childDone}}), "op.task.child_done");
+    check(runOps(17, {Op{done}}), "op.task.done_after_child_terminal");
+    check(state.tasks.at("t-12-0").status == "done", "op.task.done_record");
+    check(!runOps(18, {Op{taskOp("fail", "t-12-0")}}), "op.task.fail_done_rejected");
 
     // duplicates and ids
-    TaskOp wrongId = taskCreate("t-16-5");
-    auto failed = validateOps(state, 16, {Op{wrongId}});
+    TaskOp wrongId = taskCreate("t-18-5");
+    auto failed = validateOps(state, 18, {Op{wrongId}});
     check(!failed.has_value() && failed.error().code == "invalid_task_op",
           "op.task.create_wrong_id");
-    TaskOp good = taskCreate("t-16-0");
-    check(validateOps(state, 16, {Op{good}}).has_value(), "op.task.create_validate_ok");
+    TaskOp good = taskCreate("t-18-0");
+    check(validateOps(state, 18, {Op{good}}).has_value(), "op.task.create_validate_ok");
     SessionState copy = state;
-    check(applyCommit(&copy, 16, {Op{good}}).has_value(), "op.task.apply_ok");
-    auto dupTask = applyCommit(&copy, 17, {Op{taskCreate("t-17-0")}});
+    check(applyCommit(&copy, 18, {Op{good}}).has_value(), "op.task.apply_ok");
+    auto dupTask = applyCommit(&copy, 19, {Op{taskCreate("t-19-0")}});
     check(dupTask.has_value(), "op.task.second_create_ok");
 }
 

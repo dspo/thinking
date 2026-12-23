@@ -36,6 +36,7 @@ add_library(thinking_kernel STATIC
     src/kernel/commit/ops.cpp
     src/kernel/commit/builder.cpp
     src/kernel/commit/validate.cpp
+    src/kernel/task/transition.cpp
     src/kernel/state/apply.cpp
     src/kernel/state/fold.cpp
     src/kernel/state/serialize.cpp
@@ -141,6 +142,12 @@ if(THINKING_BUILD_TESTS)
     add_test(NAME readonly_test COMMAND kernel_readonly_test)
     add_test(NAME migration_test COMMAND kernel_migration_test)
     add_test(NAME chaos_commit_test COMMAND kernel_chaos_commit_test)
+    add_executable(kernel_task_transition_test tests/kernel_task_transition_test.cpp)
+    target_link_libraries(kernel_task_transition_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_task_transition_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_task_transition_test)
+    add_test(NAME kernel_task_transition COMMAND kernel_task_transition_test)
+
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_link_check.cmake)
