@@ -280,7 +280,10 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     runId = "run-" + ctx.sha256(`${ctx.sessionId}:${Number(snapshot.seq ?? 0)}`).slice(0, 8);
     ctx.appendEntry("user", { message: { role: "user", content: text } });
     ctx.setDoc("inbox", 1, inbox);
-    ctx.setDoc("live", 1, { ...live, runId, status: "running", tools: [] });
+    const freshLive: Record<string, unknown> = { ...live, runId, status: "running", tools: [] };
+    delete freshLive.runFailure;
+    delete freshLive.pendingGate;
+    ctx.setDoc("live", 1, freshLive);
     entries = [
       ...entries,
       {
@@ -289,6 +292,25 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
         body: { message: { role: "user", content: text } },
       },
     ];
+  } else {
+    // 活动 run 的请求边界：drain 已排队的 steer（FIFO）。
+    let inboxChanged = false;
+    for (let index = 0; index < inbox.length; index += 1) {
+      const raw = inbox[index];
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>;
+      if (item.state !== "queued" || item.kind !== "steer") continue;
+      item.state = "delivered";
+      inbox[index] = item;
+      const text = typeof item.content === "string" ? item.content : String(item.content ?? "");
+      ctx.appendEntry("user", { message: { role: "user", content: text } });
+      entries = [
+        ...entries,
+        { id: `pending-steer-${index}`, kind: "user", body: { message: { role: "user", content: text } } },
+      ];
+      inboxChanged = true;
+    }
+    if (inboxChanged) ctx.setDoc("inbox", 1, inbox);
   }
 
   if (cfg.url === "") {
@@ -394,6 +416,29 @@ async function request(ctx: StepCtx): Promise<Outcome> {
   if (text.trim() === "") {
     ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "nothing_to_answer" });
     return { kind: "failed", error: "nothing_to_answer" };
+  }
+  // turn 结束：drain 排队的 follow_up（FIFO），有则继续下一轮 prepare。
+  const inbox = docArray(ctx, "inbox").map((item) =>
+    item && typeof item === "object" ? { ...(item as Record<string, unknown>) } : item,
+  );
+  let drainedFollowUps = 0;
+  for (let index = 0; index < inbox.length; index += 1) {
+    const raw = inbox[index];
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    if (item.state !== "queued" || item.kind !== "follow_up") continue;
+    item.state = "delivered";
+    inbox[index] = item;
+    const text = typeof item.content === "string" ? item.content : String(item.content ?? "");
+    ctx.appendEntry("user", { message: { role: "user", content: text } });
+    drainedFollowUps += 1;
+  }
+  if (drainedFollowUps > 0) {
+    ctx.setDoc("inbox", 1, inbox);
+    const nextLive: Record<string, unknown> = { ...live, status: "running" };
+    delete nextLive.runFailure;
+    ctx.setDoc("live", 1, nextLive);
+    return { kind: "yield", nextPhase: "prepare" };
   }
   const nextLive: Record<string, unknown> = { ...live, runId: null, status: "idle" };
   delete nextLive.runFailure;

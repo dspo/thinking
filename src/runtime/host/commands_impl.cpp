@@ -404,6 +404,40 @@ std::expected<Json, Error> abortCommand(HostCommandContext &context, const Json 
         auto aborted = coordinator.requestAbort(rootId);
         if (!aborted) return std::unexpected(aborted.error());
     }
+    if (!roots.empty()) {
+        Json live = Json::object();
+        if (const auto liveIt = session->state().docs.find("live");
+            liveIt != session->state().docs.end() && liveIt->second.value.isObject()) {
+            live = liveIt->second.value;
+        }
+        if (live.isObject()) {
+            auto &liveObj = live.asObject();
+            liveObj.insert_or_assign("status", Json("idle"));
+            liveObj.insert_or_assign("runId", Json(nullptr));
+            liveObj.insert_or_assign("runFailure", Json("aborted"));
+            liveObj.erase("pendingGate");
+            if (const Json *tools = live.find("tools"); tools != nullptr && tools->isArray()) {
+                Json::Array updated;
+                for (const auto &tool : tools->asArray()) {
+                    if (tool.isObject()) {
+                        Json copy = tool;
+                        const Json *status = copy.find("status");
+                        if (status != nullptr && status->isString() &&
+                            status->asString() != "done" && status->asString() != "error") {
+                            copy.asObject().insert_or_assign("status", Json("error"));
+                        }
+                        updated.push_back(std::move(copy));
+                    } else {
+                        updated.push_back(tool);
+                    }
+                }
+                live.asObject().insert_or_assign("tools", Json(std::move(updated)));
+            }
+            auto liveCommitted =
+                session->commit({kernel::Op{kernel::DocOp{"live", 1, std::move(live)}}});
+            if (!liveCommitted) return std::unexpected(liveCommitted.error());
+        }
+    }
     emitAfterCommit(context, sessionId, session->state());
     return objectOf({{"aborted", Json(true)}});
 }
