@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(thinking VERSION 0.1.0 LANGUAGES CXX)
+project(thinking VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -70,12 +70,26 @@ if("${_thinking_kernel_link_deps}" MATCHES "quickjs|QuickJS|libuv|simdjson|curl|
     message(FATAL_ERROR "thinking_kernel must not depend on runtime libraries: ${_thinking_kernel_link_deps}")
 endif()
 
-# ---- runtime：Host/线程模型（QuickJS/效应执行器在后续任务加入） ----
+# ---- QuickJS-ng（FetchContent，SYSTEM include 隔离第三方警告） ----
+include(FetchContent)
+set(QJS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(QJS_BUILD_CLI_STATIC OFF CACHE BOOL "" FORCE)
+set(QJS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(QJS_BUILD_WERROR OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(quickjs_ng
+    URL https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(quickjs_ng)
+
+# ---- runtime：Host/线程模型 + QuickJS 求值池 ----
 add_library(thinking_runtime STATIC
     src/runtime/clock/clock.cpp
     src/runtime/host/queue.cpp
     src/runtime/host/command.cpp
     src/runtime/host/host.cpp
+    src/runtime/js/context.cpp
+    src/runtime/js/step.cpp
+    src/runtime/js/pool.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -83,7 +97,10 @@ target_include_directories(thinking_runtime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_compile_features(thinking_runtime PUBLIC cxx_std_23)
-target_link_libraries(thinking_runtime PUBLIC thinking_kernel)
+target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs)
+target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
+target_compile_definitions(thinking_runtime PRIVATE
+    THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js")
 thinking_enable_strict_warnings(thinking_runtime)
 
 # ---- runtime/textfile：hashline 文本文件读写套件 ----
@@ -254,6 +271,13 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_host_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_host_test)
     add_test(NAME runtime_host COMMAND runtime_host_test)
+
+    add_executable(runtime_js_test tests/runtime_js_test.cpp)
+    target_link_libraries(runtime_js_test PRIVATE thinking_runtime)
+    target_include_directories(runtime_js_test SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
+    target_compile_features(runtime_js_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_js_test)
+    add_test(NAME runtime_js COMMAND runtime_js_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P

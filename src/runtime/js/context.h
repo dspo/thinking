@@ -1,0 +1,38 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "kernel/commit/ops.h"
+#include "kernel/common/error.h"
+#include "kernel/common/json.h"
+#include "runtime/js/limits.h"
+
+namespace thinking::runtime::js {
+
+struct EvalHooks {
+    std::string taskId;
+    std::string sessionId;
+    std::string phase;
+    kernel::Json checkpoint;
+    std::int64_t nowMs = 0;
+    std::function<kernel::Json(const std::string &kind, const kernel::Json &args)> effect;
+    std::vector<kernel::Op> *draftOps = nullptr;
+    std::vector<kernel::Json> *logs = nullptr;
+};
+
+struct EvalOutput {
+    kernel::Json value;
+    std::int64_t nowMs = 0;
+    std::uint64_t classId = 0;
+};
+
+[[nodiscard]] std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &source,
+                                                                      const EvalHooks &hooks,
+                                                                      const JsLimits &limits,
+                                                                      bool wrapAsync);
+
+}  // namespace thinking::runtime::js

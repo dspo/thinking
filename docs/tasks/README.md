@@ -56,7 +56,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 
 ### S3（`docs/tasks/S3.md`）
 - [x] T3.1 Host 核心与线程模型
-- [ ] T3.2 QuickJS 池与 step 执行
+- [x] T3.2 QuickJS 池与 step 执行
 - [ ] T3.3 engine:* 模块桥
 - [ ] T3.4 fs 效应 provider + 围栏
 - [ ] T3.5 process / crypto / granted provider
