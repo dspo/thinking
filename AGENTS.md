@@ -7,7 +7,7 @@
 ## 仓库边界
 
 - **Thinking = C++23 + QuickJS 的 durable agent kernel**（日志/状态机/任务树/效应/信号/扩展/视图协议）。
-- headless、**零 Qt / 零 Steer 依赖**、C++ 核心零 UI 依赖；TUI 是 `tui/` 下独立的 Bun + Ink（TS/React）视图进程，只经 stdio JSON 行宿主通道消费视图协议/发命令，不写业务逻辑。
+- headless、**零 Qt / 零 Steer 依赖**、C++ 核心零 UI 依赖（只暴露 C++ 公开头与 C ABI 门面）；TUI 是 `tui/` 下的 Bun + Ink（TS/React）**单进程**客户端：Bun 进程内加载 C++ 核心（Node-API addon / bun:ffi），经 `poll()` 事件泵与 JSON 消息消费视图协议、发命令，不写业务逻辑。
 - 内核 `src/kernel/`：确定性状态机 + 存储，**零 QuickJS、零 libuv**。
 - 运行时 `src/runtime/`：可弃 QuickJS 求值池 + 效应执行器（fs/process/net/llm-stream/mcp）+ ExecutionWorld 围栏。
 - 扩展 `extensions/`：TS 编写（esbuild → JS bundle，内容寻址）。

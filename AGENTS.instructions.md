@@ -82,7 +82,7 @@
 
 ## 3. TUI（Bun + Ink · TypeScript）
 
-- TUI 位于 `tui/`，是独立的 TypeScript/React 应用（Bun + Ink），**不链接 C++ runtime**：只经 stdio JSON 行宿主通道消费视图协议、发送命令；不含业务逻辑。
+- TUI 位于 `tui/`，是 TypeScript/React 应用（Bun + Ink），**单进程**：Bun 进程内加载 C++ 核心（Node-API addon / bun:ffi + C ABI），经 `poll()` 事件泵与 JSON 消息消费视图协议、发送命令；不含业务逻辑。C++ 运行时的可嵌入约束（不自拥主事件循环、不跨线程直接回调 JS、C ABI 门面 `include/thinking/c_api.h`）同样属本规约。
 - 业务/状态机在后端：`extensions/`（TS，运行在 QuickJS runtime 或测试垫片）与 C++ 内核/运行时；TUI 只复用纯视图状态机（如 `extensions/providers/opencode/login_ui.ts`）。
 - **Stream Markdown 必做**：增量（streaming）Markdown 渲染，不是纯文本。至少覆盖：标题、段落、强调/粗体/删除线、行内代码、围栏代码块（ANSI 语法高亮，未闭合围栏流式期间也要正确渲染）、有序/无序/嵌套/任务列表、引用块、链接、水平线、表格；流式增量按稳定块解析、节流合帧、不整屏闪烁重排。数学公式/Mermaid 作为后续增强。
 - 依赖（MIT）：`ink`、`react`、`marked`（或 markdown-it）、`cli-highlight`；Bun 用于运行与打包（`bun build --compile` 可选单文件）。

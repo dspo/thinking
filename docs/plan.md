@@ -3,7 +3,7 @@
 > 状态：计划（待开工）。仓库：本地 `~/projects/dspo/thinking`，发展期直接在 `main` 上开发（无 MR 概念）。
 > 定位：做一个 **C++ + QuickJS 的 durable agent kernel**——通用、独立维护；
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
-> 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
+> 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，**单进程**：进程内经 native addon / FFI 加载 C++ 核心，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
 > 设计出处：语义对齐参考实现的公开文档与行为，实现原创（见 `README.md` 致意与 `AGENTS.md` 出处纪律）；仅在关键决策处引用。
 
 ---
@@ -213,7 +213,7 @@ Recipe = { id, seq, model, effort,
 |---|---|---|---|
 | **S1** | Durable Log & Fold | kernel（C++） | 日志格式/原子提交/快照/只读打开/折叠/迁移框架 + 测试 |
 | **S2** | Task Engine · Signal · Effect Journal | kernel（C++） | 任务状态机/调度/所有权/等待/wake/信号/效应重放/版本闸门 + 测试 |
-| **S3** | Runtime · View · CLI · 最小 TUI | runtime（C++）+ CLI（C++）+ TUI（Bun + Ink） | 可弃求值池、确定性 step 环境、效应执行器与围栏、宿主通道、会话门面与视图协议、新 CLI（含 stdio 宿主通道模式）、最小 TUI（Bun + Ink）+ 混沌测试 |
+| **S3** | Runtime · View · CLI · 最小 TUI | runtime（C++）+ CLI（C++）+ TUI（Bun + Ink，同进程加载 native 核心） | 可弃求值池、确定性 step 环境、效应执行器与围栏、C ABI / 宿主通道（进程内 poll + 可选 stdio）、会话门面与视图协议、新 CLI、最小 TUI（单进程 Bun + Ink）+ 混沌测试 |
 | **S4** | Extensions & Agent as Tasks · 完整体验 TUI | extensions（TS）+ TUI | 扩展模型与全部内建扩展（generation/tool/coding/codemode/subagent/approvals/…）+ recipe 定理回归 + 完整 TUI 体验 |
 | **S5** | 导出 · 收尾 · 发布 v0.1 | 全仓 | 会话导出、fork/只读视图、跨端构建、文档/CI、TUI 收尾、库消费指南、tag |
 
@@ -293,7 +293,7 @@ Recipe = { id, seq, model, effort,
 4. **公开会话门面与视图协议**（`include/thinking/session.h`、`view.h`、`host.h`、`version.h`）：
    - `createSession/openSession/openReadOnly/listSessions/forkSession`（fork 完整语义在 S5 收尾）；`openView/commits/resume/loadEarlier/fillGap`、`live` 补丁通道；只读视图不启运行时。
 5. CLI（`thinking_cli`）：`init/open/fold/log/show/step/chaos …`，足以驱动测试与手工排查。
-6. **最小 TUI（Bun + Ink）**：见 §6——独立 TS 进程经 stdio JSON 行宿主通道消费视图协议（会话列表、新建/打开、发送消息、流式 Markdown、工具卡（玩具扩展）、审批卡、退出）；CLI 提供 `host` 子命令承载该通道。
+6. **最小 TUI（Bun + Ink，单进程）**：见 §6——Bun 进程内加载 C++ 核心（Node-API addon 或 bun:ffi 的 C ABI），事件经 `poll()` 泵取；界面覆盖会话列表、新建/打开、发送消息、流式 Markdown、工具卡（玩具扩展）、审批卡、退出。
 7. 测试：
    - 混沌：随机 kill -9（step 前后、效应意图后/结果前、提交前后）循环 N 次 → 恢复后状态与账本满足 I1–I3。
    - 确定性：同日志 + 同 registry 重放 → 相同 step 调用序列与结果。
@@ -379,8 +379,13 @@ Recipe = { id, seq, model, effort,
 
 ### 6.2 架构与形态
 
-- `tui/` 为独立 TypeScript 应用（Bun + Ink + React）；消费 **stdio JSON 行宿主通道**：C++ CLI（`thinking_cli host --session …` 或进程内宿主）把视图协议（`openView/commits/resume/live`）与命令通道（`send/steer/follow_up/approval/login…`）以 JSON 行输出/输入；**不监听端口、不用 HTTP/WebSocket**（沿用仓库「仅 IPC」约束，这里用 stdin/stdout 管道）。
-- TUI 不链接 `thinking::runtime`，不 include 内核头；只看视图协议。`THINKING_BUILD_TUI` 控制是否构建/打包 TUI（顶层 ON、被库消费时 OFF）；开发态 `bun tui/src/main.ts`，需要单文件时 `bun build --compile`。
+- `tui/` 为 **单进程** 的 TypeScript 应用（Bun + Ink + React）：同一 OS 进程内加载 C++ 核心库（**Node-API addon（`.node`）优先，或 `bun:ffi` + 稳定 C ABI `include/thinking/c_api.h`**）；**不监听端口、不用 HTTP/WebSocket**。进程内传输与 CLI stdio 传输共用同一套 JSON 消息协议（视图 `openView/commits/resume/live`、命令 `send/steer/follow_up/approval/login…`），只是传输层不同（函数调用 vs stdin/stdout 管道；后者保留给调试/未来旁观者）。
+- **C++ 核心的可嵌入形态（新约束，写进 S3 设计）**：
+  - 公开 C ABI 门面 `include/thinking/c_api.h`（opaque 句柄 + JSON 消息；C++ 公开头仍是宿主直连用面，C ABI 是 Bun/N-API/FFI 用面，两者共享同一实现）。
+  - 运行时不得假定自己拥有进程主事件循环：拆出 **`poll(events, max, timeoutMs=0)` 泵接口**（返回提交增量 / `live` 补丁 / `wakeState`），Bun 主线程用 `setInterval(~16–33ms)` 或按 D10 的 ≤20Hz 合帧节奏调用；命令提交为同步函数。C++ 后台线程（I/O、QuickJS step 执行、libuv 私有 loop）只向内部 MPSC 队列投递，绝不从别的线程直接回调 JS——因此不需要依赖 N-API threadsafe function 的兼容性，FFI 方案也成立。
+  - 独立 C++ CLI（`thinking_cli`）仍可自己拥有主循环（libuv 驱动 poll + 定时唤醒），与嵌入模式共用内核与 runtime。
+- 崩溃域：单进程下 C++/QuickJS 崩溃会带走 TUI（仅影响仓内体验工具；Qink 宿主各自进程不受影响）——接受此取舍换单进程交付。
+- 打包：`bun build --compile` 出单文件 TUI 并嵌入/随附 native 库（嵌入原生库的支持需在 S3 做一次 spike 验证；不可行则同目录随附 `libthinking`，仍是单进程交付）。开发态 `bun tui/src/main.ts`。`THINKING_BUILD_TUI` 控制是否构建/打包 TUI（顶层 ON、被库消费时 OFF）。
 - 渲染结构：`<Static>` 渲染已提交条目（窗口 + 加载更早 + gap）；动态区渲染 streaming 助手消息（`live.patch` → React state，≤20Hz 合帧）、Composer、审批/登录卡、状态栏；检查面板用 Ink 全屏/弹层或 `useInput` 切换。
 - **Stream Markdown 必做**（「麻雀虽小五脏俱全」）：`marked`（或 markdown-it）token 流 → 自定义 Ink 组件：标题、段落、强调/粗体/删除线、行内代码、围栏代码块（`cli-highlight` / highlight.js ANSI 语法高亮；未闭合围栏流式期间按代码块渲染并随闭合补全）、有序/无序/嵌套/任务列表、引用块、链接、水平线、表格；流式增量按稳定块解析、节流合帧、不整屏闪烁重排；数学公式 / Mermaid 作为增强项（终端友好降级）。
 - 依赖（均 MIT）：`ink`、`react`、`marked`（或 `markdown-it`）、`cli-highlight`；Bun 仅作运行/打包工具（MIT）。
@@ -407,7 +412,7 @@ Recipe = { id, seq, model, effort,
 ## 7. 对外契约与将来的宿主接入（Qink 侧，后续独立事项）
 
 - 公开头：`include/thinking/session.h`（会话门面）、`view.h`（视图协议）、`host.h`（命令/事件通道）、`version.h`。
-- 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking_cli`（C++ CLI/宿主通道）；TUI 为 `tui/` 下 Bun + Ink 客户端（可选，随仓体验）。
+- 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking::c_api`（C ABI 门面，供 TUI / FFI / N-API 加载）、`thinking_cli`（C++ CLI）；TUI 为 `tui/` 下 Bun + Ink 单进程客户端（同进程加载 C++ 核心；可选，随仓体验）。
 - 运行期注入：会话根目录、扩展搜索路径、模型凭据、时钟/环境；会话目录布局是契约（§3.1）。
 - 版本：库 semver tag；日志 `format`、文档 `v`、signal/task `version`、宿主协议版本分层；Qink 侧钉精确 tag 并跑消费冒烟（打开 fixture 会话、视图快照、导出转录）。
 - Qink 切换（不在本仓范围）：删 `src/thinking/` 旧栈、`find_package(thinking)`、`Steer/thinking/*.qml` 改接视图协议由后续前端计划负责。
@@ -435,7 +440,7 @@ Recipe = { id, seq, model, effort,
 - D5 扩展 `name@version`、会话只存名字、registry 快照进 recipe。
 - D6 fork = 新日志 + 父指针 + 只读共享前缀。
 - D7 不做外部 agent 会话格式适配器（含 pi 会话格式）；只提供自有导出（Markdown / JSONL）。
-- D8 独立仓、main 直推、无 MR；**TUI 用 bun + Ink（独立 TS 进程，stdio JSON 行宿主通道消费视图协议）**，作为第一消费方；C++ 核心零 UI 依赖；将来 Qink 以 lib 依赖接入。
+- D8 独立仓、main 直推、无 MR；**TUI 用 bun + Ink，单进程交付：Bun 进程内经 Node-API addon / bun:ffi 加载 C++ 核心（`poll()` 事件泵 + JSON 消息协议）**，作为视图协议第一消费方；C++ 核心零 UI 依赖；将来 Qink 以 lib 依赖接入。
 - D9 `effect_uncertain` 默认动作：扩展/工具可声明 `onUncertain: "ask" | "retry" | "skip"`，缺省 `"ask"`（一等结果交给模型/用户）；`"retry"` 须声明幂等安全；内核绝不隐式重试 `atMostOnce`（见 §3.5）。
 - D10 `live` 补丁消息形状与节流：见 §3.7（`live.patch`、≤20 Hz 合帧、提交前强制 flush、允许丢帧、不回补）。
 - D11 许可证：**MIT**；无额外贡献者/生成工具署名。
@@ -466,6 +471,6 @@ Recipe = { id, seq, model, effort,
 │  ├─ compaction/ spill/ pruner/ tokenmeter/ warming/ title/ usage/
 │  ├─ mcp/ skills/ instructions/ structured-output/ todo/
 │  └─ shared/
-├─ tui/                          # Bun + Ink（TS/React；视图协议第一消费方，stdio JSON 行宿主通道）
+├─ tui/                          # Bun + Ink（TS/React；单进程加载 C++ 核心，poll 事件泵）
 └─ tests/                        # 单元 / 属性 / 混沌 / 字节相等 / 迁移 / mock SSE 端到端
 ```
