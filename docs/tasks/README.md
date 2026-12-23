@@ -65,7 +65,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T3.5 process / crypto / granted provider
 - [ ] T3.6 net provider
 - [x] T3.7 llm-stream 核心（传输 + SSE + Anthropic）
-- [ ] T3.8 llm-stream OpenAI 两 wire + 回放 + 错误面
+- [x] T3.8 llm-stream OpenAI 两 wire + 回放 + 错误面
 - [ ] T3.9 C ABI 共享库 + 宿主命令/事件面
 - [ ] T3.10 CLI
 - [ ] T3.11 混沌/确定性测试（I3/I5）

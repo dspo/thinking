@@ -24,6 +24,7 @@ struct LlmStreamRequest {
     std::string body;
     std::string model;
     std::string provider;
+    std::string wire = "anthropic-messages";
     std::int64_t timeoutMs = 120000;
 };
 

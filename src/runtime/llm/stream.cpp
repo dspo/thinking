@@ -1,8 +1,11 @@
 #include "runtime/llm/stream.h"
 
+#include <iterator>
 #include <utility>
+#include <variant>
 
 #include "runtime/llm/anthropic.h"
+#include "runtime/llm/openai.h"
 #include "runtime/llm/sse_parser.h"
 
 namespace thinking::runtime::llm {
@@ -40,7 +43,28 @@ std::expected<LlmStreamResult, kernel::Error> LlmStream::stream(
     const LlmStreamRequest &request, const std::function<bool()> &cancelled,
     const std::function<bool()> &paused) {
     SseParser parser;
-    AnthropicStream anthropic;
+    using ParserVariant =
+        std::variant<AnthropicStream, OpenAiCompletionsStream, OpenAiResponsesStream>;
+    ParserVariant parserImpl = AnthropicStream{};
+    if (request.wire == "anthropic-messages") {
+        parserImpl = AnthropicStream{};
+    } else if (request.wire == "openai-completions") {
+        parserImpl = OpenAiCompletionsStream{};
+    } else if (request.wire == "openai-responses") {
+        parserImpl = OpenAiResponsesStream{};
+    } else {
+        LlmStreamResult failed;
+        failed.ok = false;
+        failed.error = "unsupported wire: " + request.wire;
+        failed.errorClass = "fatal";
+        return failed;
+    }
+    const auto parserStreamed = [&parserImpl]() {
+        return std::visit([](const auto &p) { return p.streamedOutput(); }, parserImpl);
+    };
+    const auto parserFinish = [&parserImpl]() {
+        return std::visit([](const auto &p) { return p.finish(); }, parserImpl);
+    };
     LlmStreamResult result;
     std::string rawBody;
     TransportRequest transportRequest;
@@ -52,7 +76,14 @@ std::expected<LlmStreamResult, kernel::Error> LlmStream::stream(
     std::vector<StreamEvent> collected;
     auto consumeSse = [&](const std::vector<SseEvent> &sseEvents) {
         for (const auto &sse : sseEvents) {
-            auto events = anthropic.consume(sse);
+            std::vector<StreamEvent> events;
+            std::visit(
+                [&](auto &p) {
+                    auto produced = p.consume(sse);
+                    events.insert(events.end(), std::make_move_iterator(produced.begin()),
+                                  std::make_move_iterator(produced.end()));
+                },
+                parserImpl);
             for (auto &event : events) {
                 appendLivePatch(event, m_live);
                 collected.push_back(std::move(event));
@@ -76,7 +107,7 @@ std::expected<LlmStreamResult, kernel::Error> LlmStream::stream(
         failed.ok = false;
         failed.error = transportResult.error().message;
         failed.errorClass = transportResult.error().code;
-        failed.streamedOutput = anthropic.streamedOutput();
+        failed.streamedOutput = parserStreamed();
         failed.events = std::move(collected);
         return failed;
     }
@@ -91,10 +122,10 @@ std::expected<LlmStreamResult, kernel::Error> LlmStream::stream(
         failed.status = transportResult->status;
         failed.errorBody = rawBody;
         failed.events = std::move(collected);
-        failed.streamedOutput = anthropic.streamedOutput();
+        failed.streamedOutput = parserStreamed();
         return failed;
     }
-    LlmStreamResult finished = anthropic.finish();
+    LlmStreamResult finished = parserFinish();
     finished.events = std::move(collected);
     finished.status = transportResult->status;
     return finished;
@@ -128,6 +159,9 @@ std::expected<kernel::Json, kernel::Error> LlmStreamProvider::perform(
     }
     if (const kernel::Json *provider = args.find("provider"); provider && provider->isString()) {
         request.provider = provider->asString();
+    }
+    if (const kernel::Json *wire = args.find("wire"); wire && wire->isString()) {
+        request.wire = wire->asString();
     }
     if (const kernel::Json *timeout = args.find("timeoutMs");
         timeout && timeout->isInt() && timeout->asInt() > 0) {
