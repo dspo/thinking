@@ -68,6 +68,7 @@ struct SessionState {
     std::map<std::string, EffectRecord> effects;
     std::map<std::string, SignalRecord> signals;
     std::map<std::string, RecipeRecord> recipes;
+    std::map<std::string, std::int64_t> counters;
 };
 
 }  // namespace thinking::kernel

@@ -37,6 +37,8 @@ add_library(thinking_kernel STATIC
     src/kernel/commit/builder.cpp
     src/kernel/commit/validate.cpp
     src/kernel/state/apply.cpp
+    src/kernel/state/fold.cpp
+    src/kernel/state/serialize.cpp
 )
 add_library(thinking::kernel ALIAS thinking_kernel)
 target_include_directories(thinking_kernel PUBLIC
@@ -92,4 +94,10 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_op_validate_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_op_validate_test)
     add_test(NAME kernel_op_validate COMMAND kernel_op_validate_test)
+
+    add_executable(kernel_fold_test tests/kernel_fold_test.cpp)
+    target_link_libraries(kernel_fold_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_fold_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_fold_test)
+    add_test(NAME kernel_fold COMMAND kernel_fold_test)
 endif()
