@@ -184,7 +184,7 @@ static void testConcurrentSubmitAndCommands() {
               listed->find("sessions")->asArray().size() == static_cast<std::size_t>(kThreads),
           "host.concurrent_serialized_sessions");
 
-    auto notImpl = host->submit(CommandEnvelope{2, "openView", Json::object()});
+    auto notImpl = host->submit(CommandEnvelope{2, "fork", Json::object()});
     check(!notImpl.has_value() && notImpl.error().code == "not_implemented",
           "host.known_command_not_implemented");
     auto unknown = host->submit(CommandEnvelope{3, "doesNotExist", Json::object()});

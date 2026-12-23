@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -32,5 +34,16 @@ template <typename T>
 void destroyCallbackState(T *state) noexcept {
     delete state;
 }
+
+// BND-FFI：C ABI 返回字符串的分配/释放收口（调用方用 thinking_free 释放）。
+[[nodiscard]] inline char *dupCString(std::string_view text) {
+    char *out = static_cast<char *>(std::malloc(text.size() + 1));  // NOLINT(cppcoreguidelines-no-malloc)
+    if (out == nullptr) return nullptr;
+    std::memcpy(out, text.data(), text.size());
+    out[text.size()] = '\0';
+    return out;
+}
+
+inline void freeCString(char *text) { std::free(text); }  // NOLINT(cppcoreguidelines-no-malloc)
 
 }  // namespace thinking::boundary::ffi

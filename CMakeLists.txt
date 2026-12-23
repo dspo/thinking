@@ -95,6 +95,8 @@ add_library(thinking_runtime STATIC
     src/runtime/host/queue.cpp
     src/runtime/host/command.cpp
     src/runtime/host/host.cpp
+    src/runtime/host/commands_impl.cpp
+    src/runtime/host/events.cpp
     src/runtime/js/context.cpp
     src/runtime/js/step.cpp
     src/runtime/js/pool.cpp
@@ -140,6 +142,16 @@ target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_D
 target_compile_definitions(thinking_runtime PRIVATE
     THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js")
 thinking_enable_strict_warnings(thinking_runtime)
+set_target_properties(thinking_kernel thinking_runtime PROPERTIES
+    POSITION_INDEPENDENT_CODE ON)
+
+add_library(thinking_c SHARED src/runtime/c_api/c_api.cpp)
+target_include_directories(thinking_c PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+target_compile_features(thinking_c PUBLIC cxx_std_23)
+target_link_libraries(thinking_c PRIVATE thinking_runtime)
+thinking_enable_strict_warnings(thinking_c)
 
 # ---- runtime/textfile：hashline 文本文件读写套件 ----
 # 机制层：Tag 指纹、hashline patch 解析/应用、快照出处（seen 守卫 + stale Recovery）、
@@ -159,6 +171,7 @@ target_include_directories(thinking_textfile PUBLIC
 target_compile_features(thinking_textfile PUBLIC cxx_std_23)
 target_link_libraries(thinking_textfile PRIVATE xxHash::xxhash)
 thinking_enable_strict_warnings(thinking_textfile)
+set_target_properties(thinking_textfile PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(THINKING_BUILD_TESTS)
     enable_testing()
@@ -374,6 +387,18 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_llm_openai_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_llm_openai_test)
     add_test(NAME runtime_llm_openai COMMAND runtime_llm_openai_test)
+
+    add_executable(runtime_capi_test tests/runtime_capi_test.cpp)
+    target_link_libraries(runtime_capi_test PRIVATE thinking_c)
+    target_compile_features(runtime_capi_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_capi_test)
+    add_test(NAME runtime_capi COMMAND runtime_capi_test)
+
+    add_executable(runtime_commands_test tests/runtime_commands_test.cpp)
+    target_link_libraries(runtime_commands_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_commands_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_commands_test)
+    add_test(NAME runtime_commands COMMAND runtime_commands_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
