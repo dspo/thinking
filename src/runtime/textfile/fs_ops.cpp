@@ -2,8 +2,6 @@
 // std::filesystem 全部走 error_code 重载（无异常路径）；fstream RAII 关闭。
 #include "runtime/textfile/fs_ops.h"
 
-#include "runtime/boundary/ffi.h"
-
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -13,6 +11,8 @@
 #include <fstream>
 #include <iterator>
 #include <system_error>
+
+#include "runtime/boundary/ffi.h"
 
 namespace thinking::fs {
 

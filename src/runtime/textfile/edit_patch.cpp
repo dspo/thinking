@@ -12,9 +12,9 @@
 #include <span>
 #include <utility>
 
+#include "runtime/textfile/fs_ops.h"
 #include "runtime/textfile/hashline.h"
 #include "runtime/textfile/hashline_internal.h"
-#include "runtime/textfile/fs_ops.h"
 #include "runtime/textfile/jsonl.h"
 
 namespace thinking::edit {

@@ -367,7 +367,7 @@ Recipe = { id, seq, model, effort,
 |---|---|---|---|
 | **FTXUI**（C++） | MIT，~11k★，成熟稳定（v6.x）；C++20 | 编译期检查、体积小、与 C++ runtime 同进程直连 | 盒子靠函数手搭；无内建 Markdown，stream Markdown + 代码高亮/表格/嵌套列表全要手写；迭代慢（无热重载） |
 | **RTXUI**（C++23） | MIT、FTXUI 同作者、零第三方依赖（仅 stdlib）、HTML+CSS（flexbox/grid/动画/热重载/虚拟列表/鼠标/文本选区/CJK 宽度）；`<markdown>` 内建；800+ 测试 + fuzz + ASan/UBSan；跨 macOS/Linux/Windows | 布局与样式能力最强、开发体验最好、仍是 C++、可与 runtime 同进程 | **v0.1.5（2026-11），~50★，pre-1.0**，API 可能变动，与「偏好社区认可稳定版」相悖；内建 `<markdown>` 语法有限（列表不嵌套、无删除线/任务列表、代码块无逐 token 高亮，只能整段 CSS 上色），要满足「五脏俱全的 stream Markdown」须自行扩展/改其内部 |
-| **bun + Ink**（TS/React） | Ink 8.0.0 MIT，~40k★，React 19.3；已验证 Bun 1.4.5 下 `ink + react + marked + cli-highlight` 可运行；仓内已有 Bun（测试/构建） | 生态成熟稳定；React 组件模型；`<Static>` 渲染已提交条目 + 动态区渲染流式尾部，天然契合视图协议；Markdown 用 `marked` token → 自绘 Ink 组件、`cli-highlight`（highlight.js）做 ANSI 语法高亮、嵌套列表/任务列表/删除线/表格都容易；可直接复用 `extensions/providers/opencode/login_ui.ts`（同语言） | TUI 成为独立 TS 进程（不链接 `thinking::runtime`），经 stdio JSON 行宿主通道与 C++ 宿主通信（无 socket）；Bun 运行期依赖（可用 `bun build --compile` 出单文件）；C++ 侧需提供 `host` 通道命令 |
+| **bun + Ink**（TS/React） | Ink 8.0.0 MIT，~40k★，React 19.3；已验证 Bun 1.4.5 下 `ink + react + marked + cli-highlight` 可运行；仓内已有 Bun（测试/构建） | 生态成熟稳定；React 组件模型；`<Static>` 渲染已提交条目 + 动态区渲染流式尾部，天然契合视图协议；Markdown 用 `marked` token → 自绘 Ink 组件、`cli-highlight`（highlight.js）做 ANSI 语法高亮、嵌套列表/任务列表/删除线/表格都容易；可直接复用 `extensions/providers/opencode/login_ui.ts`（同语言） | 采用**单进程**方案：Bun 进程内经 Node-API addon / bun:ffi 加载 C++ 核心（C ABI + `poll()` 事件泵，见 §6.2；stdio 通道仅留作调试）；Bun 运行期依赖（可用 `bun build --compile` 出单文件）；C++ 核心需提供可嵌入的 C ABI/事件泵 |
 
 **结论（当前推荐，记入 §9 D8）：选 bun + Ink 作为 TUI 栈**，理由：
 1. TUI 的架构角色就是「视图协议的独立消费方」——用 JSON 行 stdio 通道与 C++ 宿主解耦后，不要求它必须 C++；`thinking::runtime` 仍是纯 C++ 库，零 UI 依赖。
