@@ -145,6 +145,15 @@ thinking_enable_strict_warnings(thinking_runtime)
 set_target_properties(thinking_kernel thinking_runtime PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
 
+if(THINKING_BUILD_CLI)
+    add_executable(thinking_cli cli/main.cpp)
+    target_include_directories(thinking_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                              ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_features(thinking_cli PRIVATE cxx_std_23)
+    target_link_libraries(thinking_cli PRIVATE thinking_runtime)
+    thinking_enable_strict_warnings(thinking_cli)
+endif()
+
 add_library(thinking_c SHARED src/runtime/c_api/c_api.cpp)
 target_include_directories(thinking_c PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -399,6 +408,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_commands_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_commands_test)
     add_test(NAME runtime_commands COMMAND runtime_commands_test)
+
+    if(THINKING_BUILD_CLI)
+        add_test(NAME cli_test
+            COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.py
+                    $<TARGET_FILE:thinking_cli>)
+    endif()
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P

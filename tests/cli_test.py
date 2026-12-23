@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+CLI = sys.argv[1]
+
+
+def run(args, stdin=None, check=None):
+    proc = subprocess.run([CLI] + args, input=stdin, text=True, capture_output=True)
+    if check is not None:
+        assert proc.returncode == check, f"exit {proc.returncode} != {check}: {proc.stderr}"
+    return proc
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = str(Path(tmp) / "sessions")
+    global_args = ["--sessions-root", root]
+    version = run(global_args + ["version"], check=0)
+    assert version.stdout.strip() == "0.1.0", version.stdout
+
+    created = run(global_args + ["new", "--cwd", tmp, "--title", "CLI Session"], check=0)
+    session_id = created.stdout.strip()
+    assert len(session_id) == 36 and session_id[14] == "7", session_id
+
+    listed = run(global_args + ["list"], check=0)
+    assert session_id in listed.stdout and "CLI Session" in listed.stdout, listed.stdout
+
+    shown = run(global_args + ["show", session_id, "--json"], check=0)
+    show_json = json.loads(shown.stdout)
+    assert show_json["sessionId"] == session_id and show_json["seq"] == 1, show_json
+
+    folded = run(global_args + ["fold", session_id], check=0)
+    fold_json = json.loads(folded.stdout)
+    assert fold_json["seq"] == 1 and "meta" in fold_json["docs"], fold_json
+
+    viewed = run(global_args + ["view", session_id, "--json"], check=0)
+    view_json = json.loads(viewed.stdout)
+    assert view_json["viewId"].startswith("view-") and isinstance(view_json["entries"], list)
+    assert "docs" in view_json and "tasks" in view_json and "wake" in view_json
+
+    prompted = run(global_args + ["prompt", session_id, "hello"])
+    assert prompted.returncode == 1 and "no_generation_extension" in prompted.stderr, prompted.stderr
+
+    missing = run(global_args + ["show", "missing-session"], check=1)
+    assert "not_found" in missing.stderr, missing.stderr
+    unknown = run(global_args + ["bogus-command"], check=2)
+    assert "unknown command" in unknown.stderr, unknown.stderr
+
+    host_input = (
+        json.dumps({"id": 1, "cmd": "listSessions"}) + "\n" +
+        json.dumps({"id": 2, "cmd": "createSession", "cwd": "/tmp", "title": "Pipe"}) + "\n" +
+        json.dumps({"id": 3, "cmd": "whatever"}) + "\n"
+    )
+    hosted = run(global_args + ["host"], stdin=host_input, check=0)
+    lines = [json.loads(line) for line in hosted.stdout.splitlines() if line.strip()]
+    assert lines[0]["id"] == 1 and lines[0]["ok"] is True and "sessions" in lines[0]["result"]
+    assert lines[1]["id"] == 2 and lines[1]["ok"] is True and "sessionId" in lines[1]["result"]
+    assert lines[2]["id"] == 3 and lines[2]["ok"] is False and lines[2]["error"]["code"] == "unknown_command"
+    print("cli_test: PASS")
