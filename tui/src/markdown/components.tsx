@@ -1,7 +1,9 @@
 import { Box, Text } from "ink";
 import type { ReactNode } from "react";
 import { highlightCode } from "./highlight.ts";
+import { osc8Link } from "../osc.ts";
 import { inlinePlainText, type MarkdownBlock, type MarkdownInline } from "./parse.ts";
+import { TableBlock } from "./table.tsx";
 
 function renderInline(parts: MarkdownInline[], prefix: string): ReactNode[] {
   return parts.map((part, index) => {
@@ -29,17 +31,20 @@ function renderInline(parts: MarkdownInline[], prefix: string): ReactNode[] {
         );
       case "codespan":
         return (
-          <Text key={key} color="cyan">
+          <Text key={key} color="cyan" backgroundColor="black">
             {part.text}
           </Text>
         );
-      case "link":
+      case "link": {
+        const label = inlinePlainText(part.children);
+        const linked = osc8Link(label, part.href);
         return (
           <Text key={key} color="blue" underline>
-            {renderInline(part.children, key)}
+            {linked}
             {part.href !== "" ? <Text dimColor> ({part.href})</Text> : null}
           </Text>
         );
+      }
       case "image":
         return (
           <Text key={key} dimColor>
@@ -52,33 +57,19 @@ function renderInline(parts: MarkdownInline[], prefix: string): ReactNode[] {
   });
 }
 
-function cellsToWidths(rows: MarkdownInline[][][]): number[] {
-  const widths: number[] = [];
-  for (const row of rows) {
-    row.forEach((cell, index) => {
-      const length = inlinePlainText(cell).length;
-      widths[index] = Math.max(widths[index] ?? 0, length);
-    });
-  }
-  return widths;
+function listMarker(block: Extract<MarkdownBlock, { type: "list" }>, itemIndex: number, item: { task: boolean; checked: boolean }): string {
+  if (item.task) return item.checked ? "✓ " : "☐ ";
+  if (block.ordered) return `${block.start + itemIndex}. `;
+  return "• ";
 }
 
-function padCell(text: string, width: number, align: string | null | undefined): string {
-  if (text.length >= width) return text;
-  const space = width - text.length;
-  if (align === "right") return " ".repeat(space) + text;
-  if (align === "center") {
-    const left = Math.floor(space / 2);
-    return " ".repeat(left) + text + " ".repeat(space - left);
-  }
-  return text + " ".repeat(space);
-}
-
-function renderBlock(block: MarkdownBlock, key: string): ReactNode {
+export function renderMarkdownBlock(block: MarkdownBlock, key: string, maxWidth?: number): ReactNode {
   switch (block.type) {
     case "heading": {
+      const prefix = `${"#".repeat(Math.min(6, Math.max(1, block.depth)))} `;
       return (
         <Text key={key} bold underline={block.depth === 1} color={block.depth === 1 ? "cyan" : undefined}>
+          {prefix}
           {renderInline(block.inline, key)}
         </Text>
       );
@@ -92,65 +83,66 @@ function renderBlock(block: MarkdownBlock, key: string): ReactNode {
     case "code":
       return (
         <Box key={key} flexDirection="column" marginLeft={1}>
-          <Text dimColor>{block.language !== "" ? block.language : "code"}{block.closed ? "" : " (streaming)"}</Text>
+          <Text dimColor>
+            {block.language !== "" ? block.language : "code"}
+            {block.closed ? "" : " (streaming)"}
+          </Text>
           <Text>{highlightCode(block.text, block.language)}</Text>
         </Box>
       );
     case "list":
       return (
         <Box key={key} flexDirection="column">
-          {block.items.map((item, itemIndex) => {
-            const marker = item.task
-              ? item.checked
-                ? "✓ "
-                : "☐ "
-              : block.ordered
-                ? `${block.start + itemIndex}. `
-                : "• ";
-            return (
-              <Box key={`${key}-${itemIndex}`} flexDirection="column" paddingLeft={1}>
-                <Box>
-                  <Text>{marker}</Text>
-                  <MarkdownBlocks blocks={item.blocks} nested />
-                </Box>
-              </Box>
-            );
-          })}
+          {block.items.map((item, itemIndex) => (
+            <Box key={`${key}-${itemIndex}`} flexDirection="column" paddingLeft={1}>
+              {item.blocks.length === 0 ? (
+                <Text>{listMarker(block, itemIndex, item)}</Text>
+              ) : (
+                item.blocks.map((child, childIndex) => (
+                  <Box key={`${key}-${itemIndex}-${childIndex}`}>
+                    <Text>{childIndex === 0 ? listMarker(block, itemIndex, item) : "  "}</Text>
+                    {childIndex === 0 ? (
+                      renderMarkdownBlock(child, `${key}-${itemIndex}-${childIndex}`, maxWidth)
+                    ) : (
+                      <Box flexDirection="column" paddingLeft={2}>
+                        {renderMarkdownBlock(child, `${key}-${itemIndex}-${childIndex}`, maxWidth)}
+                      </Box>
+                    )}
+                  </Box>
+                ))
+              )}
+            </Box>
+          ))}
         </Box>
       );
     case "blockquote":
       return (
         <Box key={key} flexDirection="column" paddingLeft={1}>
-          <Text dimColor>│ </Text>
-          <MarkdownBlocks blocks={block.blocks} nested />
+          {block.blocks.map((child, index) => (
+            <Box key={`${key}-${index}`}>
+              <Text dimColor>│ </Text>
+              {renderMarkdownBlock(child, `${key}-${index}`, maxWidth)}
+            </Box>
+          ))}
         </Box>
       );
     case "hr":
-      return <Text key={key} dimColor>───</Text>;
-    case "table": {
-      const widths = cellsToWidths([block.header, ...block.rows]);
-      const line = (row: MarkdownInline[][], rowIndex: number): ReactNode => (
-        <Text key={`${key}-r${rowIndex}`}>
-          {row
-            .map((cell, index) =>
-              padCell(inlinePlainText(cell), widths[index] ?? 0, block.align[index]),
-            )
-            .join(" │ ")}
+      return (
+        <Text key={key} dimColor>
+          ───
         </Text>
       );
-      const border = `├─${widths.map((width) => "─".repeat(Math.max(1, width))).join("─┼─")}─┤`;
-      const top = `┌─${widths.map((width) => "─".repeat(Math.max(1, width))).join("─┬─")}─┐`;
-      const bottom = `└─${widths.map((width) => "─".repeat(Math.max(1, width))).join("─┴─")}─┘`;
+    case "table":
       return (
         <Box key={key} flexDirection="column">
-          <Text>{top}</Text>
-          {line(block.header, -1)}
-          <Text>{border}</Text>
-          {block.rows.map((row, index) => line(row, index))}
-          <Text>{bottom}</Text>
+          <TableBlock
+            header={block.header}
+            rows={block.rows}
+            align={block.align}
+            maxWidth={maxWidth}
+          />
         </Box>
       );
-    }
     case "html":
       return (
         <Text key={key} dimColor>
@@ -169,13 +161,13 @@ export function MarkdownBlocks({ blocks, nested = false }: MarkdownBlocksProps) 
   if (nested) {
     return (
       <>
-        {blocks.map((block, index) => renderBlock(block, `b-${index}`))}
+        {blocks.map((block, index) => renderMarkdownBlock(block, `b-${index}`))}
       </>
     );
   }
   return (
     <Box flexDirection="column">
-      {blocks.map((block, index) => renderBlock(block, `b-${index}`))}
+      {blocks.map((block, index) => renderMarkdownBlock(block, `b-${index}`))}
     </Box>
   );
 }

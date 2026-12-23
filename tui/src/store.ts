@@ -1,5 +1,11 @@
 // TUI 事件归约与视图状态（纯函数，测试可直接驱动合成事件流）。
 import type { HostEvent, SubmitResponse } from "./ffi.ts";
+import {
+  applyLoginEvent,
+  emptyState as emptyLoginState,
+  type LoginBackendEvent,
+  type LoginViewState,
+} from "../../extensions/providers/opencode/login_ui.ts";
 
 export interface ViewEntry {
   id: string;
@@ -39,6 +45,28 @@ export interface LivePartial {
   targets: Record<string, string>;
 }
 
+export interface InboxItem {
+  id: string;
+  kind: string;
+  content: string;
+  state: string;
+  seq: number;
+}
+
+export interface SubagentTab {
+  sessionId: string;
+  viewId: string | null;
+  cursor: number;
+  entries: ViewEntry[];
+  before: string | null;
+  docs: Record<string, unknown>;
+  tasks: TaskSummary[];
+  wake: WakeState;
+  livePartial: LivePartial[];
+}
+
+export type TuiPane = "transcript" | "inspect";
+
 export interface TuiState {
   screen: "sessions" | "transcript";
   sessions: SessionSummary[];
@@ -55,6 +83,11 @@ export interface TuiState {
   livePartial: LivePartial[];
   lastError: string | null;
   events: HostEvent[];
+  pane: TuiPane;
+  login: LoginViewState;
+  models: Record<string, unknown>[];
+  lastUsage: unknown | null;
+  subagent: SubagentTab | null;
 }
 
 export function createInitialState(): TuiState {
@@ -74,6 +107,11 @@ export function createInitialState(): TuiState {
     livePartial: [],
     lastError: null,
     events: [],
+    pane: "transcript",
+    login: emptyLoginState(),
+    models: [],
+    lastUsage: null,
+    subagent: null,
   };
 }
 
@@ -121,6 +159,86 @@ function mergeTasks(existing: TaskSummary[], incoming: TaskSummary[]): TaskSumma
   return next;
 }
 
+function parseDocs(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? { ...value } : {};
+}
+
+function applyCommitToCollections(
+  state: {
+    cursor: number;
+    entries: ViewEntry[];
+    before: string | null;
+    docs: Record<string, unknown>;
+    tasks: TaskSummary[];
+    livePartial: LivePartial[];
+  },
+  event: HostEvent,
+): {
+  cursor: number;
+  entries: ViewEntry[];
+  before: string | null;
+  docs: Record<string, unknown>;
+  tasks: TaskSummary[];
+  livePartial: LivePartial[];
+} {
+  const dropped = new Set(
+    Array.isArray(event.dropped)
+      ? event.dropped.filter((id): id is string => typeof id === "string")
+      : [],
+  );
+  const entries = state.entries.filter((entry) => !dropped.has(entry.id));
+  for (const entry of asEntries(event.entries)) {
+    const index = entries.findIndex((item) => item.id === entry.id);
+    if (index >= 0) entries[index] = entry;
+    else entries.push(entry);
+  }
+  const docs = { ...state.docs };
+  if (Array.isArray(event.docs)) {
+    for (const change of event.docs) {
+      if (!isRecord(change) || typeof change.name !== "string") continue;
+      docs[change.name] = change.value;
+    }
+  }
+  return {
+    cursor: typeof event.seq === "number" ? event.seq : state.cursor,
+    entries,
+    before: typeof event.before === "string" ? event.before : null,
+    docs,
+    tasks: mergeTasks(state.tasks, asTasks(event.tasks)),
+    livePartial: [],
+  };
+}
+
+function applyLivePatch(livePartial: LivePartial[], event: HostEvent): LivePartial[] | null {
+  if (typeof event.runId !== "string") return null;
+  const runId = event.runId;
+  const existing = livePartial.find((item) => item.runId === runId);
+  const targets: Record<string, string> = existing ? { ...existing.targets } : {};
+  if (Array.isArray(event.deltas)) {
+    for (const delta of event.deltas) {
+      if (!isRecord(delta) || typeof delta.target !== "string") continue;
+      const append = typeof delta.append === "string" ? delta.append : "";
+      const target = delta.target;
+      targets[target] = (targets[target] ?? "") + append;
+    }
+  }
+  if (Array.isArray(event.replace)) {
+    for (const item of event.replace) {
+      if (!isRecord(item) || typeof item.target !== "string") continue;
+      targets[item.target] =
+        typeof item.value === "string" ? item.value : JSON.stringify(item.value ?? null);
+    }
+  }
+  const next: LivePartial = {
+    runId,
+    seq: typeof event.seq === "number" ? event.seq : 0,
+    targets,
+  };
+  return existing
+    ? livePartial.map((item) => (item.runId === runId ? next : item))
+    : [...livePartial, next];
+}
+
 export function applyOpenView(
   state: TuiState,
   result: Record<string, unknown>,
@@ -128,7 +246,7 @@ export function applyOpenView(
   readOnly = false,
 ): TuiState {
   const wake = asWake(result.wake) ?? { active: false, at: null };
-  const docs = isRecord(result.docs) ? { ...result.docs } : {};
+  const docs = parseDocs(result.docs);
   return {
     ...state,
     screen: "transcript",
@@ -143,75 +261,86 @@ export function applyOpenView(
     wake,
     livePartial: [],
     lastError: null,
+    pane: "transcript",
+    subagent: null,
   };
 }
 
+/** 打开子代理会话的只读页签（openView 子会话结果）；不改变父会话活动视图。 */
+export function applySubagentOpen(
+  state: TuiState,
+  result: Record<string, unknown>,
+  sessionId: string,
+): TuiState {
+  const tab: SubagentTab = {
+    sessionId,
+    viewId: typeof result.viewId === "string" ? result.viewId : null,
+    cursor: typeof result.cursor === "number" ? result.cursor : 0,
+    entries: asEntries(result.entries),
+    before: typeof result.before === "string" ? result.before : null,
+    docs: parseDocs(result.docs),
+    tasks: asTasks(result.tasks),
+    wake: asWake(result.wake) ?? { active: false, at: null },
+    livePartial: [],
+  };
+  return { ...state, subagent: tab, lastError: null };
+}
+
+export function closeSubagent(state: TuiState): TuiState {
+  if (state.subagent === null) return state;
+  return { ...state, subagent: null };
+}
+
 export function applyEvent(state: TuiState, event: HostEvent): TuiState {
+  if (state.subagent !== null && typeof event.session === "string" &&
+      event.session === state.subagent.sessionId) {
+    const tab = state.subagent;
+    if (event.type === "view.commit") {
+      if (tab.viewId === null || event.view !== tab.viewId) return state;
+      const next = applyCommitToCollections(tab, event);
+      return { ...state, subagent: { ...tab, ...next } };
+    }
+    if (event.type === "live.patch") {
+      const livePartial = applyLivePatch(tab.livePartial, event);
+      return livePartial === null ? state : { ...state, subagent: { ...tab, livePartial } };
+    }
+    if (event.type === "live.close") {
+      const runId = typeof event.runId === "string" ? event.runId : "";
+      return {
+        ...state,
+        subagent: {
+          ...tab,
+          livePartial: tab.livePartial.filter((item) => item.runId !== runId),
+        },
+      };
+    }
+    if (event.type === "wake") {
+      const wake = asWake(event);
+      return wake === null ? state : { ...state, subagent: { ...tab, wake } };
+    }
+    if (event.type === "task.changed") {
+      const task = isRecord(event.task) ? asTasks([event.task]) : [];
+      return { ...state, subagent: { ...tab, tasks: mergeTasks(tab.tasks, task) } };
+    }
+  }
   if (event.type === "view.commit") {
     if (state.viewId === null || event.view !== state.viewId) return state;
-    const dropped = new Set(
-      Array.isArray(event.dropped)
-        ? event.dropped.filter((id): id is string => typeof id === "string")
-        : [],
-    );
-    const entries = state.entries.filter((entry) => !dropped.has(entry.id));
-    for (const entry of asEntries(event.entries)) {
-      const index = entries.findIndex((item) => item.id === entry.id);
-      if (index >= 0) entries[index] = entry;
-      else entries.push(entry);
+    if (
+      typeof event.session === "string" &&
+      state.activeSessionId !== null &&
+      event.session !== state.activeSessionId
+    ) {
+      return state;
     }
-    const docs = { ...state.docs };
-    if (Array.isArray(event.docs)) {
-      for (const change of event.docs) {
-        if (!isRecord(change) || typeof change.name !== "string") continue;
-        docs[change.name] = change.value;
-      }
-    }
+    const next = applyCommitToCollections(state, event);
     const events = [...state.events, event].slice(-200);
-    return {
-      ...state,
-      cursor: typeof event.seq === "number" ? event.seq : state.cursor,
-      entries,
-      before: typeof event.before === "string" ? event.before : null,
-      docs,
-      tasks: mergeTasks(state.tasks, asTasks(event.tasks)),
-      livePartial: [],
-      events,
-    };
+    return { ...state, ...next, events };
   }
 
   if (event.type === "live.patch") {
     if (state.activeSessionId !== null && event.session !== state.activeSessionId) return state;
-    if (typeof event.runId !== "string") return state;
-    const runId = event.runId;
-    const existing = state.livePartial.find((item) => item.runId === runId);
-    const targets: Record<string, string> = existing ? { ...existing.targets } : {};
-    if (Array.isArray(event.deltas)) {
-      for (const delta of event.deltas) {
-        if (!isRecord(delta) || typeof delta.target !== "string") continue;
-        const append = typeof delta.append === "string" ? delta.append : "";
-        const target = delta.target;
-        targets[target] = (targets[target] ?? "") + append;
-      }
-    }
-    if (Array.isArray(event.replace)) {
-      for (const item of event.replace) {
-        if (!isRecord(item) || typeof item.target !== "string") continue;
-        targets[item.target] =
-          typeof item.value === "string" ? item.value : JSON.stringify(item.value ?? null);
-      }
-    }
-    const next: LivePartial = {
-      runId,
-      seq: typeof event.seq === "number" ? event.seq : 0,
-      targets,
-    };
-    return {
-      ...state,
-      livePartial: existing
-        ? state.livePartial.map((item) => (item.runId === runId ? next : item))
-        : [...state.livePartial, next],
-    };
+    const livePartial = applyLivePatch(state.livePartial, event);
+    return livePartial === null ? state : { ...state, livePartial };
   }
 
   if (event.type === "live.close") {
@@ -233,6 +362,45 @@ export function applyEvent(state: TuiState, event: HostEvent): TuiState {
     if (state.activeSessionId !== null && event.session !== state.activeSessionId) return state;
     const task = isRecord(event.task) ? asTasks([event.task]) : [];
     return { ...state, tasks: mergeTasks(state.tasks, task) };
+  }
+
+  if (event.type === "event") {
+    if (
+      typeof event.session === "string" &&
+      state.activeSessionId !== null &&
+      event.session !== state.activeSessionId
+    ) {
+      return state;
+    }
+    const events = [...state.events, event].slice(-200);
+    const name = typeof event.name === "string" ? event.name : "";
+    if (name === "login" && isRecord(event.payload)) {
+      const eventPayload = event.payload as unknown as LoginBackendEvent;
+      if (
+        eventPayload.state === "form" ||
+        eventPayload.state === "code" ||
+        eventPayload.state === "success" ||
+        eventPayload.state === "error" ||
+        eventPayload.state === "cancelled" ||
+        eventPayload.state === "expired"
+      ) {
+        return {
+          ...state,
+          events,
+          login: applyLoginEvent(state.login, eventPayload),
+        };
+      }
+    }
+    if (name === "models" && isRecord(event.payload)) {
+      const items = Array.isArray(event.payload.items)
+        ? event.payload.items.filter(isRecord)
+        : [];
+      return { ...state, events, models: items };
+    }
+    if (name === "opencode_usage") {
+      return { ...state, events, lastUsage: event.payload ?? null };
+    }
+    return { ...state, events };
   }
 
   if (event.type === "error") {
@@ -278,6 +446,9 @@ export function applyResponse(
       typeof args.session === "string"
         ? args.session
         : state.activeSessionId ?? "";
+    if (args.asSubagent === true || args.subagent === true) {
+      return applySubagentOpen(state, result, sessionId);
+    }
     return applyOpenView(state, result, sessionId, args.readOnly === true);
   }
   if (command === "loadEarlier" && Array.isArray(result.items)) {
@@ -399,4 +570,35 @@ export function livePartialThinking(state: TuiState): string {
 export function activeSession(state: TuiState): SessionSummary | null {
   if (state.activeSessionId === null) return null;
   return state.sessions.find((item) => item.sessionId === state.activeSessionId) ?? null;
+}
+
+/** inbox 文档规范化为队列项（忽略非法项）。 */
+export function inboxItems(state: TuiState): InboxItem[] {
+  const inbox = state.docs.inbox;
+  if (!Array.isArray(inbox)) return [];
+  const items: InboxItem[] = [];
+  for (const raw of inbox) {
+    if (!isRecord(raw)) continue;
+    items.push({
+      id: String(raw.id ?? ""),
+      kind: String(raw.kind ?? "prompt"),
+      content: typeof raw.content === "string" ? raw.content : String(raw.content ?? ""),
+      state: typeof raw.state === "string" ? raw.state : "queued",
+      seq: typeof raw.seq === "number" ? raw.seq : 0,
+    });
+  }
+  return items;
+}
+
+export function togglePane(state: TuiState): TuiState {
+  return { ...state, pane: state.pane === "inspect" ? "transcript" : "inspect" };
+}
+
+export function setPane(state: TuiState, pane: TuiPane): TuiState {
+  return state.pane === pane ? state : { ...state, pane };
+}
+
+export function closeLogin(state: TuiState): TuiState {
+  if (state.login.kind === "hidden") return state;
+  return { ...state, login: emptyLoginState() };
 }

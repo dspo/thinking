@@ -1,19 +1,37 @@
 import { Box, Text, useApp, useInput } from "ink";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   applyEvent,
   applyResponse,
   clearPendingGate,
+  closeLogin,
+  closeSubagent,
   createInitialState,
   isBusy,
+  modelLabel,
   pendingGate,
+  setPane,
+  togglePane,
   type TuiState,
 } from "../store.ts";
 import type { HostClient, SubmitResponse } from "../ffi.ts";
+import type { LoginCommand } from "../../../extensions/providers/opencode/login_ui.ts";
+import {
+  exportFileName,
+  parseSlashCommand,
+  validateSlashCommand,
+} from "../commands.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import { Composer } from "./Composer.tsx";
+import { HelpOverlay } from "./HelpOverlay.tsx";
+import { InspectPanel } from "./InspectPanel.tsx";
+import { LoginCard } from "./LoginCard.tsx";
+import { QueuePanel } from "./QueuePanel.tsx";
 import { SessionList } from "./SessionList.tsx";
 import { StatusBar } from "./StatusBar.tsx";
+import { SubagentView } from "./SubagentView.tsx";
 import { Transcript } from "./Transcript.tsx";
 
 export interface AppProps {
@@ -28,6 +46,27 @@ function errorText(response: SubmitResponse): string | null {
   if (response.ok) return null;
   if (response.error === undefined) return "unknown error";
   return `${response.error.code}: ${response.error.message}`;
+}
+
+function loginCommandInvocation(command: LoginCommand): {
+  command: string;
+  args: Record<string, unknown>;
+} {
+  switch (command.cmd) {
+    case "login":
+      return { command: "login", args: {} };
+    case "login_select":
+      return { command: "login_select", args: { provider: command.provider } };
+    case "login_api_key":
+      return {
+        command: "login_api_key",
+        args: { provider: command.provider, apiKey: command.apiKey },
+      };
+    case "login_cancel":
+      return { command: "login_cancel", args: {} };
+    default:
+      return { command: "login", args: {} };
+  }
 }
 
 export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
@@ -113,27 +152,68 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  useInput(
-    (input, key) => {
-      if (help && (key.escape || input === "?" || input === "q")) setHelp(false);
+  const openSubagent = useCallback(
+    (sessionId: string) => {
+      if (sessionId === "") return;
+      const response = runCommand("openView", {
+        session: sessionId,
+        readOnly: true,
+        asSubagent: true,
+      });
+      if (response?.ok !== true) setToast("子代理会话打开失败");
     },
-    { isActive: help },
+    [runCommand],
   );
+
+  const handleLoginCommand = useCallback(
+    (command: LoginCommand) => {
+      const session = state.activeSessionId;
+      if (session === null) return;
+      const invocation = loginCommandInvocation(command);
+      runCommand("invoke", {
+        session,
+        command: invocation.command,
+        args: invocation.args,
+      });
+      if (command.cmd === "login_cancel") {
+        setState((prev) => closeLogin(prev));
+      }
+    },
+    [runCommand, state.activeSessionId],
+  );
+
+  const handleLoginClose = useCallback(() => {
+    if (state.login.kind === "form" || state.login.kind === "code") {
+      const session = state.activeSessionId;
+      if (session !== null) {
+        runCommand("invoke", { session, command: "login_cancel", args: {} });
+      }
+    }
+    setState((prev) => closeLogin(prev));
+  }, [runCommand, state.activeSessionId, state.login.kind]);
 
   const handleSlash = useCallback(
     (raw: string) => {
-      const body = raw.trim().slice(1);
-      const space = body.search(/\s/);
-      const name = space === -1 ? body : body.slice(0, space);
-      const arg = space === -1 ? "" : body.slice(space + 1).trim();
+      const parsed = validateSlashCommand(raw);
+      if (parsed === null) return;
+      if (!parsed.valid) {
+        setToast(parsed.error ?? "invalid command");
+        return;
+      }
       const session = state.activeSessionId;
-      switch (name) {
+      const arg = parsed.arg;
+      switch (parsed.name) {
         case "new":
           createSession();
           return;
         case "sessions":
           if (state.viewId !== null) runCommand("closeView", { view: state.viewId });
-          setState((prev) => ({ ...prev, screen: "sessions" }));
+          setState((prev) => ({
+            ...prev,
+            screen: "sessions",
+            subagent: null,
+            pane: "transcript",
+          }));
           runCommand("listSessions");
           return;
         case "quit":
@@ -143,18 +223,19 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
         case "help":
           setHelp(true);
           return;
+        case "inspect":
+          if (session !== null) setState((prev) => setPane(prev, "inspect"));
+          return;
         case "model":
-          if (session === null || arg === "") {
-            setToast("用法：/model <name>");
+          if (session === null) return;
+          if (arg === "") {
+            setToast(`当前模型：${modelLabel(state) || "未设置"}`);
             return;
           }
           runCommand("setModel", { session, model: arg });
           return;
         case "effort":
-          if (session === null || !["off", "low", "medium", "high", "max"].includes(arg)) {
-            setToast("用法：/effort off|low|medium|high|max");
-            return;
-          }
+          if (session === null) return;
           runCommand("setEffort", { session, effort: arg });
           return;
         case "compact":
@@ -162,32 +243,46 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
           runCommand("compact", arg === "" ? { session } : { session, instructions: arg });
           return;
         case "rename":
-          if (session === null || arg === "") {
-            setToast("用法：/rename <title>");
-            return;
-          }
+          if (session === null) return;
           runCommand("rename", { session, title: arg });
           return;
-        case "export":
+        case "export": {
           if (session === null) return;
-          runCommand("export", { session, format: arg === "jsonl" ? "jsonl" : "markdown" });
-          return;
-        case "fork":
-          if (session === null) return;
-          runCommand("fork", arg === "" ? { session } : { session, atEntryId: arg });
-          return;
-        case "access":
-          if (session === null || (arg !== "full" && arg !== "sandbox")) {
-            setToast("用法：/access full|sandbox");
+          const format = arg === "jsonl" ? "jsonl" : "markdown";
+          const response = runCommand("export", { session, format });
+          if (response?.ok !== true) return;
+          const content = response.result?.content;
+          if (typeof content !== "string") {
+            setToast("导出失败：无内容");
             return;
           }
+          try {
+            const path = resolve(cwd, exportFileName(session, format));
+            writeFileSync(path, content, "utf8");
+            setToast(`已导出：${path}`);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setToast(`导出写入失败：${message}`);
+          }
+          return;
+        }
+        case "fork": {
+          if (session === null) return;
+          const response = runCommand(
+            "fork",
+            arg === "" ? { session } : { session, atEntryId: arg },
+          );
+          if (response?.ok !== true) return;
+          const forked = response.result?.sessionId;
+          if (typeof forked === "string" && forked !== "") openSession(forked);
+          return;
+        }
+        case "access":
+          if (session === null) return;
           runCommand("setAccess", { session, accessMode: arg });
           return;
         case "approval":
-          if (session === null || (arg !== "auto" && arg !== "ask")) {
-            setToast("用法：/approval auto|ask");
-            return;
-          }
+          if (session === null) return;
           runCommand("setAccess", { session, approvalMode: arg });
           return;
         case "login":
@@ -195,15 +290,15 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
           runCommand("invoke", { session, command: "login", args: {} });
           return;
         default:
-          setToast(`unknown command: /${name}`);
+          setToast(`unknown command: /${parsed.name}`);
       }
     },
-    [createSession, exit, runCommand, state.activeSessionId, state.viewId],
+    [createSession, cwd, exit, openSession, runCommand, state],
   );
 
   const handleSend = useCallback(
     (text: string, mode: "prompt" | "steer" | "follow_up") => {
-      if (text.trim().startsWith("/")) {
+      if (parseSlashCommand(text) !== null) {
         handleSlash(text);
         return;
       }
@@ -240,6 +335,51 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
   );
 
   const gate = pendingGate(state);
+  const loginVisible = state.login.kind !== "hidden";
+  const subagentTab = state.subagent;
+
+  useInput((input, key) => {
+    if (key.ctrl && input === "l") {
+      try {
+        process.stdout.write("\u001b[2J\u001b[H");
+      } catch {
+        // 非 TTY 忽略清屏
+      }
+      return;
+    }
+    if (help) {
+      if (key.escape || input === "?" || input === "q") setHelp(false);
+      return;
+    }
+    if (state.screen === "sessions") {
+      if (input === "?") setHelp(true);
+      return;
+    }
+    if (gate !== null || loginVisible) return;
+    if (subagentTab !== null) {
+      if (input === "?") setHelp(true);
+      else if (key.escape) setState((prev) => closeSubagent(prev));
+      return;
+    }
+    if (state.pane === "inspect") {
+      if (input === "?") {
+        setHelp(true);
+        return;
+      }
+    }
+    if (key.tab || input === "\t") {
+      setState((prev) => togglePane(prev));
+      return;
+    }
+    if (key.escape && state.pane === "inspect") {
+      setState((prev) => setPane(prev, "transcript"));
+      return;
+    }
+    if (key.pageUp && state.before !== null && state.viewId !== null) {
+      runCommand("loadEarlier", { view: state.viewId, before: state.before });
+    }
+  });
+
   if (state.screen === "sessions") {
     return (
       <Box flexDirection="column">
@@ -254,7 +394,49 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
         {toast !== null || state.lastError !== null ? (
           <Text color="red">{toast ?? state.lastError}</Text>
         ) : null}
-        {help ? <HelpOverlay onClose={() => setHelp(false)} /> : null}
+        {help ? <HelpOverlay isActive onClose={() => setHelp(false)} /> : null}
+      </Box>
+    );
+  }
+
+  if (subagentTab !== null) {
+    return (
+      <Box flexDirection="column">
+        <StatusBar state={state} />
+        {help ? (
+          <HelpOverlay isActive onClose={() => setHelp(false)} />
+        ) : (
+          <SubagentView
+            state={state}
+            tab={subagentTab}
+            isActive
+            onClose={() => setState((prev) => closeSubagent(prev))}
+          />
+        )}
+        {toast !== null || state.lastError !== null ? (
+          <Text color="red">{toast ?? state.lastError}</Text>
+        ) : null}
+      </Box>
+    );
+  }
+
+  if (state.pane === "inspect") {
+    return (
+      <Box flexDirection="column">
+        <StatusBar state={state} />
+        {help ? (
+          <HelpOverlay isActive onClose={() => setHelp(false)} />
+        ) : (
+          <InspectPanel
+            state={state}
+            isActive
+            onClose={() => setState((prev) => setPane(prev, "transcript"))}
+            onOpenSubagent={openSubagent}
+          />
+        )}
+        {toast !== null || state.lastError !== null ? (
+          <Text color="red">{toast ?? state.lastError}</Text>
+        ) : null}
       </Box>
     );
   }
@@ -263,7 +445,8 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
     <Box flexDirection="column">
       <StatusBar state={state} />
       <Transcript state={state} />
-      {gate !== null && !help ? (
+      <QueuePanel state={state} />
+      {gate !== null && !help && !loginVisible ? (
         <ApprovalCard
           gate={gate}
           isActive
@@ -271,11 +454,19 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
         />
       ) : null}
       {help ? (
-        <HelpOverlay onClose={() => setHelp(false)} />
+        <HelpOverlay isActive onClose={() => setHelp(false)} />
+      ) : loginVisible ? (
+        <LoginCard
+          login={state.login}
+          isActive={!help}
+          onCommand={handleLoginCommand}
+          onClose={handleLoginClose}
+          onOpenUri={(uri) => setToast(`打开登录链接：${uri}`)}
+        />
       ) : (
         <Composer
           busy={isBusy(state)}
-          isActive={!help && gate === null}
+          isActive={!help && gate === null && !loginVisible}
           disabled={state.readOnly}
           onSubmit={handleSend}
           onAbort={handleAbort}
@@ -286,18 +477,6 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
       {toast !== null || state.lastError !== null ? (
         <Text color="red">{toast ?? state.lastError}</Text>
       ) : null}
-    </Box>
-  );
-}
-
-function HelpOverlay({ onClose }: { onClose: () => void }) {
-  return (
-    <Box flexDirection="column" borderStyle="round" borderColor="cyan" paddingX={1}>
-      <Text bold>帮助（Esc/? 关闭）</Text>
-      <Text>Enter 发送 · Shift+Enter 换行 · Ctrl+G steer · Ctrl+C abort</Text>
-      <Text>/new /sessions /model /effort /compact /rename /export /fork /access /approval /login /quit</Text>
-      <Text>审批卡：y/Enter 允许 · n/Esc 拒绝</Text>
-      <Text dimColor>按任意关闭键返回</Text>
     </Box>
   );
 }

@@ -66,7 +66,7 @@ export function isSafeLoginUri(url: string): boolean {
   return SAFE_URI_HOSTS.has(host);
 }
 
-function emptyState(): LoginViewState {
+export function emptyState(): LoginViewState {
   return {
     kind: "hidden",
     providers: [],
@@ -82,8 +82,56 @@ function emptyState(): LoginViewState {
   };
 }
 
+/**
+ * 纯归约：把一条 login 事件折叠进既有视图状态（`LoginViewModel.handleEvent` 的内核，
+ * 便于 store 纯函数与 React 状态共享同一语义）。
+ */
+export function applyLoginEvent(
+  currentState: LoginViewState,
+  event: LoginBackendEvent,
+): LoginViewState {
+  const prevKind = currentState.kind;
+  const next: LoginViewState = {
+    ...emptyState(),
+    kind: event.state,
+    providers: [...currentState.providers],
+  };
+  switch (event.state) {
+    case "form":
+      next.providers = event.providers !== undefined ? [...event.providers] : [];
+      break;
+    case "code":
+      next.provider = event.provider ?? "";
+      next.userCode = event.userCode ?? "";
+      next.verificationUri = event.verificationUri ?? "";
+      next.expiresAt = event.expiresAt ?? 0;
+      break;
+    case "success":
+      next.provider = event.provider ?? "";
+      next.email = event.email ?? "";
+      next.orgName = event.orgName ?? "";
+      break;
+    case "error":
+      next.provider = event.provider ?? "";
+      next.error = event.error ?? "";
+      break;
+    case "cancelled":
+    case "expired":
+      next.provider = event.provider ?? "";
+      break;
+  }
+  if (prevKind !== event.state) next.apiKeyProvider = "";
+  return next;
+}
+
 export class LoginViewModel {
   private current: LoginViewState = emptyState();
+
+  constructor(initial?: LoginViewState) {
+    if (initial !== undefined) {
+      this.current = { ...initial, providers: [...initial.providers] };
+    }
+  }
 
   /** 当前视图状态（只读快照；调用方不得原地修改）。 */
   get state(): LoginViewState {
@@ -92,38 +140,7 @@ export class LoginViewModel {
 
   /** 折叠一条后端 login 事件。状态切换时重置 API Key 展开态（对应 QML onLoginStateChanged）。 */
   handleEvent(event: LoginBackendEvent): void {
-    const prevKind = this.current.kind;
-    const next: LoginViewState = {
-      ...emptyState(),
-      kind: event.state,
-      providers: this.current.providers,
-    };
-    switch (event.state) {
-      case "form":
-        next.providers = event.providers !== undefined ? [...event.providers] : [];
-        break;
-      case "code":
-        next.provider = event.provider ?? "";
-        next.userCode = event.userCode ?? "";
-        next.verificationUri = event.verificationUri ?? "";
-        next.expiresAt = event.expiresAt ?? 0;
-        break;
-      case "success":
-        next.provider = event.provider ?? "";
-        next.email = event.email ?? "";
-        next.orgName = event.orgName ?? "";
-        break;
-      case "error":
-        next.provider = event.provider ?? "";
-        next.error = event.error ?? "";
-        break;
-      case "cancelled":
-      case "expired":
-        next.provider = event.provider ?? "";
-        break;
-    }
-    if (prevKind !== event.state) next.apiKeyProvider = "";
-    this.current = next;
+    this.current = applyLoginEvent(this.current, event);
   }
 
   /** 请求登录表单（`login` 命令）。 */

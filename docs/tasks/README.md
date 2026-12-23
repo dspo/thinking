@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S4 进行中 —— T4.0–T4.13 已提交，下一任务为 T4.14 完整 TUI；详见 `docs/handoff/S4.md`。
+> 未完成点（handoff）：S4 进行中 —— T4.0–T4.14 已提交，下一任务为 T4.15 端到端与重启混沌回归；详见 `docs/handoff/S4.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
@@ -86,7 +86,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T4.11 `codemode` + `spill`
 - [x] T4.12 `mcp` 最小 + structured-output/title/usage/warming
 - [x] T4.13 `providers-opencode` 接线
-- [ ] T4.14 完整 TUI
+- [x] T4.14 完整 TUI
 - [ ] T4.15 端到端 + 重启混沌回归
 
 ### S5（`docs/tasks/S5.md`）

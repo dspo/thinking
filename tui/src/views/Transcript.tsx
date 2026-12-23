@@ -1,6 +1,7 @@
 import { Box, Static, Text } from "ink";
 import type { ReactNode } from "react";
 import { Markdown } from "./Markdown.tsx";
+import { UncertainCard, isUncertainEntry } from "./UncertainCard.tsx";
 import {
   livePartialText,
   livePartialThinking,
@@ -80,6 +81,7 @@ function AssistantBlocks({ content }: { content: unknown }) {
 }
 
 function ToolResult({ entry }: { entry: ViewEntry }) {
+  if (isUncertainEntry(entry)) return <UncertainCard entry={entry} />;
   const name = typeof entry.body.name === "string" ? entry.body.name : "tool_result";
   const toolUseId = typeof entry.body.toolUseId === "string" ? entry.body.toolUseId : "";
   const isError = entry.body.isError === true;
@@ -133,11 +135,7 @@ export function TranscriptEntry({ entry }: { entry: ViewEntry }) {
   if (entry.kind === "custom") {
     const customType = typeof entry.body.customType === "string" ? entry.body.customType : "custom";
     if (customType.includes("uncertain")) {
-      return (
-        <Box borderStyle="round" borderColor="yellow" paddingX={1}>
-          <Text color="yellow">effect uncertain · {customType}</Text>
-        </Box>
-      );
+      return <UncertainCard entry={entry} />;
     }
     return <Text dimColor>[custom: {customType}]</Text>;
   }
