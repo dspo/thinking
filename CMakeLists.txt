@@ -33,6 +33,10 @@ add_library(thinking_kernel STATIC
     src/kernel/log/lock.cpp
     src/kernel/log/reader.cpp
     src/kernel/log/writer.cpp
+    src/kernel/commit/ops.cpp
+    src/kernel/commit/builder.cpp
+    src/kernel/commit/validate.cpp
+    src/kernel/state/apply.cpp
 )
 add_library(thinking::kernel ALIAS thinking_kernel)
 target_include_directories(thinking_kernel PUBLIC
@@ -82,4 +86,10 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_log_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_log_test)
     add_test(NAME kernel_log COMMAND kernel_log_test)
+
+    add_executable(kernel_op_validate_test tests/kernel_op_validate_test.cpp)
+    target_link_libraries(kernel_op_validate_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_op_validate_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_op_validate_test)
+    add_test(NAME kernel_op_validate COMMAND kernel_op_validate_test)
 endif()
