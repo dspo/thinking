@@ -23,7 +23,10 @@
 #include "kernel/task/catalog.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/task/step.h"
+#include "runtime/effect/crypto_provider.h"
 #include "runtime/effect/fs_provider.h"
+#include "runtime/effect/granted_provider.h"
+#include "runtime/effect/net_provider.h"
 #include "runtime/effect/process_provider.h"
 #include "runtime/js/registry.h"
 #include "runtime/js/sandbox/codemode.h"
@@ -305,6 +308,29 @@ std::string toolExecutionScript(const Registry &registry, const std::string &too
     return script;
 }
 
+std::string commandExecutionScript(const Registry &registry, const std::string &command,
+                                   const Json &args,
+                                   const std::vector<std::string> &extraSources = {}) {
+    std::string script = buildRegistryContextScript(registry, extraSources);
+    script.append("let __thinkingCmd = null;\n");
+    script.append("for (const def of __thinkingDefs) {\n");
+    script.append("  for (const cmd of (def.commands || [])) {\n");
+    script.append("    if (cmd && cmd.name === ");
+    script.append(kernel::canonical(Json(command)));
+    script.append(") __thinkingCmd = cmd;\n");
+    script.append("  }\n}\n");
+    script.append(
+        "if (!__thinkingCmd || typeof __thinkingCmd.run !== 'function') throw new Error('command "
+        "handler missing');\n");
+    script.append("const __cmdResult = await __thinkingCmd.run(__thinkingCtx, ");
+    script.append(kernel::canonical(args));
+    script.append(");\n");
+    script.append(
+        "return { kind: \"done\", result: __cmdResult && typeof __cmdResult === 'object' && "
+        "\"result\" in __cmdResult ? __cmdResult.result : __cmdResult };\n");
+    return script;
+}
+
 kernel::Outcome parseOutcome(const Json &value, std::vector<Op> draftOps) {
     kernel::Outcome outcome;
     outcome.draftOps = std::move(draftOps);
@@ -362,6 +388,79 @@ std::string sessionCwdOf(const SessionState &state) {
     if (it == state.docs.end() || !it->second.value.isObject()) return "";
     const Json *cwd = it->second.value.find("cwd");
     return cwd != nullptr && cwd->isString() ? cwd->asString() : "";
+}
+
+Json buildSessionConfig(const HostCommandContext &context, const std::string &sessionId,
+                        const SessionState &state) {
+    Json::Object config;
+    auto setEnv = [&config](const char *name, const char *key) {
+        const char *value = std::getenv(name);
+        if (value != nullptr && *value != '\0') config.insert_or_assign(key, Json(value));
+    };
+    setEnv("OPENCODE_CONSOLE_BASE", "opencodeConsoleBase");
+    setEnv("THINKING_OPENCODE_CONSOLE_BASE", "opencodeConsoleBase");
+    setEnv("OPENCODE_GO_BASE", "opencodeGoBase");
+    setEnv("THINKING_OPENCODE_GO_BASE", "opencodeGoBase");
+    setEnv("OPENCODE_ZEN_BASE", "opencodeZenBase");
+    setEnv("THINKING_OPENCODE_ZEN_BASE", "opencodeZenBase");
+    setEnv("OPENCODE_AUTH_STORE", "opencodeAuthStore");
+    setEnv("OPENCODE_AUTH_CONTENT", "opencodeAuthContent");
+    setEnv("OPENCODE_API_KEY", "opencodeApiKey");
+    setEnv("OPENCODE_MODELS_CACHE_PATH", "opencodeModelsCachePath");
+    auto mergeFields = [&config](const Json &object) {
+        if (!object.isObject()) return;
+        for (const auto &[key, value] : object.asObject()) {
+            if (value.isString())
+                config.insert_or_assign(key, value);
+            else if (value.isBool())
+                config.insert_or_assign(key, Json(value.asBool() ? "true" : "false"));
+            else if (value.isInt())
+                config.insert_or_assign(key, Json(std::to_string(value.asInt())));
+        }
+    };
+    for (const char *docName : {"x.providers", "x.opencode"}) {
+        const auto it = state.docs.find(docName);
+        if (it == state.docs.end() || !it->second.value.isObject()) continue;
+        for (const auto &[key, value] : it->second.value.asObject()) {
+            if (key == "opencode" && value.isObject())
+                mergeFields(value);
+            else if (value.isString())
+                config.insert_or_assign(key, value);
+            else if (value.isBool())
+                config.insert_or_assign(key, Json(value.asBool() ? "true" : "false"));
+            else if (value.isInt())
+                config.insert_or_assign(key, Json(std::to_string(value.asInt())));
+        }
+    }
+    const auto agentIt = state.docs.find("agent");
+    if (agentIt != state.docs.end() && agentIt->second.value.isObject()) {
+        const Json &agent = agentIt->second.value;
+        for (const char *key : {"model", "provider"}) {
+            const Json *value = agent.find(key);
+            if (value != nullptr && value->isString() && !value->asString().empty()) {
+                config.insert_or_assign(key, *value);
+            }
+        }
+        for (const auto &[key, value] : agent.asObject()) {
+            if (key.starts_with("opencode") && value.isString())
+                config.insert_or_assign(key, value);
+        }
+    }
+    const std::string sessionDir = context.store->sessionPath(sessionId);
+    config.insert_or_assign("sessionPath", Json(sessionDir));
+    config.insert_or_assign("sessionDir", Json(sessionDir));
+    if (!config.contains("opencodeModelsCachePath")) {
+        config.insert_or_assign("opencodeModelsCachePath",
+                                Json(sessionDir + "/opencode-models-cache.json"));
+    }
+    if (context.grantedStores.contains("opencode")) {
+        const auto authStore = config.find("opencodeAuthStore");
+        if (authStore == config.end() || !authStore->second.isString() ||
+            authStore->second.asString().empty()) {
+            config.insert_or_assign("opencodeAuthStore", Json("opencode"));
+        }
+    }
+    return Json(std::move(config));
 }
 
 EffectContext makeEffectContext(HostCommandContext &context, const Session &session,
@@ -764,6 +863,7 @@ std::expected<Json, Error> performNestedCodemodeTool(
     request.phase = "codemode#" + std::to_string(ordinal);
     request.checkpoint = Json::object();
     request.sessionSnapshot = buildSessionSnapshot(context, sessionId, session.state());
+    request.config = buildSessionConfig(context, sessionId, session.state());
     request.nowMs = context.clock->nowMs();
     const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                deadline - std::chrono::steady_clock::now())
@@ -923,6 +1023,37 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
     }
     EffectContext effectContext =
         makeEffectContext(context, session, sessionId, taskId, std::move(extraCancelled));
+    if (kind == "net.fetch") {
+        NetProvider provider;
+        auto performed = provider.perform(kind, args, effectContext);
+        if (!performed) {
+            return EffectExecution{false, Json(),
+                                   performed.error().code + ": " + performed.error().message};
+        }
+        return EffectExecution{true, *performed, ""};
+    }
+    if (kind == "crypto.randomBytes") {
+        CryptoProvider provider;
+        auto performed = provider.perform(kind, args, effectContext);
+        if (!performed) {
+            return EffectExecution{false, Json(),
+                                   performed.error().code + ": " + performed.error().message};
+        }
+        return EffectExecution{true, *performed, ""};
+    }
+    if (kind.starts_with("granted.")) {
+        std::vector<std::string> files = context.grantedFiles;
+        const std::string cachePath =
+            context.store->sessionPath(sessionId) + "/opencode-models-cache.json";
+        if (std::ranges::find(files, cachePath) == files.end()) files.push_back(cachePath);
+        GrantedProvider provider(files, context.grantedStores);
+        auto performed = provider.perform(kind, args, effectContext);
+        if (!performed) {
+            return EffectExecution{false, Json(),
+                                   performed.error().code + ": " + performed.error().message};
+        }
+        return EffectExecution{true, *performed, ""};
+    }
     if (kind == "process.exec") {
         const std::string runId = sessionRunId(session.state());
         const std::string callId = callIdOfTask(session.state(), taskId);
@@ -1034,6 +1165,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         jsRequest.attempt = request.attempt;
         jsRequest.checkpoint = request.checkpoint ? *request.checkpoint : Json(nullptr);
         jsRequest.sessionSnapshot = buildSessionSnapshot(context, sessionId, session.state());
+        jsRequest.config = buildSessionConfig(context, sessionId, session.state());
         jsRequest.nowMs = clock.nowMs();
         jsRequest.script = taskPhaseScript(context.registry, request.name, request.version,
                                            request.phase, context.mcp.dynamicSources(sessionId));
@@ -1109,6 +1241,63 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
 }
 
 }  // namespace
+
+std::expected<Json, Error> invokeExtensionCommand(HostCommandContext &context,
+                                                  const std::string &sessionId,
+                                                  const std::string &command, const Json &args) {
+    if (context.readOnlySessions.contains(sessionId)) {
+        return std::unexpected(Error{"read_only", "session opened read-only"});
+    }
+    if (context.registry.findCommand(command) == nullptr) {
+        return std::unexpected(Error{"unknown_command", "unknown command " + command});
+    }
+    if (context.pool == nullptr) {
+        return std::unexpected(Error{"runtime_unavailable", "JS pool unavailable"});
+    }
+    auto opened = context.store->openWritable(sessionId);
+    if (!opened) return std::unexpected(opened.error());
+    kernel::Session session = std::move(*opened);
+    const std::string taskId = "cmd-" + std::to_string(++context.commandSeq) + "-" + sessionId;
+    js::JsStepRequest request;
+    request.taskId = taskId;
+    request.sessionId = sessionId;
+    request.phase = "run";
+    request.checkpoint = Json::object();
+    request.sessionSnapshot = buildSessionSnapshot(context, sessionId, session.state());
+    request.config = buildSessionConfig(context, sessionId, session.state());
+    request.script = commandExecutionScript(context.registry, command, args,
+                                            context.mcp.dynamicSources(sessionId));
+    request.nowMs = context.clock->nowMs();
+    std::size_t ordinal = 0;
+    js::JsStepCallbacks callbacks;
+    callbacks.effect = [&context, &session, &sessionId, &taskId, &ordinal](
+                           const std::string &kind, const Json &effectArgs,
+                           const std::string &cls) -> Json {
+        (void)cls;
+        const std::string key = kernel::effectKey(taskId, "run", ordinal++);
+        auto performed = performHostEffect(context, session, sessionId, taskId, key, kind,
+                                           effectArgs, context.pool, {});
+        if (performed.ok) {
+            return objectOf({{"ok", Json(true)}, {"value", std::move(performed.value)}});
+        }
+        return objectOf({{"ok", Json(false)}, {"error", Json(performed.error)}});
+    };
+    auto step = context.pool->runStep(request, callbacks);
+    if (!step) {
+        return std::unexpected(
+            Error{"command_failed", step.error().code + ": " + step.error().message});
+    }
+    if (!step->draftOps.empty()) {
+        auto committed = session.commit(step->draftOps);
+        if (!committed) return std::unexpected(committed.error());
+        emitAfterCommit(context, sessionId, session.state());
+    }
+    Json response = objectOf({{"ok", Json(true)}});
+    if (const Json *result = step->outcome.find("result"); result != nullptr && !result->isNull()) {
+        response.asObject().emplace("result", *result);
+    }
+    return response;
+}
 
 bool isSessionTerminal(const kernel::SessionStore &store, std::string_view sessionId) {
     return isSessionTerminalStore(store, std::string(sessionId));

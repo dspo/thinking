@@ -179,7 +179,12 @@ async function refreshGoUsageAndEmitInner(
   // 凭证条目带 server/orgId：用量端点 origin 与 workspace 头由此决定。
   const entry = readCredentialEntry(providerId);
   const entryRecord = entry !== null && entry.type === "oauth" ? entry : null;
-  const server = typeof entryRecord?.server === "string" ? entryRecord.server : undefined;
+  const configuredBase =
+    typeof options.baseUrl === "string" && options.baseUrl.trim() !== ""
+      ? options.baseUrl.trim()
+      : undefined;
+  const server = configuredBase ??
+    (typeof entryRecord?.server === "string" ? entryRecord.server : undefined);
   const orgId = typeof entryRecord?.orgId === "string" ? entryRecord.orgId : undefined;
   const result = await fetchGoUsage(
     {

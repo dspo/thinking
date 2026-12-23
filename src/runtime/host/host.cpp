@@ -46,6 +46,37 @@ struct Host::Impl {
             const char *shell = std::getenv("SHELL");
             context.hostShell = shell != nullptr && *shell != '\0' ? shell : "/bin/sh";
         }
+        context.grantedFiles = options.grantedFiles;
+        context.grantedStores = options.grantedStores;
+        if (const char *envStores = std::getenv("THINKING_GRANTED_STORE");
+            envStores != nullptr && *envStores != '\0') {
+            const std::string_view text(envStores);
+            std::size_t start = 0;
+            while (start <= text.size()) {
+                const std::size_t comma = text.find(',', start);
+                const std::string_view entry = comma == std::string_view::npos
+                                                   ? text.substr(start)
+                                                   : text.substr(start, comma - start);
+                const std::size_t eq = entry.find('=');
+                if (eq != std::string_view::npos && eq > 0 && eq + 1 < entry.size()) {
+                    context.grantedStores.insert_or_assign(std::string(entry.substr(0, eq)),
+                                                           std::string(entry.substr(eq + 1)));
+                }
+                if (comma == std::string_view::npos) break;
+                start = comma + 1;
+            }
+        }
+        if (!context.grantedStores.contains("opencode")) {
+            const char *dbEnv = std::getenv("OPENCODE_DB");
+            if (dbEnv != nullptr && *dbEnv != '\0') {
+                context.grantedStores.emplace("opencode", dbEnv);
+            } else if (const char *home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+                context.grantedStores.emplace("opencode", (std::filesystem::path(home) / ".local" /
+                                                           "share" / "opencode" / "opencode.db")
+                                                              .string());
+            }
+        }
+        context.pool = &pool;
         runtimeThread = std::thread([this] { runtimeLoop(); });
     }
 

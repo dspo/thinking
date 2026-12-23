@@ -19,6 +19,7 @@ struct EvalHooks {
     std::string phase;
     kernel::Json checkpoint;
     kernel::Json sessionSnapshot = kernel::Json::object();
+    kernel::Json config = kernel::Json::object();
     std::int64_t nowMs = 0;
     std::function<kernel::Json(const std::string &kind, const kernel::Json &args,
                                const std::string &replayClass)>

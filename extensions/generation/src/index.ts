@@ -32,6 +32,11 @@ import { computeToolDeltas } from "./tool_delta.ts";
 import { titleUpdateFor } from "../../misc/src/title.ts";
 import { accumulateUsage, estimateEntryTokens } from "../../misc/src/usage.ts";
 import { responseFormatFromConfigAndTools } from "../../misc/src/structured.ts";
+import {
+  maybeRefreshGoUsageAfterRun,
+  refreshOpenCodeCredential,
+  resolveOpenCodeRoute,
+} from "../../providers/opencode/wiring.ts";
 
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
@@ -225,6 +230,7 @@ interface LlmConfig {
   effort: string;
   headers: string[];
   responseFormat?: unknown;
+  routeCredential?: string;
 }
 
 function llmConfig(ctx: StepCtx): LlmConfig {
@@ -240,6 +246,29 @@ function llmConfig(ctx: StepCtx): LlmConfig {
   if (Array.isArray(extra.headers)) {
     headers = extra.headers.filter((item): item is string => typeof item === "string");
   }
+  let resolvedWire = wire;
+  let resolvedModel = model;
+  let resolvedProvider = provider;
+  let resolvedUrl = url;
+  let routeCredential = "";
+  if (model.startsWith("opencode-go/") || model.startsWith("opencode/")) {
+    const session = (ctx.session ?? {}) as { sessionDir?: unknown };
+    const sessionDir = typeof session.sessionDir === "string" ? session.sessionDir : "";
+    const resolved = resolveOpenCodeRoute(model, sessionDir);
+    if (resolved !== null) {
+      routeCredential = resolved.credential;
+      resolvedWire = resolved.route.wire ?? resolvedWire;
+      resolvedModel = resolved.route.model;
+      resolvedProvider = resolved.provider;
+      if (resolved.missingCredential) {
+        resolvedUrl = "";
+        headers = [];
+      } else {
+        resolvedUrl = resolved.url;
+        headers = resolved.headers;
+      }
+    }
+  }
   let responseFormat: unknown = undefined;
   for (const key of ["responseFormat", "structuredOutput", "outputSchema"]) {
     if (extra[key] !== undefined) {
@@ -251,7 +280,16 @@ function llmConfig(ctx: StepCtx): LlmConfig {
       break;
     }
   }
-  return { url, wire, model, provider, effort, headers, responseFormat };
+  return {
+    url: resolvedUrl,
+    wire: resolvedWire,
+    model: resolvedModel,
+    provider: resolvedProvider,
+    effort,
+    headers,
+    responseFormat,
+    routeCredential,
+  };
 }
 
 function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: PromptState): string {
@@ -751,9 +789,15 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "model_error" });
     return { kind: "failed", error: "recipe_bytes_mismatch" };
   }
-  const url = recipe && typeof recipe.url === "string" && recipe.url !== "" ? recipe.url : cfg.url;
-  const headers =
-    recipe && Array.isArray(recipe.headers) ? recipe.headers.filter((item): item is string => typeof item === "string") : cfg.headers;
+  const recipeUrl =
+    recipe && typeof recipe.url === "string" && recipe.url !== "" ? recipe.url : cfg.url;
+  const recipeHeaders =
+    recipe && Array.isArray(recipe.headers)
+      ? recipe.headers.filter((item): item is string => typeof item === "string")
+      : cfg.headers;
+  const routeBacked = cfg.routeCredential !== undefined && cfg.routeCredential !== "";
+  const url = routeBacked ? cfg.url : recipeUrl;
+  const headers = routeBacked ? cfg.headers : recipeHeaders;
   const checkpointRaw =
     ctx.checkpoint && typeof ctx.checkpoint === "object"
       ? (ctx.checkpoint as Record<string, unknown>)
@@ -762,7 +806,7 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     typeof checkpointRaw.effectBase === "number" && Number.isFinite(checkpointRaw.effectBase)
       ? Math.max(0, Math.floor(checkpointRaw.effectBase))
       : 0;
-  const nextBase = currentBase + 1;
+  const nextBase = currentBase + 8;
   const resilience: Record<string, unknown> =
     live.resilience && typeof live.resilience === "object"
       ? { ...(live.resilience as Record<string, unknown>) }
@@ -789,8 +833,11 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     const errorType = response && typeof response.errorClass === "string" ? response.errorClass : undefined;
     const errorBody = response ? response.errorBody : undefined;
     const streamedOutput = response !== null && response.streamedOutput === true;
-    if (status === 401 && cfg.provider === "opencode") {
+    if (status === 401 && cfg.provider.startsWith("opencode")) {
       if (resilience.authRetried !== true) {
+        if (cfg.routeCredential !== undefined && cfg.routeCredential !== "") {
+          await refreshOpenCodeCredential(cfg.routeCredential);
+        }
         live = {
           ...live,
           resilience: { ...resilience, authRetried: true, lastError: errorMsg },
@@ -945,6 +992,9 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     delete nextLive.runFailure;
     ctx.setDoc("live", 1, nextLive);
     return { kind: "yield", nextPhase: "prepare" };
+  }
+  if (cfg.routeCredential === "opencode-go") {
+    await maybeRefreshGoUsageAfterRun(cfg.routeCredential, cfg.model);
   }
   const nextLive: Record<string, unknown> = { ...live, runId: null, status: "idle" };
   delete nextLive.runFailure;

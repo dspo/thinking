@@ -636,7 +636,29 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
     if (command.cmd == "rename") return renameCommand(context, args);
     if (command.cmd == "compact") return compactCommand(context, args);
     if (command.cmd == "invoke") {
-        return std::unexpected(Error{"unknown_command", "no extension command handler"});
+        const std::string sessionId = sessionArg(args);
+        std::string commandName = stringArg(args, "command");
+        if (commandName.empty()) commandName = stringArg(args, "cmd");
+        if (sessionId.empty() || commandName.empty()) {
+            return std::unexpected(Error{"invalid_args", "session/command required"});
+        }
+        if (context.readOnlySessions.contains(sessionId)) {
+            return std::unexpected(Error{"read_only", "session opened read-only"});
+        }
+        Json callArgs = Json::object();
+        if (const Json *provided = args.find("args"); provided != nullptr && !provided->isNull()) {
+            callArgs = *provided;
+        } else if (args.isObject()) {
+            Json::Object rest;
+            for (const auto &[key, value] : args.asObject()) {
+                if (key == "session" || key == "sessionId" || key == "command" || key == "cmd") {
+                    continue;
+                }
+                rest.emplace(key, value);
+            }
+            callArgs = Json(std::move(rest));
+        }
+        return invokeExtensionCommand(context, sessionId, commandName, callArgs);
     }
     if (command.cmd == "applyRegistry") return applyRegistryCommand(context, args);
     if (command.cmd == "fork" || command.cmd == "export") {

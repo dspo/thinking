@@ -176,12 +176,14 @@ set_target_properties(thinking_kernel thinking_runtime PROPERTIES
 
 if(THINKING_DEFAULT_BUILTINS_MANIFEST)
     file(GLOB_RECURSE THINKING_EXTENSION_SOURCES CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/extensions/*/src/*")
+        "${CMAKE_CURRENT_SOURCE_DIR}/extensions/*/src/*"
+        "${CMAKE_CURRENT_SOURCE_DIR}/extensions/providers/opencode/*")
     add_custom_command(
         OUTPUT "${THINKING_DEFAULT_BUILTINS_MANIFEST}"
         COMMAND "${BUN_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/script/build-extensions.ts"
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/script/build-extensions.ts"
+            "${CMAKE_CURRENT_SOURCE_DIR}/script/engine-shims.ts"
             "${CMAKE_CURRENT_SOURCE_DIR}/extensions/builtin.json"
             ${THINKING_EXTENSION_SOURCES}
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -547,6 +549,18 @@ if(THINKING_BUILD_TESTS)
         add_dependencies(runtime_subagent_test thinking_extensions)
     endif()
     add_test(NAME runtime_subagent COMMAND runtime_subagent_test)
+
+    add_executable(runtime_opencode_integration_test tests/runtime_opencode_integration_test.cpp)
+    target_link_libraries(runtime_opencode_integration_test PRIVATE thinking_runtime ${THINKING_SQLITE3_LIBRARY})
+    if(THINKING_SQLITE3_INCLUDE_DIR)
+        target_include_directories(runtime_opencode_integration_test SYSTEM PRIVATE ${THINKING_SQLITE3_INCLUDE_DIRS})
+    endif()
+    target_compile_features(runtime_opencode_integration_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_opencode_integration_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_opencode_integration_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_opencode_integration COMMAND runtime_opencode_integration_test)
 
     add_executable(runtime_misc_test tests/runtime_misc_test.cpp)
     target_link_libraries(runtime_misc_test PRIVATE thinking_runtime)

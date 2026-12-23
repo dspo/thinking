@@ -288,13 +288,17 @@ static void configureSession(const std::string &root, const std::string &session
     check(committed.has_value(), "misc.write_config");
 }
 
-static bool pollIdle(Host &host, std::chrono::milliseconds timeout) {
+static bool pollIdle(Host &host, const std::string &sessionId, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 20);
         if (!events) return false;
         for (const auto &event : *events) {
             if (event.find("type") == nullptr || event.find("type")->asString() != "view.commit") {
+                continue;
+            }
+            if (event.find("session") == nullptr ||
+                event.find("session")->asString() != sessionId) {
                 continue;
             }
             const Json *docs = event.find("docs");
@@ -321,11 +325,15 @@ static Json docOf(const thinking::kernel::SessionState &state, const std::string
 }
 
 static bool sendPrompt(Host &host, const std::string &sessionId, const std::string &text) {
+    for (;;) {
+        auto pending = host.poll(256, 0);
+        if (!pending || pending->empty()) break;
+    }
     auto input = host.submit(CommandEnvelope{
         2, "sendInput",
         objectOf({{"session", Json(sessionId)}, {"text", Json(text)}, {"mode", Json("prompt")}})});
     if (!input) return false;
-    return pollIdle(host, std::chrono::milliseconds(8000));
+    return pollIdle(host, sessionId, std::chrono::milliseconds(8000));
 }
 
 static std::expected<thinking::kernel::Session, thinking::kernel::Error> openWritableRetry(

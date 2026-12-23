@@ -6,7 +6,8 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, type Plugin } from "esbuild";
+import { engineShimSource } from "./engine-shims.ts";
 
 export interface ManifestEntry {
   name: string;
@@ -42,6 +43,21 @@ function validateDefinition(def: unknown): ExtensionDefinition {
 }
 
 /** 打包单个扩展入口并返回 manifest 条目；写入 outDir。 */
+const engineShimPlugin: Plugin = {
+  name: "thinking-engine-shims",
+  setup(pluginBuild) {
+    pluginBuild.onResolve({ filter: /^engine:/ }, (args) => ({
+      path: args.path,
+      namespace: "thinking-engine",
+    }));
+    pluginBuild.onLoad({ filter: /.*/, namespace: "thinking-engine" }, (args) => {
+      const source = engineShimSource(args.path);
+      if (source === null) return { errors: [{ text: `unsupported engine module: ${args.path}` }] };
+      return { contents: source, loader: "js" };
+    });
+  },
+};
+
 export async function buildExtensionEntry(entryPath: string, outDir: string): Promise<ManifestEntry> {
   const resolvedEntry = resolve(entryPath);
   const result = await build({
@@ -55,6 +71,7 @@ export async function buildExtensionEntry(entryPath: string, outDir: string): Pr
     legalComments: "none",
     logLevel: "silent",
     banner: { js: DEFINE_BANNER },
+    plugins: [engineShimPlugin],
   });
   const output = result.outputFiles[0];
   if (output === undefined) throw new Error(`no output for ${entryPath}`);
@@ -99,7 +116,10 @@ export async function buildBuiltinExtensions(
   const entries: ManifestEntry[] = [];
   for (const item of builtinList) {
     if (typeof item !== "string") throw new Error("builtin extension name must be string");
-    const entry = join(root, "extensions", item, "src", "index.ts");
+    let entry = join(root, "extensions", item, "src", "index.ts");
+    if (!existsSync(entry) && item === "providers-opencode") {
+      entry = join(root, "extensions", "providers", "opencode", "index.ts");
+    }
     if (!existsSync(entry)) continue;
     entries.push(await buildExtensionEntry(entry, outDir));
   }

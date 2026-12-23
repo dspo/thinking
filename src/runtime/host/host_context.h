@@ -5,12 +5,14 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "kernel/log/open.h"
 #include "kernel/view/view.h"
 #include "runtime/clock/clock.h"
 #include "runtime/host/command.h"
 #include "runtime/host/queue.h"
+#include "runtime/js/pool.h"
 #include "runtime/js/registry.h"
 #include "runtime/mcp/mcp_manager.h"
 
@@ -32,6 +34,11 @@ struct HostCommandContext {
     std::uint64_t liveSeq = 0;
     std::string hostPlatform;
     std::string hostShell;
+    std::vector<std::string> grantedFiles;
+    std::map<std::string, std::string> grantedStores;
+    js::JsPool *pool = nullptr;
+    std::uint64_t commandSeq = 0;
+    std::map<std::string, std::uint64_t> eventScanSeq;
     mcp::McpManager mcp;
 
     void requestAbortCancel(const std::string &sessionId) {

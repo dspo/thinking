@@ -48,6 +48,7 @@ std::expected<JsStepOutput, kernel::Error> JsPool::runStep(const JsStepRequest &
     hooks.phase = request.phase;
     hooks.checkpoint = request.checkpoint;
     hooks.sessionSnapshot = request.sessionSnapshot;
+    hooks.config = request.config;
     hooks.nowMs = request.nowMs;
     if (callbacks.effect) hooks.effect = callbacks.effect;
     std::vector<kernel::Op> drafts;

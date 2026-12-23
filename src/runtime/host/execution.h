@@ -15,4 +15,8 @@ namespace thinking::runtime {
 [[nodiscard]] bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store,
                                     Clock &clock, js::JsPool &pool);
 
+[[nodiscard]] std::expected<kernel::Json, kernel::Error> invokeExtensionCommand(
+    HostCommandContext &context, const std::string &sessionId, const std::string &command,
+    const kernel::Json &args);
+
 }  // namespace thinking::runtime

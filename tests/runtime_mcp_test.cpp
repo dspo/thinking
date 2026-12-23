@@ -420,13 +420,17 @@ static void writeLlmConfig(const std::string &root, const std::string &sessionId
     check(committed.has_value(), "mcp.write_llm_config");
 }
 
-static bool pollIdle(Host &host, std::chrono::milliseconds timeout) {
+static bool pollIdle(Host &host, const std::string &sessionId, std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 20);
         if (!events) return false;
         for (const auto &event : *events) {
             if (event.find("type") == nullptr || event.find("type")->asString() != "view.commit") {
+                continue;
+            }
+            if (event.find("session") == nullptr ||
+                event.find("session")->asString() != sessionId) {
                 continue;
             }
             const Json *docs = event.find("docs");
@@ -614,7 +618,7 @@ int main() {
         objectOf(
             {{"session", Json(sessionId)}, {"text", Json("use mcp")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "mcp.send_input");
-    check(pollIdle(*host, std::chrono::milliseconds(8000)), "mcp.generation_idle");
+    check(pollIdle(*host, sessionId, std::chrono::milliseconds(8000)), "mcp.generation_idle");
 
     const auto bodies = llm.bodies();
     check(bodies.size() == 2, "mcp.two_llm_requests");

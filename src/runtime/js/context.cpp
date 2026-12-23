@@ -465,6 +465,7 @@ void installContext(EvalState *state) {
     defineFunction(ctx, global.get(), "__thinkingDefineExtension", jsDefineExtension, 1);
     setProp(ctx, global.get(), "__ctx", JS_DupValue(ctx, ctxObj.get()));
     setProp(ctx, global.get(), "ctx", ctxObj.release());
+    setProp(ctx, global.get(), "__config", jsonToJs(ctx, state->hooks.config));
     JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), nullptr, moduleLoader, nullptr);
     auto prelude = kernel::readWholeFile(THINKING_PRELUDE_FILE);
     if (prelude) {
