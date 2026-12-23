@@ -52,7 +52,7 @@ export function promptTools(ctx: StepCtx): PromptToolState[] {
   const tools: PromptToolState[] = [];
   for (const raw of ctx.registryTools()) {
     if (!raw || typeof raw.name !== "string") continue;
-    const base = {
+    const base: Omit<PromptToolState, "hash"> = {
       name: raw.name,
       origin: typeof raw.origin === "string" ? raw.origin : "",
       description: typeof raw.description === "string" ? raw.description : "",
@@ -64,6 +64,10 @@ export function promptTools(ctx: StepCtx): PromptToolState[] {
       requiresApproval: raw.requiresApproval === true,
       replayClass: typeof raw.replayClass === "string" ? raw.replayClass : "pure",
     };
+    const rawSchema = (raw as { outputSchema?: unknown }).outputSchema;
+    if (rawSchema && typeof rawSchema === "object" && !Array.isArray(rawSchema)) {
+      base.outputSchema = rawSchema as Record<string, unknown>;
+    }
     tools.push({ ...base, hash: hashTool(base, (text) => ctx.hash64(text)) });
   }
   return tools;

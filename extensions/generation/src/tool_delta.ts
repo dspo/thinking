@@ -8,6 +8,7 @@ export interface PromptToolState {
   readOnly: boolean;
   requiresApproval: boolean;
   replayClass: string;
+  outputSchema?: Record<string, unknown> | null;
   hash: string;
 }
 
@@ -68,7 +69,7 @@ export function stableJson(value: unknown): string {
 }
 
 export function hashTool(tool: Omit<PromptToolState, "hash">, hash64: (text: string) => string): string {
-  return hash64(stableJson({
+  const base: Record<string, unknown> = {
     name: tool.name,
     origin: tool.origin,
     description: tool.description,
@@ -77,5 +78,9 @@ export function hashTool(tool: Omit<PromptToolState, "hash">, hash64: (text: str
     readOnly: tool.readOnly,
     requiresApproval: tool.requiresApproval,
     replayClass: tool.replayClass,
-  }));
+  };
+  if (tool.outputSchema !== undefined && tool.outputSchema !== null) {
+    base.outputSchema = tool.outputSchema;
+  }
+  return hash64(stableJson(base));
 }

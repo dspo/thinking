@@ -10,6 +10,7 @@ export interface OpenAiWireInput {
   messages: RenderMessage[];
   effort: string;
   cacheBreakpoints: string[];
+  responseFormat?: Record<string, unknown> | null;
 }
 
 function reasoningEffort(effort: string): string | undefined {
@@ -97,6 +98,7 @@ export function renderOpenAiCompletionsBody(input: OpenAiWireInput): string {
       function: { name: tool.name, description: tool.description, parameters: tool.parameters },
     }));
   }
+  if (input.responseFormat) body.response_format = input.responseFormat;
   return stableJson(body);
 }
 
@@ -183,5 +185,20 @@ export function renderOpenAiResponsesBody(input: OpenAiWireInput): string {
   }
   const effort = reasoningEffort(input.effort);
   if (effort !== undefined) body.reasoning = { effort, summary: "auto" };
+  if (input.responseFormat) {
+    const format = input.responseFormat;
+    if (format.type === "json_schema" && format.json_schema && typeof format.json_schema === "object") {
+      const schema = format.json_schema as Record<string, unknown>;
+      const textFormat: Record<string, unknown> = {
+        type: "json_schema",
+        name: schema.name,
+        schema: schema.schema,
+      };
+      if (schema.strict === true) textFormat.strict = true;
+      body.text = { format: textFormat };
+    } else if (format.type === "json_object") {
+      body.text = { format: { type: "json_object" } };
+    }
+  }
   return stableJson(body);
 }

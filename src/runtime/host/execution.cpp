@@ -97,7 +97,12 @@ Json buildSessionSnapshot(const HostCommandContext &context, const std::string &
     if (snapshot.isObject()) {
         snapshot.asObject().emplace("sessionId", Json(sessionId));
         snapshot.asObject().emplace("sessionDir", Json(context.store->sessionPath(sessionId)));
-        snapshot.asObject().emplace("registry", context.registry.snapshot());
+        Json registrySnapshot = context.registry.snapshot();
+        Json dynamicSnapshot = context.mcp.dynamicRegistrySnapshot(sessionId);
+        if (registrySnapshot.isArray() && dynamicSnapshot.isArray()) {
+            for (auto &item : dynamicSnapshot.asArray()) registrySnapshot.asArray().push_back(item);
+        }
+        snapshot.asObject().emplace("registry", std::move(registrySnapshot));
         const char *home = std::getenv("HOME");
         snapshot.asObject().emplace(
             "host",
@@ -124,19 +129,27 @@ std::expected<void, Error> failTask(Session &session, const std::string &taskId,
     return commitOps(session, {Op{op}});
 }
 
-std::string buildRegistryContextScript(const Registry &registry) {
+void appendRegistrySourceScript(std::string &script, const std::string &source) {
+    script.append("globalThis.__thinkingCapturedDefinition = undefined;\n");
+    script.append("(() => {\n");
+    script.append(source);
+    script.append(
+        "\n;const __thinkingOne = (typeof __thinkingExtension !== \"undefined\" && "
+        "__thinkingExtension && __thinkingExtension.default) ? "
+        "__thinkingExtension.default : globalThis.__thinkingCapturedDefinition;\n");
+    script.append("if (__thinkingOne) __thinkingDefs.push(__thinkingOne);\n");
+    script.append("})();\n");
+}
+
+std::string buildRegistryContextScript(const Registry &registry,
+                                       const std::vector<std::string> &extraSources = {}) {
     std::string script;
     script.append("const __thinkingDefs = [];\n");
     for (const auto &extension : registry.extensions()) {
-        script.append("globalThis.__thinkingCapturedDefinition = undefined;\n");
-        script.append("(() => {\n");
-        script.append(extension.source);
-        script.append(
-            "\n;const __thinkingOne = (typeof __thinkingExtension !== \"undefined\" && "
-            "__thinkingExtension && __thinkingExtension.default) ? "
-            "__thinkingExtension.default : globalThis.__thinkingCapturedDefinition;\n");
-        script.append("if (__thinkingOne) __thinkingDefs.push(__thinkingOne);\n");
-        script.append("})();\n");
+        appendRegistrySourceScript(script, extension.source);
+    }
+    for (const auto &source : extraSources) {
+        appendRegistrySourceScript(script, source);
     }
     script.append("const __thinkingCtx = globalThis.ctx;\n");
     script.append("const __thinkingFindTool = (name) => {\n");
@@ -237,12 +250,14 @@ std::string buildRegistryContextScript(const Registry &registry) {
         "      const replay = tool.replay && typeof tool.replay === 'object' ? tool.replay : "
         "{};\n");
     script.append(
+        "      const outputSchema = tool.outputSchema && typeof tool.outputSchema === 'object' ? "
+        "tool.outputSchema : null;\n");
+    script.append(
         "      __tools.push({ name: tool.name, origin: def.name, description: typeof "
         "tool.description === 'string' ? tool.description : '', parameters: tool.parameters || {}, "
         "requires: Array.isArray(tool.requires) ? tool.requires : [], readOnly: tool.readOnly === "
-        "true, "
-        "requiresApproval: tool.requiresApproval === true, replayClass: replay.class || 'pure' "
-        "});\n");
+        "true, requiresApproval: tool.requiresApproval === true, replayClass: replay.class || "
+        "'pure', outputSchema: outputSchema });\n");
     script.append("    }\n");
     script.append("  }\n");
     script.append("  __tools.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);\n");
@@ -252,8 +267,9 @@ std::string buildRegistryContextScript(const Registry &registry) {
 }
 
 std::string taskPhaseScript(const Registry &registry, const std::string &taskName,
-                            const std::string &taskVersion, const std::string &phase) {
-    std::string script = buildRegistryContextScript(registry);
+                            const std::string &taskVersion, const std::string &phase,
+                            const std::vector<std::string> &extraSources = {}) {
+    std::string script = buildRegistryContextScript(registry, extraSources);
     script.append("let __thinkingTask = null;\n");
     script.append("for (const def of __thinkingDefs) {\n");
     script.append("  for (const task of (def.tasks || [])) {\n");
@@ -278,8 +294,9 @@ std::string taskPhaseScript(const Registry &registry, const std::string &taskNam
 }
 
 std::string toolExecutionScript(const Registry &registry, const std::string &toolName,
-                                const Json &args) {
-    std::string script = buildRegistryContextScript(registry);
+                                const Json &args,
+                                const std::vector<std::string> &extraSources = {}) {
+    std::string script = buildRegistryContextScript(registry, extraSources);
     script.append("const __result = await __thinkingCtx.callTool(");
     script.append(kernel::canonical(Json(toolName)));
     script.append(", ");
@@ -338,6 +355,13 @@ std::string sessionRunId(const SessionState &state) {
     const Json *runId = it->second.value.find("runId");
     if (runId == nullptr || !runId->isString() || runId->asString().empty()) return "stream";
     return runId->asString();
+}
+
+std::string sessionCwdOf(const SessionState &state) {
+    const auto it = state.docs.find("meta");
+    if (it == state.docs.end() || !it->second.value.isObject()) return "";
+    const Json *cwd = it->second.value.find("cwd");
+    return cwd != nullptr && cwd->isString() ? cwd->asString() : "";
 }
 
 EffectContext makeEffectContext(HostCommandContext &context, const Session &session,
@@ -745,7 +769,8 @@ std::expected<Json, Error> performNestedCodemodeTool(
                                deadline - std::chrono::steady_clock::now())
                                .count();
     request.timeoutMs = std::max<std::int64_t>(1, remaining);
-    request.script = toolExecutionScript(context.registry, toolName, args);
+    request.script = toolExecutionScript(context.registry, toolName, args,
+                                         context.mcp.dynamicSources(sessionId));
     js::JsStepCallbacks callbacks;
     callbacks.effect = [&context, &session, &sessionId, &outerTaskId, &childKey, pool, &cancelled](
                            const std::string &kind, const Json &effectArgs,
@@ -939,6 +964,15 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
     if (kind == "codemode.exec") {
         return performCodemodeEffect(context, session, sessionId, taskId, effectKey, args, pool);
     }
+    if (kind == "mcp.call") {
+        context.mcp.ensureDiscovered(sessionId, sessionCwdOf(session.state()));
+        auto called = context.mcp.call(sessionId, args);
+        if (!called) {
+            return EffectExecution{false, Json(),
+                                   called.error().code + ": " + called.error().message};
+        }
+        return EffectExecution{true, *called, ""};
+    }
     return EffectExecution{false, Json(), "unsupported_effect: " + kind};
 }
 
@@ -952,6 +986,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
     auto opened = store.openWritable(sessionId);
     if (!opened) return result;
     Session session = std::move(*opened);
+    context.mcp.ensureDiscovered(sessionId, sessionCwdOf(session.state()));
     RegistryTaskCatalog catalog(context.registry);
     Scheduler scheduler(
         &session.mutableState(),
@@ -1000,8 +1035,8 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         jsRequest.checkpoint = request.checkpoint ? *request.checkpoint : Json(nullptr);
         jsRequest.sessionSnapshot = buildSessionSnapshot(context, sessionId, session.state());
         jsRequest.nowMs = clock.nowMs();
-        jsRequest.script =
-            taskPhaseScript(context.registry, request.name, request.version, request.phase);
+        jsRequest.script = taskPhaseScript(context.registry, request.name, request.version,
+                                           request.phase, context.mcp.dynamicSources(sessionId));
         std::size_t ordinal = 0;
         if (request.checkpoint && request.checkpoint->isObject()) {
             if (const Json *base = request.checkpoint->find("effectBase");

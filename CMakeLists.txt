@@ -129,6 +129,7 @@ add_library(thinking_runtime STATIC
     src/runtime/js/bundle.cpp
     src/runtime/js/loader.cpp
     src/runtime/js/sandbox/codemode.cpp
+    src/runtime/mcp/mcp_manager.cpp
     src/runtime/effect/fence.cpp
     src/runtime/effect/fs_provider.cpp
     src/runtime/effect/process_provider.cpp
@@ -546,6 +547,24 @@ if(THINKING_BUILD_TESTS)
         add_dependencies(runtime_subagent_test thinking_extensions)
     endif()
     add_test(NAME runtime_subagent COMMAND runtime_subagent_test)
+
+    add_executable(runtime_misc_test tests/runtime_misc_test.cpp)
+    target_link_libraries(runtime_misc_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_misc_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_misc_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_misc_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_misc COMMAND runtime_misc_test)
+
+    add_executable(runtime_mcp_test tests/runtime_mcp_test.cpp)
+    target_link_libraries(runtime_mcp_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_mcp_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_mcp_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_mcp_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_mcp COMMAND runtime_mcp_test)
 
     add_executable(runtime_codemode_test tests/runtime_codemode_test.cpp)
     target_link_libraries(runtime_codemode_test PRIVATE thinking_runtime)

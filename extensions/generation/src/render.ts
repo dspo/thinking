@@ -27,6 +27,7 @@ export interface RenderInput {
   toolDeltas?: Record<string, unknown>[];
   reinject?: string;
   cacheBreakpoints?: string[];
+  responseFormat?: Record<string, unknown> | null;
 }
 
 function messageText(body: Record<string, unknown> | undefined): string {
@@ -145,6 +146,7 @@ export function renderWireBody(input: RenderInput): string {
       messages,
       effort: input.effort ?? "off",
       cacheBreakpoints,
+      responseFormat: input.responseFormat ?? null,
     });
   }
   if (input.wire === "openai-responses") {
@@ -156,6 +158,7 @@ export function renderWireBody(input: RenderInput): string {
       messages,
       effort: input.effort ?? "off",
       cacheBreakpoints,
+      responseFormat: input.responseFormat ?? null,
     });
   }
   return renderAnthropicBody({

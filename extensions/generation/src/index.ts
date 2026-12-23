@@ -29,6 +29,9 @@ import {
 } from "./resilience.ts";
 import { renderWireBody } from "./render.ts";
 import { computeToolDeltas } from "./tool_delta.ts";
+import { titleUpdateFor } from "../../misc/src/title.ts";
+import { accumulateUsage, estimateEntryTokens } from "../../misc/src/usage.ts";
+import { responseFormatFromConfigAndTools } from "../../misc/src/structured.ts";
 
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
@@ -221,6 +224,7 @@ interface LlmConfig {
   provider: string;
   effort: string;
   headers: string[];
+  responseFormat?: unknown;
 }
 
 function llmConfig(ctx: StepCtx): LlmConfig {
@@ -236,10 +240,25 @@ function llmConfig(ctx: StepCtx): LlmConfig {
   if (Array.isArray(extra.headers)) {
     headers = extra.headers.filter((item): item is string => typeof item === "string");
   }
-  return { url, wire, model, provider, effort, headers };
+  let responseFormat: unknown = undefined;
+  for (const key of ["responseFormat", "structuredOutput", "outputSchema"]) {
+    if (extra[key] !== undefined) {
+      responseFormat = extra[key];
+      break;
+    }
+    if (agent[key] !== undefined) {
+      responseFormat = agent[key];
+      break;
+    }
+  }
+  return { url, wire, model, provider, effort, headers, responseFormat };
 }
 
 function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: PromptState): string {
+  const responseFormat = responseFormatFromConfigAndTools(
+    cfg.responseFormat,
+    promptState.tools,
+  );
   return renderWireBody({
     wire: cfg.wire,
     model: cfg.model,
@@ -251,6 +270,7 @@ function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: Promp
     entries,
     toolDeltas: promptState.toolDeltas,
     reinject: promptState.pendingReinject,
+    responseFormat,
   });
 }
 
@@ -848,13 +868,18 @@ async function request(ctx: StepCtx): Promise<Outcome> {
   ctx.appendEntry("assistant", assistantBody);
   const usage = response.usage && typeof response.usage === "object" ? (response.usage as Record<string, unknown>) : {};
   const previous = docValue(ctx, "usage");
-  ctx.setDoc("usage", 1, {
-    input: usageNumber(previous.input) + usageNumber(usage.input),
-    output: usageNumber(previous.output) + usageNumber(usage.output),
-    cacheRead: usageNumber(previous.cacheRead) + usageNumber(usage.cacheRead),
-    cacheWrite: usageNumber(previous.cacheWrite) + usageNumber(usage.cacheWrite),
-    updatedAt: ctx.now(),
-  });
+  ctx.setDoc("usage", 1, accumulateUsage(previous, usage, ctx.now()));
+  const assistantHasText = blocks.some((block) =>
+    block && typeof block === "object" && (block as Record<string, unknown>).type === "text" &&
+    typeof (block as Record<string, unknown>).text === "string" &&
+    ((block as Record<string, unknown>).text as string) !== ""
+  );
+  const nextMeta = titleUpdateFor(docValue(ctx, "meta"), orderedEntries(ctx), assistantHasText);
+  if (nextMeta !== null) ctx.setDoc("meta", 1, nextMeta);
+  let contextTokens = 0;
+  for (const entry of orderedEntries(ctx)) contextTokens += estimateEntryTokens(entry);
+  contextTokens += estimateEntryTokens({ kind: "assistant", body: assistantBody });
+  live = { ...live, contextTokens };
   const agentForTurns = docValue(ctx, "agent");
   const maxTurns = typeof agentForTurns.maxTurns === "number" && Number.isFinite(agentForTurns.maxTurns)
     ? Math.floor(agentForTurns.maxTurns)

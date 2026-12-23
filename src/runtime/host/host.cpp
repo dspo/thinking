@@ -77,7 +77,10 @@ struct Host::Impl {
         }
     }
 
-    ~Impl() { stopThread(); }
+    ~Impl() {
+        stopThread();
+        context.mcp.closeAll();
+    }
 
     void stopThread() {
         {
@@ -170,6 +173,7 @@ std::expected<Json, Error> Host::submit(const CommandEnvelope &command) {
         m_impl->shuttingDown.store(true);
         m_impl->events.close();
         m_impl->stopThread();
+        m_impl->context.mcp.closeAll();
         return objectOf({{"ok", Json(true)}});
     }
     auto result = runtime::dispatchHostCommand(m_impl->context, command);
@@ -192,6 +196,7 @@ std::expected<void, Error> Host::shutdown() {
     }
     m_impl->events.close();
     m_impl->stopThread();
+    m_impl->context.mcp.closeAll();
     return {};
 }
 

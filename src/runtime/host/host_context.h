@@ -12,6 +12,7 @@
 #include "runtime/host/command.h"
 #include "runtime/host/queue.h"
 #include "runtime/js/registry.h"
+#include "runtime/mcp/mcp_manager.h"
 
 namespace thinking::runtime {
 
@@ -31,6 +32,7 @@ struct HostCommandContext {
     std::uint64_t liveSeq = 0;
     std::string hostPlatform;
     std::string hostShell;
+    mcp::McpManager mcp;
 
     void requestAbortCancel(const std::string &sessionId) {
         if (sessionId.empty()) return;

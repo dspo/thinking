@@ -73,6 +73,9 @@ function toToolResult(raw: unknown): ToolResult {
             : String(output);
     const result: ToolResult = { output: outputValue, isError: record.isError === true };
     if (record.details !== undefined) result.details = record.details;
+    if (record.structuredContent !== undefined) {
+      result.structuredContent = record.structuredContent;
+    }
     return result;
   }
   return { output: raw === undefined || raw === null ? "" : String(raw), isError: false };
@@ -195,6 +198,9 @@ async function runTool(ctx: StepCtx): Promise<Outcome> {
     isError,
   };
   if (result.details !== undefined) entryBody.details = result.details;
+  if (result.structuredContent !== undefined) {
+    entryBody.structuredContent = result.structuredContent;
+  }
   ctx.appendEntry("tool_result", entryBody);
   live = liveWithTool(live, callId, name, isError ? "error" : "done");
   if (live.pendingGate && typeof live.pendingGate === "object") {
@@ -213,6 +219,9 @@ async function runTool(ctx: StepCtx): Promise<Outcome> {
     isError,
   };
   if (result.details !== undefined) resultRecord.details = result.details;
+  if (result.structuredContent !== undefined) {
+    resultRecord.structuredContent = result.structuredContent;
+  }
   return {
     kind: "done",
     result: resultRecord,
