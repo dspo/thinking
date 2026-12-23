@@ -3,7 +3,8 @@
 > 状态：计划（待开工）。仓库：本地 `~/projects/dspo/thinking`，发展期直接在 `main` 上开发（无 MR 概念）。
 > 定位：做一个 **C++ + QuickJS 的 durable agent kernel**——通用、独立维护；
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
-> 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，**单进程**：进程内经 native addon / FFI 加载 C++ 核心，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
+> 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，**单进程**：进程内经 bun:ffi 加载 C ABI 共享库 `libthinking_c`，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
+> **实施级规格见 `docs/spec/`**（索引 `docs/spec/README.md`：现状、命令、日志/内核/运行时/扩展/TUI/测试规格）。任意 coding agent 读完 `docs/spec/` 即可继续实施。
 > 设计出处：语义对齐参考实现的公开文档与行为，实现原创（见 `README.md` 致意与 `AGENTS.md` 出处纪律）；仅在关键决策处引用。
 
 ---
@@ -221,6 +222,8 @@ Recipe = { id, seq, model, effort,
 
 ### S1 — Durable Log & Fold（内核地基）
 
+> 实施规格：`docs/spec/log.md`、`docs/spec/testing.md` §4 S1。
+
 **目标**：零 QuickJS 依赖的 C++23 内核库 `thinking_kernel` 把「日志 + 提交 + 折叠 + 快照 + 只读 + 迁移」做对。
 
 **范围**
@@ -247,6 +250,8 @@ Recipe = { id, seq, model, effort,
 ---
 
 ### S2 — Task Engine · Signal · Effect Journal（内核完成）
+
+> 实施规格：`docs/spec/kernel.md`、`docs/spec/testing.md` §4 S2。
 
 **目标**：内核成为完整的确定性任务运行时；仍零 QuickJS/libuv 依赖——通过 `StepExecutor` 接口与外界解耦。
 
@@ -275,6 +280,8 @@ Recipe = { id, seq, model, effort,
 
 ### S3 — Runtime · View · CLI · 最小 TUI
 
+> 实施规格：`docs/spec/runtime.md`、`docs/spec/tui.md`、`docs/spec/testing.md` §4 S3。
+
 **目标**：把内核接到真实世界，并第一次能在终端里「用起来」：可弃 QuickJS 求值池 + 确定性 step 环境 + 效应执行器（含 ExecutionWorld 围栏）+ 宿主通道 + 会话门面/视图协议 + 新 CLI + 最小 TUI。
 
 **范围**
@@ -293,7 +300,7 @@ Recipe = { id, seq, model, effort,
 4. **公开会话门面与视图协议**（`include/thinking/session.h`、`view.h`、`host.h`、`version.h`）：
    - `createSession/openSession/openReadOnly/listSessions/forkSession`（fork 完整语义在 S5 收尾）；`openView/commits/resume/loadEarlier/fillGap`、`live` 补丁通道；只读视图不启运行时。
 5. CLI（`thinking_cli`）：`init/open/fold/log/show/step/chaos …`，足以驱动测试与手工排查。
-6. **最小 TUI（Bun + Ink，单进程）**：见 §6——Bun 进程内加载 C++ 核心（Node-API addon 或 bun:ffi 的 C ABI），事件经 `poll()` 泵取；界面覆盖会话列表、新建/打开、发送消息、流式 Markdown、工具卡（玩具扩展）、审批卡、退出。
+6. **最小 TUI（Bun + Ink，单进程）**：见 §6 与 `docs/spec/tui.md`——Bun 进程内经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`（`runtime.md` §3），事件经 `poll()` 泵取；界面覆盖会话列表、新建/打开、发送消息、流式 Markdown、工具卡（玩具扩展）、审批卡、退出。
 7. 测试：
    - 混沌：随机 kill -9（step 前后、效应意图后/结果前、提交前后）循环 N 次 → 恢复后状态与账本满足 I1–I3。
    - 确定性：同日志 + 同 registry 重放 → 相同 step 调用序列与结果。
@@ -304,6 +311,8 @@ Recipe = { id, seq, model, effort,
 ---
 
 ### S4 — Extensions & Agent as Tasks · 完整体验 TUI
+
+> 实施规格：`docs/spec/extensions.md`、`docs/spec/tui.md`、`docs/spec/testing.md` §4 S4。
 
 **目标**：把整个 agent 产品行为实现为扩展 + 任务定义；TUI 成为真正可用的 coding agent 界面（不必等 Qink）。
 
@@ -333,6 +342,8 @@ Recipe = { id, seq, model, effort,
 ---
 
 ### S5 — 导出 · 收尾 · 发布 v0.1
+
+> 实施规格：`docs/plan.md` 本节 + `docs/spec/testing.md` §4 S5。
 
 **目标**：对外可消费的 v0.1 库 + 完整文档与跨端 CI + 会话导出 + TUI 收尾。
 
@@ -440,7 +451,7 @@ Recipe = { id, seq, model, effort,
 - D5 扩展 `name@version`、会话只存名字、registry 快照进 recipe。
 - D6 fork = 新日志 + 父指针 + 只读共享前缀。
 - D7 不做外部 agent 会话格式适配器（含 pi 会话格式）；只提供自有导出（Markdown / JSONL）。
-- D8 独立仓、main 直推、无 MR；**TUI 用 bun + Ink，单进程交付：Bun 进程内经 Node-API addon / bun:ffi 加载 C++ 核心（`poll()` 事件泵 + JSON 消息协议）**，作为视图协议第一消费方；C++ 核心零 UI 依赖；将来 Qink 以 lib 依赖接入。
+- D8 独立仓、main 直推、无 MR；**TUI 用 bun + Ink，单进程交付：Bun 进程内经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`（`poll()` 事件泵 + JSON 消息协议）**，作为视图协议第一消费方；C++ 核心零 UI 依赖；将来 Qink 以 lib 依赖接入。
 - D9 `effect_uncertain` 默认动作：扩展/工具可声明 `onUncertain: "ask" | "retry" | "skip"`，缺省 `"ask"`（一等结果交给模型/用户）；`"retry"` 须声明幂等安全；内核绝不隐式重试 `atMostOnce`（见 §3.5）。
 - D10 `live` 补丁消息形状与节流：见 §3.7（`live.patch`、≤20 Hz 合帧、提交前强制 flush、允许丢帧、不回补）。
 - D11 许可证：**MIT + NO CLAUDE License (MITNC-1.0)**，SPDX `LicenseRef-MITNC-1.0`（见 `LICENSE` 与 README 致意）：MIT 式宽松许可，除外 Anthropic, PBC 及其关联方（不授予任何权利、保留 TDM 权利）；无额外贡献者/生成工具署名。
