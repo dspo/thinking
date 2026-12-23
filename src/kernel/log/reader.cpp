@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "kernel/common/io.h"
+#include "kernel/log/migrator.h"
 
 namespace thinking::kernel {
 
@@ -70,6 +71,9 @@ std::expected<LogReader, Error> LogReader::openReadOnly(std::string_view session
     (void)config;
     auto header = readHeader(sessionDir);
     if (!header) return std::unexpected(header.error());
+    if (header->format > MigratorRegistry::kCurrentFormat) {
+        return std::unexpected(Error{"unsupported_format", "future log format"});
+    }
     auto segments = listSegments(std::filesystem::path(sessionDir));
     if (!segments) return std::unexpected(segments.error());
 
@@ -112,6 +116,9 @@ std::expected<LogReader, Error> LogReader::openWritable(std::string_view session
                                                         LogConfig config) {
     auto header = readHeader(sessionDir);
     if (!header) return std::unexpected(header.error());
+    if (header->format > MigratorRegistry::kCurrentFormat) {
+        return std::unexpected(Error{"unsupported_format", "future log format"});
+    }
     auto lock = WriteLock::acquire(sessionDir);
     if (!lock) return std::unexpected(lock.error());
     auto segments = listSegments(std::filesystem::path(sessionDir));

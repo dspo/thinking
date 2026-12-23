@@ -33,18 +33,18 @@ std::expected<LogHeader, Error> readHeader(std::string_view sessionDir) {
         !createdAt->isInt()) {
         return std::unexpected(Error{"log_corrupt", "header.json missing fields"});
     }
-    if (format->asInt() != 1) {
-        return std::unexpected(Error{"unsupported_format", "unsupported log format"});
+    if (format->asInt() < 0) {
+        return std::unexpected(Error{"log_corrupt", "negative log format"});
     }
     if (sessionId->asString().empty()) {
         return std::unexpected(Error{"log_corrupt", "empty sessionId"});
     }
-    return LogHeader{1, sessionId->asString(), createdAt->asInt()};
+    return LogHeader{static_cast<int>(format->asInt()), sessionId->asString(), createdAt->asInt()};
 }
 
 std::expected<void, Error> writeHeader(std::string_view sessionDir, const LogHeader &header) {
-    if (header.format != 1) {
-        return std::unexpected(Error{"unsupported_format", "unsupported log format"});
+    if (header.format < 0) {
+        return std::unexpected(Error{"log_corrupt", "negative log format"});
     }
     const Json value = objectOf({{"format", Json(header.format)},
                                  {"sessionId", Json(header.sessionId)},

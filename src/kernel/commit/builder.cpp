@@ -3,6 +3,7 @@
 #include <chrono>
 #include <utility>
 
+#include "kernel/common/chaos.h"
 #include "kernel/log/format.h"
 #include "kernel/state/apply.h"
 
@@ -28,8 +29,10 @@ std::expected<CommitInfo, Error> CommitBuilder::commit(std::vector<Op> ops, Comm
     const std::int64_t ts = opts.ts.value_or(m_clock ? m_clock() : systemNowMs());
     auto line = encodeCommitLine(seq, ts, opsToJson(*normalized));
     if (!line) return std::unexpected(line.error());
+    chaosPoint("before_commit");
     auto appended = m_writer.appendCommit(*line);
     if (!appended) return std::unexpected(appended.error());
+    chaosPoint("after_commit");
     m_state = std::move(scratch);
     return *applied;
 }

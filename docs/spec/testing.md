@@ -40,12 +40,12 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 ## 4. 各阶段验收清单
 
 ### S1（Durable Log & Fold）
-- [ ] `log_write_test`：commit 行 crc/seq 校验；group commit 并发安全；段滚动（>64MiB 可配小值测试）。
-- [ ] `log_torn_test`：末尾截断/坏 crc/空行/中间损坏（只读停/可写 fail 或截断）行为符合 `log.md` §2。
-- [ ] `fold_test`：逐 op 折叠、CAS 校验、未知 op/版本 fail-closed。
-- [ ] `snapshot_test`：快照写/校验/选择最新有效/stateHash 不符回退全量；只读不清理旧快照。
-- [ ] `readonly_test`（I6）。
-- [ ] `migration_test`（I7 骨架）。
+- [x] `log_write_test`：commit 行 crc/seq 校验；group commit 并发安全；段滚动（>64MiB 可配小值测试）。
+- [x] `log_torn_test`：末尾截断/坏 crc/空行/中间损坏（只读停/可写 fail 或截断）行为符合 `log.md` §2。
+- [x] `fold_test`：逐 op 折叠、CAS 校验、未知 op/版本 fail-closed。
+- [x] `snapshot_test`：快照写/校验/选择最新有效/stateHash 不符回退全量；只读不清理旧快照。
+- [x] `readonly_test`（I6）。
+- [x] `migration_test`（I7 骨架）。
 - 退出：`ctest` 含以上全绿；`thinking_kernel` 无 QuickJS/libuv 依赖（link 检查）。
 
 ### S2（Task · Signal · Effect · Recipe · View）

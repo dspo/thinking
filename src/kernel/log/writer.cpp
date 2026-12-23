@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <utility>
 
+#include "kernel/common/chaos.h"
 #include "kernel/common/io.h"
 #include "kernel/log/reader.h"
 
@@ -109,8 +110,16 @@ std::expected<void, Error> LogWriter::writeBatch(
     std::string buffer;
     auto flush = [this, &buffer]() -> std::expected<void, Error> {
         if (buffer.empty()) return {};
+        chaosPoint("before_write");
+        if (chaosEnabled("write_half")) {
+            const std::string_view half(buffer.data(), buffer.size() / 2U);
+            auto partial = writeAll(m_fd, half);
+            if (!partial) return partial;
+            chaosPoint("write_half");
+        }
         auto written = writeAll(m_fd, buffer);
         if (!written) return written;
+        chaosPoint("after_write_before_fsync");
         m_currentSize += buffer.size();
         buffer.clear();
         return {};
@@ -127,6 +136,7 @@ std::expected<void, Error> LogWriter::writeBatch(
                 auto synced = fsyncFd(m_fd);
                 if (!synced) return synced;
             }
+            chaosPoint("after_fsync");
             auto rolled = rollSegment();
             if (!rolled) return rolled;
         }
@@ -134,7 +144,11 @@ std::expected<void, Error> LogWriter::writeBatch(
     }
     auto flushed = flush();
     if (!flushed) return flushed;
-    if (m_config.fsync) return fsyncFd(m_fd);
+    if (m_config.fsync) {
+        auto synced = fsyncFd(m_fd);
+        if (!synced) return synced;
+    }
+    chaosPoint("after_fsync");
     return {};
 }
 

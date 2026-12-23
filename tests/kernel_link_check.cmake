@@ -1,0 +1,7 @@
+if(NOT DEFINED DEPS)
+    message(FATAL_ERROR "DEPS not provided")
+endif()
+if(DEPS MATCHES "quickjs|QuickJS|libuv|simdjson|curl|sqlite")
+    message(FATAL_ERROR "thinking_kernel has forbidden runtime dependency: ${DEPS}")
+endif()
+message(STATUS "thinking_kernel link deps OK: ${DEPS}")

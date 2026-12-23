@@ -39,6 +39,8 @@ add_library(thinking_kernel STATIC
     src/kernel/state/apply.cpp
     src/kernel/state/fold.cpp
     src/kernel/state/serialize.cpp
+    src/kernel/common/chaos.cpp
+    src/kernel/log/migrator.cpp
     src/kernel/log/snapshot.cpp
     src/kernel/log/open.cpp
 )
@@ -50,6 +52,10 @@ target_include_directories(thinking_kernel PUBLIC
 target_compile_features(thinking_kernel PUBLIC cxx_std_23)
 target_link_libraries(thinking_kernel PUBLIC xxHash::xxhash)
 thinking_enable_strict_warnings(thinking_kernel)
+get_target_property(_thinking_kernel_link_deps thinking_kernel INTERFACE_LINK_LIBRARIES)
+if("${_thinking_kernel_link_deps}" MATCHES "quickjs|QuickJS|libuv|simdjson|curl|sqlite")
+    message(FATAL_ERROR "thinking_kernel must not depend on runtime libraries: ${_thinking_kernel_link_deps}")
+endif()
 
 # ---- runtime/textfile：hashline 文本文件读写套件 ----
 # 机制层：Tag 指纹、hashline patch 解析/应用、快照出处（seen 守卫 + stale Recovery）、
@@ -108,4 +114,34 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_snapshot_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_snapshot_test)
     add_test(NAME kernel_snapshot COMMAND kernel_snapshot_test)
+
+    add_executable(kernel_migration_test tests/kernel_migration_test.cpp)
+    target_link_libraries(kernel_migration_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_migration_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_migration_test)
+    add_test(NAME kernel_migration COMMAND kernel_migration_test)
+
+    add_executable(kernel_readonly_test tests/kernel_readonly_test.cpp)
+    target_link_libraries(kernel_readonly_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_readonly_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_readonly_test)
+    add_test(NAME kernel_readonly COMMAND kernel_readonly_test)
+
+    add_executable(kernel_chaos_commit_test tests/kernel_chaos_commit_test.cpp)
+    target_link_libraries(kernel_chaos_commit_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_chaos_commit_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_chaos_commit_test)
+    add_test(NAME kernel_chaos_commit COMMAND kernel_chaos_commit_test)
+
+    # Spec-name aliases (docs/spec/testing.md §4 S1) and kernel dependency guard.
+    add_test(NAME log_write_test COMMAND kernel_log_test)
+    add_test(NAME log_torn_test COMMAND kernel_log_test)
+    add_test(NAME fold_test COMMAND kernel_fold_test)
+    add_test(NAME snapshot_test COMMAND kernel_snapshot_test)
+    add_test(NAME readonly_test COMMAND kernel_readonly_test)
+    add_test(NAME migration_test COMMAND kernel_migration_test)
+    add_test(NAME chaos_commit_test COMMAND kernel_chaos_commit_test)
+    add_test(NAME kernel_link_check
+        COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_link_check.cmake)
 endif()

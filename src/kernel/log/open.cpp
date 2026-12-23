@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "kernel/common/io.h"
+#include "kernel/log/migrator.h"
 #include "kernel/log/reader.h"
 #include "kernel/state/fold.h"
 
@@ -105,12 +106,14 @@ std::expected<CommitInfo, Error> Session::commit(std::vector<Op> ops, CommitOpti
 std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir, LogConfig config) {
     auto reader = LogReader::openReadOnly(sessionDir, config);
     if (!reader) return std::unexpected(reader.error());
-    auto loaded = loadState(sessionDir, reader->header(), reader->commits());
+    auto migrated = MigratorRegistry::instance().migrate(reader->header(), reader->commits());
+    if (!migrated) return std::unexpected(migrated.error());
+    auto loaded = loadState(sessionDir, migrated->header, migrated->commits);
     if (!loaded) return std::unexpected(loaded.error());
     Session session;
     session.m_sessionDir = std::string(sessionDir);
-    session.m_header = reader->header();
-    session.m_commits = reader->commits();
+    session.m_header = migrated->header;
+    session.m_commits = std::move(migrated->commits);
     session.m_usedSnapshot = loaded->usedSnapshot;
     session.m_snapshotSeq = loaded->snapshotSeq;
     session.m_truncated = reader->truncated();
@@ -123,8 +126,11 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
                                                     SnapshotConfig snapshotConfig) {
     auto writer = LogWriter::open(sessionDir, config);
     if (!writer) return std::unexpected(writer.error());
-    const LogHeader header = (*writer)->header();
-    auto loaded = loadState(sessionDir, header, (*writer)->existingCommits());
+    auto migrated =
+        MigratorRegistry::instance().migrate((*writer)->header(), (*writer)->existingCommits());
+    if (!migrated) return std::unexpected(migrated.error());
+    const LogHeader header = migrated->header;
+    auto loaded = loadState(sessionDir, header, migrated->commits);
     if (!loaded) return std::unexpected(loaded.error());
     auto snap = maybeWriteSnapshot(sessionDir, header, *loaded, snapshotConfig);
     if (!snap) return std::unexpected(snap.error());
@@ -132,7 +138,7 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
     Session session;
     session.m_sessionDir = std::string(sessionDir);
     session.m_header = header;
-    session.m_commits = (*writer)->existingCommits();
+    session.m_commits = std::move(migrated->commits);
     session.m_usedSnapshot = loaded->usedSnapshot;
     session.m_snapshotSeq = loaded->snapshotSeq;
     session.m_truncated = (*writer)->wasTruncated();
