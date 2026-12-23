@@ -13,11 +13,11 @@ C++23 + QuickJS 的 durable agent kernel。
 
 ## 状态
 
-阶段 S1 之前（仅文档）。
+阶段 S1 之前（已移植：`runtime/textfile` hashline 文本读写套件；opencode 登录与认证集成）。
 
 ## 许可
 
-待定（待负责人拍板；倾向 MIT，与 QuickJS / libuv / simdjson / xxhash / FTXUI 等依赖的 MIT/BSD 许可兼容）。
+MIT（见 `LICENSE`）。
 
 ## 致意
 

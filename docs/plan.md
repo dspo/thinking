@@ -143,6 +143,7 @@ EffectRecord = { key, class: pure|idempotent|atMostOnce,
 - 顺序：`atMostOnce` 先提交 `intent`，执行，再提交 `result`（与继续状态同一提交或紧邻提交）。
 - **模型请求**是效应，并保留「流式重试边界」：未流出可见内容前可重试/降级；已提交输出（首个非空 text/thinking/toolcall_delta 或 toolcall_start）后不自动重放（溢出例外走 compact-and-retry）。重放时请求体由 recipe 渲染、逐字节一致。
 - 全部 JS 步骤（不只 codemode）运行在确定性 prelude 下：虚拟时钟 `ctx.now()`（来自已提交时间）、种子随机 `ctx.random()`（种子来自提交）、`Date`/`Math.random` 被替换、无隐式 IO；禁止模块级跨 step 可变状态。
+- **`effect_uncertain` 的默认动作（D9，已决）**：扩展/工具可声明 `onUncertain: "ask" | "retry" | "skip"`，**缺省 `"ask"`**——落一等 `effect_uncertain` 结果交给模型/用户决定重试或跳过；`"retry"` 仅允许声明该效应幂等安全时使用；`"skip"` 立即以 skipped 结果继续。内核只认声明并把选择记进结果，不隐式重试 `atMostOnce`。
 
 ### 3.6 Recipe 与上下文（缓存不变量定理化）
 
@@ -166,7 +167,10 @@ Recipe = { id, seq, model, effort,
 ### 3.7 视图协议
 
 - **提交层**：`openView(session, {cursor?, window}) → {cursor, entries: 窗口(最新 N 条 + before), docs, tasks, recipes}`；`commits(cursor)` 逐提交增量；`resume(cursor, seen)` 只补缺口；`loadEarlier` / `fillGap`；entry 不可变、合并只增不改。
-- **临时层**：`live` 字段补丁（流式文本/思考增量，`committed:false`，永不落日志）；提交边界到来即成为不可变 entry。
+- **临时层**：`live` 字段补丁（`committed:false`，永不落日志）；提交边界到来即成为不可变 entry。**消息形状与节流（D10，已决）**：
+  `{type:"live.patch", runId, seq, deltas:[{target, append}], replace?: [{target, value}]}`；
+  `target` 为 `live` 文档内的稳定字段路径（如 `partial:<entryDraft>.<blockIndex>`、`tools.<callId>.output`），消费者按 `seq` 幂等应用、允许丢帧；
+  运行时按 **≤20 Hz（50 ms 合并窗口）** 合帧发送，并在每次提交前强制 flush（提交消息先于后续 patch 到达）；不提供回补，下一次提交/快照自行校正。
 - **只读**：只读打开日志 + 视图投影，不租 worker、不执行任务。
 - 协议以 C++ 类型 `SessionView` + 可序列化 JSON 行表达；TUI 是它的第一个消费者，将来宿主（Qink）是第二个。
 
@@ -315,7 +319,7 @@ Recipe = { id, seq, model, effort,
    - `codemode`：脚本本身是 `codemode@1` 任务；嵌套工具调用是带 key 的效应（journal 重放续跑）；仅剩 parked 调用时脚本 park；虚拟时钟/随机一致。
    - `subagent`：`subagent@1` 任务拥有子会话（独立日志）；dispatch/message/background/history-seeded（继承父前缀共享缓存）；ownership 索引重入找同一孩子；abort 级联。
    - `approvals`（权限）：`beforeTool` gate wrap——需要审批时任务 `waiting` 于 `approval:<digest>`（digest = 工具名+参数+变异路径），决定落 `approvals` 文档 + signal；重启/换版同 key 同决定；Full/Sandbox 两态 + grants 文档 + 提权请求（waiting 等管理者信号）。
-   - 其余内建：`compaction`（阈值触发/手动，summary entry + head，唯一前缀重写）、`context_edit` 投影、`spill`/`spill_read`、`tokenmeter`/`pruner`、`warming`、`title`、`mcp`、`skills`/`instructions`、`usage`、`stream-json` 修复、`structured output`（outputSchema）、`todo`（若保留，做成扩展）。
+   - 其余内建：`compaction`（阈值触发/手动，summary entry + head，唯一前缀重写）、`context_edit` 投影、`spill`/`spill_read`、`tokenmeter`/`pruner`、`warming`、`title`、`mcp`、`skills`/`instructions`、`usage`、`stream-json` 修复、`structured output`（outputSchema）、`todo`（做成扩展）。
 3. **Recipe 渲染器与字节相等**：
    - `render(fold(log), recipe)` 纯函数；每次请求后断言 `bytesHash` 相等（I4）；回归套件含工具增删、system 变更、compaction、retry、steering、resume、fork、模型切换场景。
    - `prompt` 文档写入与解释面。
@@ -410,14 +414,11 @@ Recipe = { id, seq, model, effort,
 - D6 fork = 新日志 + 父指针 + 只读共享前缀。
 - D7 不做外部 agent 会话格式适配器（含 pi 会话格式）；只提供自有导出（Markdown / JSONL）。
 - D8 独立仓、main 直推、无 MR；TUI 用 FTXUI，作为视图协议第一消费方；将来 Qink 以 lib 依赖接入。
-
-待拍板（不阻塞 S1–S2）：
-
-- Q1 许可证最终选择（倾向 MIT）。
-- Q2 快照频率与旧段截断默认策略（先保守：只增不截、快照仅加速）。
-- Q3 `effect_uncertain` 是否允许扩展声明默认动作（默认交给模型/用户）。
-- Q4 `live` 补丁消息形状与节流（内核只定形状，节流留消费者）。
-- Q5 内建扩展中 `todo`、`warming` 是否全带（倾向全带）。
+- D9 `effect_uncertain` 默认动作：扩展/工具可声明 `onUncertain: "ask" | "retry" | "skip"`，缺省 `"ask"`（一等结果交给模型/用户）；`"retry"` 须声明幂等安全；内核绝不隐式重试 `atMostOnce`（见 §3.5）。
+- D10 `live` 补丁消息形状与节流：见 §3.7（`live.patch`、≤20 Hz 合帧、提交前强制 flush、允许丢帧、不回补）。
+- D11 许可证：**MIT**；无额外贡献者/生成工具署名。
+- D12 快照频率与旧段截断策略：由实现按参考做法自行确定数值并记 ADR，无须事前拍板（起步保守：只增不截、快照仅加速）。
+- D13 内建扩展全带：`todo`、`warming` 均做成内建扩展。
 
 ---
 
@@ -439,7 +440,7 @@ Recipe = { id, seq, model, effort,
 ├─ extensions/                   # TS 内建扩展（esbuild → JS bundle）
 │  ├─ generation/ tool/ coding/ codemode/ subagent/ approvals/
 │  ├─ compaction/ spill/ pruner/ tokenmeter/ warming/ title/ usage/
-│  ├─ mcp/ skills/ instructions/ structured-output/ todo?/
+│  ├─ mcp/ skills/ instructions/ structured-output/ todo/
 │  └─ shared/
 ├─ tui/                          # thinking_tui（FTXUI）
 └─ tests/                        # 单元 / 属性 / 混沌 / 字节相等 / 迁移 / mock SSE 端到端
