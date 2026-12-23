@@ -26,4 +26,8 @@ struct RecipeRecord {
     Json headers = Json::array();
 };
 
+struct RecipeOp;
+
+[[nodiscard]] std::expected<void, Error> validateRecipeOp(const RecipeOp &op);
+
 }  // namespace thinking::kernel
