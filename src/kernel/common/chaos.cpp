@@ -1,7 +1,5 @@
 #include "kernel/common/chaos.h"
 
-#include <unistd.h>
-
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -16,7 +14,7 @@ bool chaosEnabled(std::string_view point) {
 
 void chaosPoint(std::string_view point) {
     if (chaosEnabled(point)) {
-        ::_exit(137);
+        std::_Exit(137);
     }
 }
 

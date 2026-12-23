@@ -3,6 +3,10 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 find_dependency(CURL)
+# vcpkg 的 CURL 配置以 CURL::libcurl_static 为目标名；系统 FindCURL 只提供 CURL::libcurl。
+if(NOT TARGET CURL::libcurl_static AND TARGET CURL::libcurl)
+    add_library(CURL::libcurl_static ALIAS CURL::libcurl)
+endif()
 
 # 依赖复用：先让宿主已有 xxHash 包生效；未安装 CMake 包时回落系统/工具链库。
 find_package(xxHash CONFIG QUIET)

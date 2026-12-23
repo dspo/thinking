@@ -1,6 +1,12 @@
 #include "runtime/net/curl_multi_loop.h"
 
 #include <curl/curl.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -123,6 +129,10 @@ struct CurlMultiLoop::Impl {
     CURLM *multi = nullptr;
 
     static CURLM *makeMulti() {
+#if defined(_WIN32)
+        WSADATA wsaData{};
+        (void)WSAStartup(MAKEWORD(2, 2), &wsaData);
+#endif
         curl_global_init(CURL_GLOBAL_DEFAULT);
         return curl_multi_init();
     }

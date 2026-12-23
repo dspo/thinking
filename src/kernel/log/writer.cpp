@@ -1,13 +1,20 @@
 #include "kernel/log/writer.h"
 
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <system_error>
 #include <utility>
 
 #include "kernel/common/chaos.h"
@@ -76,11 +83,35 @@ std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::openInternal(
 
 std::expected<void, Error> LogWriter::openSegment(std::uint64_t index) {
     if (m_fd >= 0) {
+#if defined(_WIN32)
+        ::_close(m_fd);
+#else
         ::close(m_fd);
+#endif
         m_fd = -1;
     }
     const std::string path =
         (std::filesystem::path(m_sessionDir) / segmentFileName(index)).string();
+#if defined(_WIN32)
+    const int fd =
+        ::_open(path.c_str(), _O_WRONLY | _O_CREAT | _O_APPEND | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0) {
+        return std::unexpected(
+            Error{"io_error", "open segment: " + std::system_category().message(errno)});
+    }
+    m_fd = fd;
+    m_segmentIndex = index;
+    struct _stat64 st{};
+    if (::_fstat64(fd, &st) != 0) {
+        const int err = errno;
+        ::_close(fd);
+        m_fd = -1;
+        return std::unexpected(
+            Error{"io_error", "stat segment: " + std::system_category().message(err)});
+    }
+    m_currentSize = static_cast<std::uint64_t>(st.st_size);
+    return {};
+#else
     const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) {
         return std::unexpected(
@@ -98,6 +129,7 @@ std::expected<void, Error> LogWriter::openSegment(std::uint64_t index) {
     }
     m_currentSize = static_cast<std::uint64_t>(st.st_size);
     return {};
+#endif
 }
 
 std::expected<void, Error> LogWriter::rollSegment() {
@@ -205,7 +237,11 @@ void LogWriter::close() {
     if (m_closed) return;
     m_closed = true;
     if (m_fd >= 0) {
+#if defined(_WIN32)
+        ::_close(m_fd);
+#else
         ::close(m_fd);
+#endif
         m_fd = -1;
     }
     m_lock.reset();

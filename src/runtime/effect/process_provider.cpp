@@ -1,10 +1,17 @@
 #include "runtime/effect/process_provider.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 #include <chrono>
@@ -38,6 +45,7 @@ std::vector<std::string_view> splitLines(std::string_view text) {
     return lines;
 }
 
+#if !defined(_WIN32)
 void closeFd(int *fd) {
     if (*fd >= 0) {
         ::close(*fd);
@@ -56,6 +64,7 @@ void killGroup(pid_t pid) {
         ::kill(pid, SIGKILL);
     }
 }
+#endif
 
 std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -93,6 +102,139 @@ std::string truncateProcessOutput(std::string_view text) {
     return out;
 }
 
+#if defined(_WIN32)
+namespace {
+
+std::wstring widenAscii(std::string_view text) { return std::wstring(text.begin(), text.end()); }
+
+void appendWinProcessOutput(HANDLE pipe, std::string &buffer, bool &open,
+                            const std::function<void(std::string_view, std::string_view)> &onChunk,
+                            std::string_view stream) {
+    if (!open) return;
+    DWORD available = 0;
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+        open = false;
+        return;
+    }
+    while (available > 0) {
+        char chunk[4096];
+        DWORD read = 0;
+        const DWORD want =
+            available < sizeof(chunk) ? available : static_cast<DWORD>(sizeof(chunk));
+        if (!ReadFile(pipe, chunk, want, &read, nullptr) || read == 0) break;
+        buffer.append(chunk, read);
+        if (onChunk) onChunk(stream, std::string_view(chunk, read));
+        available -= read;
+    }
+}
+
+void killWindowsTree(DWORD pid) {
+    const std::string command = "taskkill /F /T /PID " + std::to_string(pid) + " >NUL 2>&1";
+    (void)std::system(command.c_str());
+}
+
+std::expected<kernel::Json, kernel::Error> performWindowsProcess(
+    const std::string &command, const std::string &cwd, std::int64_t timeoutMs,
+    const std::vector<std::pair<std::string, std::string>> &envVars, const EffectContext &ctx,
+    const ProcessChunkFn &onChunk) {
+    std::string wrapped;
+    for (const auto &[key, value] : envVars) {
+        wrapped += "set \"" + key + "=" + value + "\" && ";
+    }
+    wrapped += command;
+    const std::string commandLine = "cmd.exe /d /s /c \"" + wrapped + "\"";
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE outRead = nullptr;
+    HANDLE outWrite = nullptr;
+    HANDLE errRead = nullptr;
+    HANDLE errWrite = nullptr;
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0) || !CreatePipe(&errRead, &errWrite, &sa, 0)) {
+        if (outRead != nullptr) CloseHandle(outRead);
+        if (outWrite != nullptr) CloseHandle(outWrite);
+        if (errRead != nullptr) CloseHandle(errRead);
+        if (errWrite != nullptr) CloseHandle(errWrite);
+        return std::unexpected(kernel::Error{"process_error", "pipe failed"});
+    }
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdOutput = outWrite;
+    startup.hStdError = errWrite;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION info{};
+    std::wstring wideCommand = widenAscii(commandLine);
+    std::wstring wideCwd = widenAscii(cwd);
+    std::vector<wchar_t> mutableCommand(wideCommand.begin(), wideCommand.end());
+    mutableCommand.push_back(L'\0');
+    const BOOL created =
+        CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                       nullptr, wideCwd.empty() ? nullptr : wideCwd.c_str(), &startup, &info);
+    CloseHandle(outWrite);
+    CloseHandle(errWrite);
+    if (!created) {
+        CloseHandle(outRead);
+        CloseHandle(errRead);
+        return std::unexpected(kernel::Error{"process_error", "CreateProcess failed"});
+    }
+    std::string stdoutText;
+    std::string stderrText;
+    bool outOpen = true;
+    bool errOpen = true;
+    const std::int64_t deadline = nowMs() + timeoutMs;
+    bool timedOut = false;
+    bool cancelled = false;
+    while (outOpen || errOpen) {
+        if (ctx.cancelled && ctx.cancelled()) {
+            cancelled = true;
+            killWindowsTree(info.dwProcessId);
+            break;
+        }
+        if (nowMs() >= deadline) {
+            timedOut = true;
+            killWindowsTree(info.dwProcessId);
+            break;
+        }
+        appendWinProcessOutput(outRead, stdoutText, outOpen, onChunk, "stdout");
+        appendWinProcessOutput(errRead, stderrText, errOpen, onChunk, "stderr");
+        if (WaitForSingleObject(info.hProcess, 0) == WAIT_OBJECT_0) {
+            appendWinProcessOutput(outRead, stdoutText, outOpen, onChunk, "stdout");
+            appendWinProcessOutput(errRead, stderrText, errOpen, onChunk, "stderr");
+            if (!outOpen || !errOpen) {
+                outOpen = false;
+                errOpen = false;
+            }
+            break;
+        }
+        Sleep(10);
+    }
+    if (cancelled || timedOut) {
+        WaitForSingleObject(info.hProcess, 2000);
+    } else {
+        WaitForSingleObject(info.hProcess, INFINITE);
+    }
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(info.hProcess, &exitCode)) exitCode = 1;
+    CloseHandle(outRead);
+    CloseHandle(errRead);
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    if (cancelled) return std::unexpected(kernel::Error{"aborted", "process cancelled"});
+    kernel::Json::Object result{{"stdout", kernel::Json(truncateProcessOutput(stdoutText))},
+                                {"stderr", kernel::Json(truncateProcessOutput(stderrText))},
+                                {"exitCode", kernel::Json(static_cast<std::int64_t>(exitCode))}};
+    if (timedOut) result.emplace("timedOut", kernel::Json(true));
+    if (timedOut) result.emplace("killed", kernel::Json(true));
+    return kernel::Json(std::move(result));
+}
+
+}  // namespace
+#endif
+
 ProcessProvider::ProcessProvider(ProcessChunkFn onChunk) : m_onChunk(std::move(onChunk)) {}
 
 std::expected<kernel::Json, kernel::Error> ProcessProvider::perform(
@@ -120,6 +262,9 @@ std::expected<kernel::Json, kernel::Error> ProcessProvider::perform(
         }
     }
 
+#if defined(_WIN32)
+    return performWindowsProcess(commandArg->asString(), cwd, timeoutMs, envVars, ctx, m_onChunk);
+#else
     int outPipe[2] = {-1, -1};
     int errPipe[2] = {-1, -1};
     if (::pipe(outPipe) != 0 || ::pipe(errPipe) != 0) {
@@ -247,6 +392,7 @@ std::expected<kernel::Json, kernel::Error> ProcessProvider::perform(
     if (timedOut) result.emplace("timedOut", kernel::Json(true));
     if (timedOut) result.emplace("killed", kernel::Json(true));
     return kernel::Json(std::move(result));
+#endif
 }
 
 }  // namespace thinking::runtime

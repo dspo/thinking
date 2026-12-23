@@ -1,10 +1,12 @@
 #include "runtime/mcp/mcp_manager.h"
 
+#if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -105,6 +107,7 @@ void loadConfigFile(const std::filesystem::path &path,
     }
 }
 
+#if !defined(_WIN32)
 void setNonBlocking(int fd) {
     const int flags = ::fcntl(fd, F_GETFL, 0);
     if (flags >= 0) ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
@@ -116,7 +119,30 @@ void closeFd(int *fd) {
         *fd = -1;
     }
 }
+#endif
 
+#if defined(_WIN32)
+class StdioClient {
+public:
+    StdioClient() = default;
+    ~StdioClient() = default;
+    StdioClient(const StdioClient &) = delete;
+    StdioClient &operator=(const StdioClient &) = delete;
+
+    std::expected<void, Error> start(const ServerConfig &, const std::string &) {
+        return std::unexpected(
+            Error{"mcp_error", "stdio MCP server is not supported on Windows in v0.1"});
+    }
+    void close() {}
+    [[nodiscard]] bool alive() const { return false; }
+    std::expected<Json, Error> request(const std::string &, const Json &, std::int64_t = 10000) {
+        return std::unexpected(Error{"mcp_error", "stdio server not running"});
+    }
+    std::expected<void, Error> notify(const std::string &, const Json &) {
+        return std::unexpected(Error{"mcp_error", "stdio server not running"});
+    }
+};
+#else
 class StdioClient {
 public:
     StdioClient() = default;
@@ -301,6 +327,8 @@ private:
     std::uint64_t m_nextId = 1;
     std::string m_buffer;
 };
+
+#endif
 
 std::optional<Json> parseSseResponse(const std::string &body, std::uint64_t id) {
     std::size_t start = 0;

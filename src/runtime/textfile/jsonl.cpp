@@ -1,41 +1,63 @@
-// JSONL IO 原语实现：POSIX open/flock/write + mkstemp/fsync/rename。接口见 jsonl.h。
+// JSONL IO 原语实现：跨进程追加、整文件原子替换、读取与存在性（POSIX/Windows 分支）。
 #include "runtime/textfile/jsonl.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <sys/stat.h>
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
+#endif
 
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <string>
 #include <system_error>
+#include <vector>
 
 namespace thinking::jsonl {
 
 namespace {
 
-// RAII fd：任意路径退出即 close，flock 随 fd 释放（杜绝泄漏/死锁）。
 class FdGuard {
 public:
     explicit FdGuard(int fd) : fd_(fd) {}
     ~FdGuard() {
+#if defined(_WIN32)
+        if (fd_ >= 0) ::_close(fd_);
+#else
         if (fd_ >= 0) ::close(fd_);
+#endif
     }
     FdGuard(const FdGuard &) = delete;
     FdGuard &operator=(const FdGuard &) = delete;
-    int get() const { return fd_; }
+    [[nodiscard]] int get() const { return fd_; }
 
 private:
     int fd_;
 };
 
-// 循环写满整缓冲（常规文件一般一次写完，循环仅兜 EINTR / 短写）。
 [[nodiscard]] bool WriteAll(int fd, std::span<const char> data) {
     size_t off = 0;
     while (off < data.size()) {
+#if defined(_WIN32)
+        const unsigned int chunk = static_cast<unsigned int>(
+            data.size() - off > (1U << 30U) ? (1U << 30U) : data.size() - off);
+        const int n = ::_write(fd, data.data() + off, chunk);
+#else
         const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+#endif
         if (n < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -45,42 +67,72 @@ private:
     return true;
 }
 
+[[nodiscard]] bool SyncFd(int fd) {
+    while (true) {
+#if defined(_WIN32)
+        const int rc = ::_commit(fd);
+#else
+        const int rc = ::fsync(fd);
+#endif
+        if (rc == 0) return true;
+        if (errno == EINTR) continue;
+        return false;
+    }
+}
+
+std::string ErrorText(std::string_view what, const std::string &path, int err) {
+#if defined(_WIN32)
+    return std::format("{} {}: {}", what, path, std::system_category().message(err));
+#else
+    return std::format("{} {}: {}", what, path, std::strerror(err));
+#endif
+}
+
 }  // namespace
 
 std::expected<void, std::string> Append(const std::string &path, std::string_view line) {
+#if defined(_WIN32)
+    const int fd =
+        ::_open(path.c_str(), _O_CREAT | _O_WRONLY | _O_APPEND | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
     const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_APPEND, 0644);
+#endif
     if (fd < 0) {
-        const int e = errno;
-        return std::unexpected(std::format("open {}: {}", path, std::strerror(e)));
+        return std::unexpected(ErrorText("open", path, errno));
     }
     FdGuard guard(fd);
+#if !defined(_WIN32)
     if (::flock(guard.get(), LOCK_EX) != 0) {
-        const int e = errno;
-        return std::unexpected(std::format("flock {}: {}", path, std::strerror(e)));
+        return std::unexpected(ErrorText("flock", path, errno));
     }
-    // 行内容 + '\n' 拼成单缓冲一次 write（O_APPEND 下为原子追加，跨进程不撕裂）
+#endif
     std::string buf;
     buf.reserve(line.size() + 1);
     buf.append(line);
     buf.push_back('\n');
     if (!WriteAll(guard.get(), buf)) {
-        const int e = errno;
-        return std::unexpected(std::format("write {}: {}", path, std::strerror(e)));
+        return std::unexpected(ErrorText("write", path, errno));
     }
-    return {};  // close 释放 flock
+    if (!SyncFd(guard.get())) {
+        return std::unexpected(ErrorText("sync", path, errno));
+    }
+    return {};
 }
 
 std::expected<std::vector<std::string>, std::string> Read(const std::string &path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
         std::error_code ec;
-        if (!std::filesystem::exists(path, ec)) return std::vector<std::string>{};  // 缺文件非错误
+        if (!std::filesystem::exists(path, ec)) return std::vector<std::string>{};
         const int e = errno;
-        return std::unexpected(std::format("open {}: {}", path, std::strerror(e)));
+        return std::unexpected(ErrorText("open", path, e));
     }
     std::vector<std::string> lines;
     std::string line;
-    while (std::getline(f, line)) lines.push_back(line);  // getline 去行尾 '\n'，尾部换行不产空行
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+    }
     if (f.bad()) return std::unexpected(std::format("read {} failed", path));
     return lines;
 }
@@ -91,27 +143,63 @@ std::expected<void, std::string> WriteAtomic(const std::string &path,
     const fs::path target{path};
     const std::string dir =
         target.has_parent_path() ? target.parent_path().string() : std::string(".");
+    std::error_code ec;
+    if (!target.has_parent_path() || dir.empty() || dir == ".") {
+        // 当前目录无需创建。
+    } else {
+        fs::create_directories(target.parent_path(), ec);
+        if (ec) return std::unexpected(std::format("create_directories {}: {}", dir, ec.message()));
+    }
+#if defined(_WIN32)
+    static std::atomic<unsigned long> counter{0};
+    const unsigned long unique =
+        (static_cast<unsigned long>(::_getpid()) << 16U) ^ counter.fetch_add(1);
+    const std::string tmp = (fs::path(dir) / ("jsonl-" + std::to_string(unique) + ".tmp")).string();
+    const int fd =
+        ::_open(tmp.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0) return std::unexpected(ErrorText("open temp", tmp, errno));
+    FdGuard guard(fd);
+    if (!WriteAll(guard.get(), content)) {
+        const int e = errno;
+        (void)::DeleteFileA(tmp.c_str());
+        return std::unexpected(ErrorText("write", tmp, e));
+    }
+    if (!SyncFd(guard.get())) {
+        const int e = errno;
+        (void)::DeleteFileA(tmp.c_str());
+        return std::unexpected(ErrorText("sync", tmp, e));
+    }
+    if (::_close(guard.get()) != 0) {
+        const int e = errno;
+        (void)::DeleteFileA(tmp.c_str());
+        return std::unexpected(ErrorText("close", tmp, e));
+    }
+    if (::MoveFileExA(tmp.c_str(), path.c_str(),
+                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+        const int e = static_cast<int>(::GetLastError());
+        (void)::DeleteFileA(tmp.c_str());
+        return std::unexpected(ErrorText("rename", tmp, e));
+    }
+    return {};
+#else
     std::string tmpl = (fs::path(dir) / "jsonl-XXXXXX").string();
     std::vector<char> name(tmpl.begin(), tmpl.end());
-    name.push_back('\0');  // mkstemp 就地改写 XXXXXX
+    name.push_back('\0');
     const int fd = ::mkstemp(name.data());
-    if (fd < 0) {
-        const int e = errno;
-        return std::unexpected(std::format("mkstemp in {}: {}", dir, std::strerror(e)));
-    }
+    if (fd < 0) return std::unexpected(ErrorText("mkstemp", dir, errno));
     FdGuard guard(fd);
     const std::string tmp(name.data());
-    // 失败即清临时文件；errno 先取再清理，防中间调用改写
     const auto fail = [&](std::string what) {
         const int e = errno;
         ::unlink(tmp.c_str());
         return std::unexpected(std::format("{}: {}", what, std::strerror(e)));
     };
     if (!WriteAll(guard.get(), content)) return fail(std::format("write {}", tmp));
-    if (::fsync(guard.get()) != 0) return fail(std::format("fsync {}", tmp));
+    if (!SyncFd(guard.get())) return fail(std::format("sync {}", tmp));
     if (::rename(tmp.c_str(), path.c_str()) != 0)
         return fail(std::format("rename {} -> {}", tmp, path));
     return {};
+#endif
 }
 
 bool Exists(const std::string &path) {

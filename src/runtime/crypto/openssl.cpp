@@ -2,7 +2,7 @@
 // this translation unit is reserved for OpenSSL EVP wiring on Linux.
 #include "runtime/crypto/backend.h"
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(_WIN32)
 #include <random>
 
 #include "kernel/signal/sha256.h"

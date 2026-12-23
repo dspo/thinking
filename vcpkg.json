@@ -2,7 +2,11 @@
   "name": "thinking",
   "version-string": "0.1.0",
   "dependencies": [
-    "xxhash"
+    "xxhash",
+    "curl",
+    "libuv",
+    "simdjson",
+    "sqlite3"
   ],
   "builtin-baseline": "3a05e733cb7f1740214b9e3476b6bf5b7a6aaae6",
   "overrides": [

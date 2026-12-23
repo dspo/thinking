@@ -19,6 +19,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 find_package(xxHash CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 option(THINKING_BUILD_CLI "Build thinking_cli" ${PROJECT_IS_TOP_LEVEL})
 option(THINKING_BUILD_EXTENSIONS "Build TS extension bundles" ${PROJECT_IS_TOP_LEVEL})
@@ -166,7 +167,12 @@ target_include_directories(thinking_runtime PUBLIC
 target_compile_features(thinking_runtime PUBLIC cxx_std_23)
 target_link_libraries(thinking_runtime PUBLIC thinking_kernel
     PRIVATE $<BUILD_INTERFACE:qjs> $<INSTALL_INTERFACE:thinking_qjs>
-            thinking_textfile CURL::libcurl ${THINKING_SQLITE3_LIBRARY})
+            thinking_textfile CURL::libcurl ${THINKING_SQLITE3_LIBRARY}
+            Threads::Threads)
+if(WIN32)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(thinking_runtime PRIVATE bcrypt ws2_32)
+endif()
 if(THINKING_SQLITE3_INCLUDE_DIR)
     target_include_directories(thinking_runtime SYSTEM PRIVATE ${THINKING_SQLITE3_INCLUDE_DIRS})
 endif()
