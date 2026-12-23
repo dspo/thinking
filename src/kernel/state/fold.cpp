@@ -14,17 +14,22 @@ std::expected<SessionState, Error> fold(const LogHeader &header,
 }
 
 std::expected<SessionState, Error> fold(const std::vector<LogCommit> &commits) {
-    SessionState state;
-    std::uint64_t expected = 1;
+    SessionState empty;
+    return foldFrom(empty, commits);
+}
+
+std::expected<SessionState, Error> foldFrom(const SessionState &initial,
+                                            const std::vector<LogCommit> &commits) {
+    SessionState state = initial;
     for (const auto &commit : commits) {
-        if (commit.seq != expected) {
+        if (commit.seq <= state.seq) continue;
+        if (commit.seq != state.seq + 1) {
             return std::unexpected(Error{"log_corrupt", "non-contiguous commit seq"});
         }
         auto ops = parseOps(commit.ops);
         if (!ops) return std::unexpected(ops.error());
         auto applied = applyCommit(&state, commit.seq, *ops);
         if (!applied) return std::unexpected(applied.error());
-        ++expected;
     }
     return state;
 }

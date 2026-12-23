@@ -16,6 +16,8 @@ namespace thinking::kernel {
 [[nodiscard]] std::expected<SessionState, Error> fold(const LogHeader &header,
                                                       const std::vector<LogCommit> &commits);
 [[nodiscard]] std::expected<SessionState, Error> fold(const std::vector<LogCommit> &commits);
+[[nodiscard]] std::expected<SessionState, Error> foldFrom(const SessionState &initial,
+                                                          const std::vector<LogCommit> &commits);
 
 // 规范化状态序列化与哈希。
 [[nodiscard]] Json stateToJson(const SessionState &state);

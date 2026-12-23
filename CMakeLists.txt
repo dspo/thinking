@@ -39,6 +39,8 @@ add_library(thinking_kernel STATIC
     src/kernel/state/apply.cpp
     src/kernel/state/fold.cpp
     src/kernel/state/serialize.cpp
+    src/kernel/log/snapshot.cpp
+    src/kernel/log/open.cpp
 )
 add_library(thinking::kernel ALIAS thinking_kernel)
 target_include_directories(thinking_kernel PUBLIC
@@ -100,4 +102,10 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_fold_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_fold_test)
     add_test(NAME kernel_fold COMMAND kernel_fold_test)
+
+    add_executable(kernel_snapshot_test tests/kernel_snapshot_test.cpp)
+    target_link_libraries(kernel_snapshot_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_snapshot_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_snapshot_test)
+    add_test(NAME kernel_snapshot COMMAND kernel_snapshot_test)
 endif()
