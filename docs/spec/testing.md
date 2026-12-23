@@ -87,7 +87,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 
 ### S5（导出 · 收尾 · 发布 v0.1）
 - [x] `runtime_export_test`：Markdown/JSONL 导出确定性、只读、不写会话目录（I6）。
-- [ ] `fork_view_test`：父链前缀继承、父删除报错、view 跨 fork 窗口；view 性质测试（只增不改、id 稳定、gap/loadEarlier、并发写）。
+- [x] `runtime_fork_test` / `runtime_view_properties_test`：父链前缀继承、父删除报错、view 跨 fork 窗口与分页/窗口/并发写性质。
 - [ ] 多会话索引/listSessions/rename/归档语义。
 - [ ] 三端构建（macOS/Linux/Windows CI 配置）；sanitizer 全绿。
 - [ ] 文档完成：architecture/spec/extension-guide/consumption（`find_package(thinking CONFIG)`、FetchContent、C ABI 动态库加载、options）。

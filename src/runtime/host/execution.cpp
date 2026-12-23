@@ -23,6 +23,7 @@
 #include "kernel/task/catalog.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/task/step.h"
+#include "kernel/view/parent_chain.h"
 #include "runtime/effect/crypto_provider.h"
 #include "runtime/effect/fs_provider.h"
 #include "runtime/effect/granted_provider.h"
@@ -96,7 +97,8 @@ const ExtensionMeta *extensionForTask(const Registry &registry, std::string_view
 
 Json buildSessionSnapshot(const HostCommandContext &context, const std::string &sessionId,
                           const SessionState &state) {
-    Json snapshot = kernel::stateToJson(state);
+    auto effective = kernel::composeEffectiveState(*context.store, sessionId, state);
+    Json snapshot = kernel::stateToJson(effective ? *effective : state);
     if (snapshot.isObject()) {
         snapshot.asObject().emplace("sessionId", Json(sessionId));
         snapshot.asObject().emplace("sessionDir", Json(context.store->sessionPath(sessionId)));
@@ -1375,6 +1377,11 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
         if (context.abortCancelRequested(sessionId)) continue;
         auto peek = store.openReadOnly(sessionId);
         if (!peek) continue;
+        if (const auto metaIt = peek->state().docs.find("meta");
+            metaIt != peek->state().docs.end() && metaIt->second.value.isObject()) {
+            const Json *archived = metaIt->second.value.find("archived");
+            if (archived != nullptr && archived->isBool() && archived->asBool()) continue;
+        }
         bool hasActiveTask = false;
         for (const auto &[id, task] : peek->state().tasks) {
             (void)id;

@@ -11,10 +11,12 @@
 #include "kernel/task/abort.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/view/messages.h"
+#include "kernel/view/parent_chain.h"
 #include "runtime/host/execution.h"
 #include "runtime/host/host_context.h"
 #include "runtime/js/registry.h"
 #include "thinking/export.h"
+#include "thinking/session.h"
 
 namespace thinking::runtime {
 
@@ -125,26 +127,28 @@ std::expected<Json, Error> createSessionCommand(HostCommandContext &context, con
     return objectOf({{"sessionId", Json(sessionId)}});
 }
 
-std::expected<Json, Error> listSessionsCommand(HostCommandContext &context) {
+std::expected<Json, Error> listSessionsCommand(HostCommandContext &context, const Json &args) {
     auto ids = context.store->listSessions();
     if (!ids) return std::unexpected(ids.error());
+    const bool includeArchived = boolArg(args, "includeArchived", false);
     Json::Array sessions;
     for (const auto &sessionId : *ids) {
         auto session = context.store->openReadOnly(sessionId);
         if (!session) continue;
+        const auto metaIt = session->state().docs.find("meta");
+        bool archived = false;
+        if (metaIt != session->state().docs.end() && metaIt->second.value.isObject()) {
+            const Json *flag = metaIt->second.value.find("archived");
+            archived = flag != nullptr && flag->isBool() && flag->asBool();
+        }
+        if (archived && !includeArchived) continue;
         Json::Object item{
             {"sessionId", Json(sessionId)},
             {"title", Json(titleOf(session->state()))},
             {"cwd", Json(cwdOf(session->state()))},
             {"model", Json(modelOf(session->state()))},
             {"updatedAt", Json(static_cast<std::int64_t>(session->header().createdAt))}};
-        const auto metaIt = session->state().docs.find("meta");
-        if (metaIt != session->state().docs.end()) {
-            const Json *archived = metaIt->second.value.find("archived");
-            if (archived && archived->isBool() && archived->asBool()) {
-                item.emplace("archived", Json(true));
-            }
-        }
+        if (archived) item.emplace("archived", Json(true));
         sessions.emplace_back(std::move(item));
     }
     return objectOf({{"sessions", Json(std::move(sessions))}});
@@ -178,6 +182,8 @@ std::expected<Json, Error> openViewCommand(HostCommandContext &context, const Js
     if (sessionId.empty()) return std::unexpected(Error{"invalid_args", "session required"});
     auto session = openViewSession(context, sessionId, args);
     if (!session) return std::unexpected(session.error());
+    auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
+    if (!effective) return std::unexpected(effective.error());
     kernel::ViewWindow window;
     if (const Json *win = args.find("window"); win && win->isObject()) {
         if (const Json *mx = win->find("max"); mx && mx->isInt()) {
@@ -195,7 +201,7 @@ std::expected<Json, Error> openViewCommand(HostCommandContext &context, const Js
     if (managerIt == context.views.end()) {
         managerIt = context.views.try_emplace(sessionId, sessionId).first;
     }
-    auto result = managerIt->second.openView(session->state(), cursor, window);
+    auto result = managerIt->second.openView(*effective, cursor, window);
     if (!result) return std::unexpected(result.error());
     context.viewSession[result->viewId] = sessionId;
     return kernel::openViewToJson(*result);
@@ -213,11 +219,13 @@ std::expected<Json, Error> loadEarlierCommand(HostCommandContext &context, const
     if (sessionId.empty()) return std::unexpected(Error{"view_not_found", "unknown view"});
     auto session = context.store->openReadOnly(sessionId);
     if (!session) return std::unexpected(session.error());
+    auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
+    if (!effective) return std::unexpected(effective.error());
     int count = 50;
     if (const Json *c = args.find("count"); c && c->isInt() && c->asInt() > 0) {
         count = static_cast<int>(c->asInt());
     }
-    auto result = context.views.at(sessionId).loadEarlier(viewId, session->state(),
+    auto result = context.views.at(sessionId).loadEarlier(viewId, *effective,
                                                           stringArg(args, "before"), count);
     if (!result) return std::unexpected(result.error());
     return kernel::loadEarlierToJson(*result);
@@ -229,12 +237,14 @@ std::expected<Json, Error> fillGapCommand(HostCommandContext &context, const Jso
     if (sessionId.empty()) return std::unexpected(Error{"view_not_found", "unknown view"});
     auto session = context.store->openReadOnly(sessionId);
     if (!session) return std::unexpected(session.error());
+    auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
+    if (!effective) return std::unexpected(effective.error());
     const Json *from = args.find("fromSeq");
     const Json *to = args.find("toSeq");
     if (!from || !from->isInt() || !to || !to->isInt()) {
         return std::unexpected(Error{"invalid_args", "fromSeq/toSeq required"});
     }
-    auto result = context.views.at(sessionId).fillGap(viewId, session->state(),
+    auto result = context.views.at(sessionId).fillGap(viewId, *effective,
                                                       static_cast<std::uint64_t>(from->asInt()),
                                                       static_cast<std::uint64_t>(to->asInt()));
     if (!result) return std::unexpected(result.error());
@@ -247,6 +257,8 @@ std::expected<Json, Error> resumeCommand(HostCommandContext &context, const Json
     if (sessionId.empty()) return std::unexpected(Error{"view_not_found", "unknown view"});
     auto session = context.store->openReadOnly(sessionId);
     if (!session) return std::unexpected(session.error());
+    auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
+    if (!effective) return std::unexpected(effective.error());
     std::uint64_t cursor = 0;
     if (const Json *cur = args.find("cursor"); cur && cur->isInt() && cur->asInt() >= 0) {
         cursor = static_cast<std::uint64_t>(cur->asInt());
@@ -265,7 +277,7 @@ std::expected<Json, Error> resumeCommand(HostCommandContext &context, const Json
         }
     }
     auto result = context.views.at(sessionId).resume(
-        viewId, session->state(), cursor,
+        viewId, *effective, cursor,
         seen.empty() ? std::nullopt : std::optional<std::set<std::string>>(seen));
     if (!result) return std::unexpected(result.error());
     return kernel::openViewToJson(*result);
@@ -596,9 +608,50 @@ std::expected<Json, Error> exportCommand(HostCommandContext &context, const Json
     }
     auto session = context.store->openReadOnly(sessionId);
     if (!session) return std::unexpected(session.error());
-    auto content = exportTranscript(session->state(), sessionId, format);
+    auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
+    if (!effective) return std::unexpected(effective.error());
+    auto content = exportTranscript(*effective, sessionId, format);
     if (!content) return std::unexpected(content.error());
     return objectOf({{"content", Json(std::move(*content))}});
+}
+
+std::expected<Json, Error> forkCommand(HostCommandContext &context, const Json &args) {
+    const std::string sessionId = sessionArg(args);
+    if (sessionId.empty()) return std::unexpected(Error{"invalid_args", "session required"});
+    std::optional<std::string_view> atEntry;
+    std::string atEntryStorage;
+    if (const Json *at = args.find("atEntryId");
+        at != nullptr && at->isString() && !at->asString().empty()) {
+        atEntryStorage = at->asString();
+        atEntry = atEntryStorage;
+    }
+    auto forked = thinking::forkSession(*context.store, sessionId, atEntry, context.clock->nowMs());
+    if (!forked) return std::unexpected(forked.error());
+    return objectOf({{"sessionId", Json(*forked)}});
+}
+
+std::expected<Json, Error> archiveCommand(HostCommandContext &context, const Json &args) {
+    const std::string sessionId = sessionArg(args);
+    if (sessionId.empty()) return std::unexpected(Error{"invalid_args", "session required"});
+    {
+        auto check = context.store->openReadOnly(sessionId);
+        if (!check) return std::unexpected(check.error());
+    }
+    std::set<std::string> visited;
+    auto aborted = abortSessionTree(context, sessionId, visited);
+    if (!aborted) return std::unexpected(aborted.error());
+    auto session = openWritable(context, sessionId);
+    if (!session) return std::unexpected(session.error());
+    Json meta = Json::object();
+    if (const auto it = session->state().docs.find("meta");
+        it != session->state().docs.end() && it->second.value.isObject()) {
+        meta = it->second.value;
+    }
+    meta.asObject().insert_or_assign("archived", Json(true));
+    auto committed = session->commit({kernel::Op{kernel::DocOp{"meta", 1, std::move(meta)}}});
+    if (!committed) return std::unexpected(committed.error());
+    emitAfterCommit(context, sessionId, session->state());
+    return objectOf({{"ok", Json(true)}});
 }
 
 std::expected<Json, Error> compactCommand(HostCommandContext &context, const Json &args) {
@@ -640,7 +693,7 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
                                                const CommandEnvelope &command) {
     const Json &args = command.args;
     if (command.cmd == "createSession") return createSessionCommand(context, args);
-    if (command.cmd == "listSessions") return listSessionsCommand(context);
+    if (command.cmd == "listSessions") return listSessionsCommand(context, args);
     if (command.cmd == "wakeState") return wakeStateCommand(context, args);
     if (command.cmd == "openView") return openViewCommand(context, args);
     if (command.cmd == "loadEarlier") return loadEarlierCommand(context, args);
@@ -656,6 +709,8 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
     if (command.cmd == "rename") return renameCommand(context, args);
     if (command.cmd == "compact") return compactCommand(context, args);
     if (command.cmd == "export") return exportCommand(context, args);
+    if (command.cmd == "fork") return forkCommand(context, args);
+    if (command.cmd == "archive") return archiveCommand(context, args);
     if (command.cmd == "invoke") {
         const std::string sessionId = sessionArg(args);
         std::string commandName = stringArg(args, "command");
@@ -682,9 +737,6 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
         return invokeExtensionCommand(context, sessionId, commandName, callArgs);
     }
     if (command.cmd == "applyRegistry") return applyRegistryCommand(context, args);
-    if (command.cmd == "fork") {
-        return std::unexpected(Error{"not_implemented", "command not implemented yet"});
-    }
     return std::unexpected(Error{"unknown_command", "unknown command " + command.cmd});
 }
 

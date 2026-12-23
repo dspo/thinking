@@ -130,14 +130,64 @@ int commandNew(Host &host, std::vector<std::string> args) {
     return 0;
 }
 
-int commandList(Host &host) {
-    auto result = submitCommand(host, "listSessions", Json::object());
+int commandList(Host &host, const std::vector<std::string> &args) {
+    bool includeArchived = false;
+    for (const auto &arg : args) {
+        if (arg == "--all") {
+            includeArchived = true;
+        } else {
+            return fail(Error{"invalid_args", "unknown list option " + arg});
+        }
+    }
+    Json payload = Json::object();
+    if (includeArchived) payload.asObject().emplace("includeArchived", Json(true));
+    auto result = submitCommand(host, "listSessions", std::move(payload));
     if (!result) return fail(result.error());
     for (const auto &item : result->find("sessions")->asArray()) {
         std::cout << item.find("sessionId")->asString() << "\t" << item.find("title")->asString()
                   << "\t" << item.find("cwd")->asString() << "\t" << item.find("model")->asString()
                   << "\t" << item.find("updatedAt")->asInt() << "\n";
     }
+    return 0;
+}
+
+int commandFork(Host &host, std::vector<std::string> args) {
+    if (args.empty()) return fail(Error{"invalid_args", "sessionId required"});
+    const std::string sessionId = args[0];
+    Json::Object payload{{"session", Json(sessionId)}};
+    for (std::size_t i = 1; i < args.size();) {
+        if (auto value = takeFlagValue(args, i, "--at-entry")) {
+            payload.emplace("atEntryId", Json(*value));
+            continue;
+        }
+        return fail(Error{"invalid_args", "unknown fork option " + args[i]});
+    }
+    auto result = submitCommand(host, "fork", Json(std::move(payload)));
+    if (!result) return fail(result.error());
+    std::cout << result->find("sessionId")->asString() << "\n";
+    return 0;
+}
+
+int commandRename(Host &host, std::vector<std::string> args) {
+    if (args.size() < 2) return fail(Error{"invalid_args", "sessionId and title required"});
+    const std::string &sessionId = args[0];
+    std::string title;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (!title.empty()) title.push_back(' ');
+        title += args[i];
+    }
+    auto result = submitCommand(host, "rename",
+                                objectOf({{"session", Json(sessionId)}, {"title", Json(title)}}));
+    if (!result) return fail(result.error());
+    std::cout << canonical(*result) << "\n";
+    return 0;
+}
+
+int commandArchive(Host &host, std::vector<std::string> args) {
+    if (args.size() != 1) return fail(Error{"invalid_args", "sessionId required"});
+    auto result = submitCommand(host, "archive", objectOf({{"session", Json(args[0])}}));
+    if (!result) return fail(result.error());
+    std::cout << canonical(*result) << "\n";
     return 0;
 }
 
@@ -333,7 +383,10 @@ int main(int argc, char **argv) {
     Host &host = **hostResult;
     const HostOptions optionsCopy = host.options();
     if (command == "new") return commandNew(host, std::move(args));
-    if (command == "list") return commandList(host);
+    if (command == "list") return commandList(host, args);
+    if (command == "fork") return commandFork(host, std::move(args));
+    if (command == "rename") return commandRename(host, std::move(args));
+    if (command == "archive") return commandArchive(host, std::move(args));
     if (command == "show") return commandShow(optionsCopy, std::move(args));
     if (command == "fold") return commandFold(optionsCopy, args);
     if (command == "view") return commandView(host, std::move(args));

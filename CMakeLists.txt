@@ -57,6 +57,7 @@ add_library(thinking_kernel STATIC
     src/kernel/commit/ops.cpp
     src/kernel/commit/builder.cpp
     src/kernel/commit/validate.cpp
+    src/kernel/commit/fork.cpp
     src/kernel/task/transition.cpp
     src/kernel/task/apply.cpp
     src/kernel/task/scheduler.cpp
@@ -67,6 +68,8 @@ add_library(thinking_kernel STATIC
     src/kernel/recipe/projection.cpp
     src/kernel/view/messages.cpp
     src/kernel/view/view.cpp
+    src/kernel/view/pagination.cpp
+    src/kernel/view/projection_parent_chain.cpp
     src/kernel/signal/signals.cpp
     src/kernel/signal/sha256.cpp
     src/kernel/signal/approval_key.cpp
@@ -641,6 +644,21 @@ if(THINKING_BUILD_TESTS)
         add_dependencies(runtime_export_test thinking_extensions)
     endif()
     add_test(NAME runtime_export COMMAND runtime_export_test)
+
+    add_executable(runtime_fork_test tests/runtime_fork_test.cpp)
+    target_link_libraries(runtime_fork_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_fork_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_fork_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_fork_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_fork COMMAND runtime_fork_test)
+
+    add_executable(runtime_view_properties_test tests/runtime_view_properties_test.cpp)
+    target_link_libraries(runtime_view_properties_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_view_properties_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_view_properties_test)
+    add_test(NAME runtime_view_properties COMMAND runtime_view_properties_test)
 
     add_executable(runtime_chaos_test tests/runtime_chaos_test.cpp)
     target_link_libraries(runtime_chaos_test PRIVATE thinking_runtime)

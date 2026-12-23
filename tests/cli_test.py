@@ -28,6 +28,22 @@ with tempfile.TemporaryDirectory() as tmp:
     listed = run(global_args + ["list"], check=0)
     assert session_id in listed.stdout and "CLI Session" in listed.stdout, listed.stdout
 
+    forked = run(global_args + ["fork", session_id], check=0)
+    fork_id = forked.stdout.strip()
+    assert len(fork_id) == 36 and fork_id != session_id, forked.stdout
+
+    renamed = run(global_args + ["rename", fork_id, "Renamed", "Fork"], check=0)
+    assert '"ok":true' in renamed.stdout, renamed.stdout
+    listed_renamed = run(global_args + ["list"], check=0)
+    assert fork_id in listed_renamed.stdout and "Renamed Fork" in listed_renamed.stdout, listed_renamed.stdout
+
+    archived = run(global_args + ["archive", fork_id], check=0)
+    assert '"ok":true' in archived.stdout, archived.stdout
+    listed_after_archive = run(global_args + ["list"], check=0)
+    assert fork_id not in listed_after_archive.stdout, listed_after_archive.stdout
+    listed_all = run(global_args + ["list", "--all"], check=0)
+    assert fork_id in listed_all.stdout, listed_all.stdout
+
     shown = run(global_args + ["show", session_id, "--json"], check=0)
     show_json = json.loads(shown.stdout)
     assert show_json["sessionId"] == session_id and show_json["seq"] == 1, show_json

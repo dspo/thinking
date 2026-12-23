@@ -3,6 +3,8 @@
 
 #include "kernel/task/scheduler.h"
 #include "kernel/view/messages.h"
+#include "kernel/view/parent_chain.h"
+#include "kernel/view/view.h"
 #include "runtime/host/host_context.h"
 
 namespace thinking::runtime {
@@ -38,8 +40,10 @@ void emitAfterCommit(HostCommandContext &context, const std::string &sessionId,
         for (const auto &[viewId, ownerSession] : context.viewSession) {
             if (ownerSession == sessionId) viewIds.push_back(viewId);
         }
+        auto effective = kernel::composeEffectiveState(*context.store, sessionId, state);
+        const kernel::SessionState &viewState = effective ? *effective : state;
         for (const auto &viewId : viewIds) {
-            auto event = managerIt->second.commitEvent(viewId, state);
+            auto event = managerIt->second.commitEvent(viewId, viewState);
             if (event) {
                 Json payload = kernel::viewCommitToJson(*event);
                 if (payload.isObject()) payload.asObject().emplace("session", Json(sessionId));

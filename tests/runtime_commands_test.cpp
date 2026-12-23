@@ -241,8 +241,10 @@ int main() {
           "commands.invoke.unknown_handler");
     auto forkCmd =
         host->submit(CommandEnvelope{24, "fork", objectOf({{"session", Json(writableId)}})});
-    check(!forkCmd.has_value() && forkCmd.error().code == "not_implemented",
-          "commands.fork.not_implemented");
+    check(forkCmd.has_value() && forkCmd->find("sessionId") != nullptr &&
+              forkCmd->find("sessionId")->isString() &&
+              forkCmd->find("sessionId")->asString() != writableId,
+          "commands.fork.ok");
     auto missing = host->submit(
         CommandEnvelope{25, "openView", objectOf({{"session", Json("missing-session")}})});
     check(!missing.has_value() && missing.error().code == "not_found",

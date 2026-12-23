@@ -190,9 +190,9 @@ static void testConcurrentSubmitAndCommands() {
               listed->find("sessions")->asArray().size() == static_cast<std::size_t>(kThreads),
           "host.concurrent_serialized_sessions");
 
-    auto notImpl = host->submit(CommandEnvelope{2, "fork", Json::object()});
-    check(!notImpl.has_value() && notImpl.error().code == "not_implemented",
-          "host.known_command_not_implemented");
+    auto forkMissing = host->submit(CommandEnvelope{2, "fork", Json::object()});
+    check(!forkMissing.has_value() && forkMissing.error().code == "invalid_args",
+          "host.fork_missing_session_arg");
     auto unknown = host->submit(CommandEnvelope{3, "doesNotExist", Json::object()});
     check(!unknown.has_value() && unknown.error().code == "unknown_command",
           "host.unknown_command");
