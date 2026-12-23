@@ -96,6 +96,8 @@ add_library(thinking_runtime STATIC
     src/runtime/js/modules/crypto.cpp
     src/runtime/js/modules/granted.cpp
     src/runtime/js/modules/fs.cpp
+    src/runtime/effect/fence.cpp
+    src/runtime/effect/fs_provider.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -103,7 +105,7 @@ target_include_directories(thinking_runtime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_compile_features(thinking_runtime PUBLIC cxx_std_23)
-target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs)
+target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs thinking_textfile)
 target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
 target_compile_definitions(thinking_runtime PRIVATE
     THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js")
@@ -291,6 +293,18 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_engine_modules_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_engine_modules_test)
     add_test(NAME runtime_engine_modules COMMAND runtime_engine_modules_test)
+
+    add_executable(runtime_fs_provider_test tests/runtime_fs_provider_test.cpp)
+    target_link_libraries(runtime_fs_provider_test PRIVATE thinking_runtime thinking_textfile)
+    target_compile_features(runtime_fs_provider_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_fs_provider_test)
+    add_test(NAME runtime_fs_provider COMMAND runtime_fs_provider_test)
+
+    add_executable(runtime_fence_test tests/runtime_fence_test.cpp)
+    target_link_libraries(runtime_fence_test PRIVATE thinking_runtime thinking_textfile)
+    target_compile_features(runtime_fence_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_fence_test)
+    add_test(NAME runtime_fence COMMAND runtime_fence_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
