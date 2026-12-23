@@ -70,6 +70,22 @@ if("${_thinking_kernel_link_deps}" MATCHES "quickjs|QuickJS|libuv|simdjson|curl|
     message(FATAL_ERROR "thinking_kernel must not depend on runtime libraries: ${_thinking_kernel_link_deps}")
 endif()
 
+# ---- runtime：Host/线程模型（QuickJS/效应执行器在后续任务加入） ----
+add_library(thinking_runtime STATIC
+    src/runtime/clock/clock.cpp
+    src/runtime/host/queue.cpp
+    src/runtime/host/command.cpp
+    src/runtime/host/host.cpp
+)
+add_library(thinking::runtime ALIAS thinking_runtime)
+target_include_directories(thinking_runtime PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_compile_features(thinking_runtime PUBLIC cxx_std_23)
+target_link_libraries(thinking_runtime PUBLIC thinking_kernel)
+thinking_enable_strict_warnings(thinking_runtime)
+
 # ---- runtime/textfile：hashline 文本文件读写套件 ----
 # 机制层：Tag 指纹、hashline patch 解析/应用、快照出处（seen 守卫 + stale Recovery）、
 # 文件系统原语（fs_ops）与整文件原子替换（jsonl::WriteAtomic）。
@@ -233,6 +249,12 @@ if(THINKING_BUILD_TESTS)
     add_test(NAME signal_test COMMAND kernel_signal_test)
     add_test(NAME recipe_test COMMAND kernel_projection_test)
     add_test(NAME view_test COMMAND kernel_view_test)
+    add_executable(runtime_host_test tests/runtime_host_test.cpp)
+    target_link_libraries(runtime_host_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_host_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_host_test)
+    add_test(NAME runtime_host COMMAND runtime_host_test)
+
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_link_check.cmake)

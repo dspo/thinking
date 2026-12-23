@@ -55,7 +55,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T2.9 内核属性/混沌/真值表测试套件
 
 ### S3（`docs/tasks/S3.md`）
-- [ ] T3.1 Host 核心与线程模型
+- [x] T3.1 Host 核心与线程模型
 - [ ] T3.2 QuickJS 池与 step 执行
 - [ ] T3.3 engine:* 模块桥
 - [ ] T3.4 fs 效应 provider + 围栏
