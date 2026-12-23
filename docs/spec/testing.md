@@ -60,14 +60,14 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - 退出：以上全绿；内核 API 冻结。
 
 ### S3（Runtime · View · CLI · TUI 最小）
-- [ ] `js_pool_test`：step 隔离（I5）、class id 每 runtime、泄漏断言、内存/超时中断。
-- [ ] `js_determinism_test`：虚拟时钟/sleep/random 种子/重放；两进程同日志同 registry 同 step 调用序列。
-- [ ] `effect_providers_test`：fs（textfile 迁移接线）/process（超时杀进程组、取消）/net（mock，重定向/超时/取消）/crypto/granted（SQLite credential 表读写与 RMW、未授予 fail-closed）/llm-stream 基础（mock SSE）。
-- [ ] `fence_test`：sandbox 写越界 `fence_denied` 不落盘；full 无围栏。
-- [ ] `chaos_step_test`：随机 kill（step 前后/effect intent 后/result 前/commit 前后）→ 重开正确（I2/I3）。
-- [ ] `c_api_test`：`thinking_host_new/submit/poll` JSON 形状；timeout=0 非阻塞；shutdown 后安全释放；多线程调用串行。
-- [ ] `cli_test`：new/prompt/show/fold/export/host/view 基本路径。
-- [ ] TUI 最小可运行（人工）：会话列表、打开、发消息、流式 Markdown（基础问题/代码块）、玩具工具卡、审批卡、退出；TUI 纯逻辑单测。
+- [x] `js_pool_test`：step 隔离（I5）、class id 每 runtime、泄漏断言、内存/超时中断。
+- [x] `js_determinism_test`：虚拟时钟/sleep/random 种子/重放；两进程同日志同 registry 同 step 调用序列。
+- [x] `effect_providers_test`：fs（textfile 迁移接线）/process（超时杀进程组、取消）/net（mock，重定向/超时/取消）/crypto/granted（SQLite credential 表读写与 RMW、未授予 fail-closed）/llm-stream 基础（mock SSE）。
+- [x] `fence_test`：sandbox 写越界 `fence_denied` 不落盘；full 无围栏。
+- [x] `chaos_step_test`：随机 kill（step 前后/effect intent 后/result 前/commit 前后）→ 重开正确（I2/I3）。
+- [x] `c_api_test`：`thinking_host_new/submit/poll` JSON 形状；timeout=0 非阻塞；shutdown 后安全释放；多线程调用串行。
+- [x] `cli_test`：new/prompt/show/fold/export/host/view 基本路径。
+- [x] TUI 最小可运行（人工）：会话列表、打开、发消息、流式 Markdown（基础问题/代码块）、玩具工具卡、审批卡、退出；TUI 纯逻辑单测。
 - 退出：以上全绿，sanitizer 绿，TUI 手测通过。
 
 ### S4（Extensions & Agent as Tasks）

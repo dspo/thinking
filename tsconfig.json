@@ -23,10 +23,12 @@
         "./tests/support/engine/granted.ts"
       ]
     },
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "jsx": "react-jsx"
   },
   "include": [
     "extensions",
-    "tests"
+    "tests",
+    "tui"
   ]
 }
