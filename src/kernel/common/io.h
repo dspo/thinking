@@ -22,5 +22,7 @@ namespace thinking::kernel {
 [[nodiscard]] std::expected<void, Error> writeAll(int fd, std::string_view data);
 [[nodiscard]] std::expected<void, Error> fsyncFd(int fd);
 [[nodiscard]] std::expected<void, Error> fsyncDir(std::string_view dirPath);
+[[nodiscard]] std::expected<void, Error> truncateFile(std::string_view path, std::uint64_t size);
+[[nodiscard]] std::expected<std::uint64_t, Error> fileSize(std::string_view path);
 
 }  // namespace thinking::kernel

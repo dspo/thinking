@@ -37,7 +37,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 
 ### S1（`docs/tasks/S1.md`）
 - [x] T1.1 内核骨架与公共基础（canonical JSON / hash / error / IDs）
-- [ ] T1.2 日志读写器（帧、crc、group commit、撕裂尾、只读）
+- [x] T1.2 日志读写器（帧、crc、group commit、撕裂尾、只读）
 - [ ] T1.3 Op 词汇校验与提交构建器
 - [ ] T1.4 Fold 与 SessionState
 - [ ] T1.5 快照与打开算法

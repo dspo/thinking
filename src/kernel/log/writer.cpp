@@ -1,0 +1,202 @@
+#include "kernel/log/writer.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <filesystem>
+#include <utility>
+
+#include "kernel/common/io.h"
+#include "kernel/log/reader.h"
+
+namespace thinking::kernel {
+
+namespace {
+
+std::expected<std::uint64_t, Error> maxSegmentIndex(const std::filesystem::path &dir) {
+    std::uint64_t maxIndex = 0;
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (!name.starts_with("log-") || !name.ends_with(".seg")) continue;
+        const std::string digits = name.substr(4, name.size() - 8);
+        bool allDigits = !digits.empty();
+        for (const char c : digits) {
+            if (c < '0' || c > '9') {
+                allDigits = false;
+                break;
+            }
+        }
+        if (!allDigits) continue;
+        std::uint64_t index = 0;
+        for (const char c : digits) {
+            index = index * 10U + static_cast<std::uint64_t>(c - '0');
+        }
+        maxIndex = std::max(maxIndex, index);
+    }
+    if (ec) return std::unexpected(Error{"io_error", "list segments: " + ec.message()});
+    return maxIndex;
+}
+
+}  // namespace
+
+LogWriter::~LogWriter() { close(); }
+
+std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::open(std::string_view sessionDir,
+                                                                 LogConfig config) {
+    return openInternal(sessionDir, config);
+}
+
+std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::openInternal(
+    std::string_view sessionDir, LogConfig config) {
+    auto reader = LogReader::openWritable(sessionDir, config);
+    if (!reader) return std::unexpected(reader.error());
+
+    auto writer = std::make_unique<LogWriter>();
+    writer->m_config = config;
+    writer->m_sessionDir = std::string(sessionDir);
+    writer->m_header = reader->header();
+    writer->m_existing = reader->commits();
+    writer->m_truncated = reader->truncated();
+    writer->m_lock = reader->releaseLock();
+
+    const std::filesystem::path dir(sessionDir);
+    auto maxIndex = maxSegmentIndex(dir);
+    if (!maxIndex) return std::unexpected(maxIndex.error());
+    writer->m_segmentIndex = *maxIndex == 0 ? 1 : *maxIndex;
+    const auto openResult = writer->openSegment(writer->m_segmentIndex);
+    if (!openResult) return std::unexpected(openResult.error());
+    return writer;
+}
+
+std::expected<void, Error> LogWriter::openSegment(std::uint64_t index) {
+    if (m_fd >= 0) {
+        ::close(m_fd);
+        m_fd = -1;
+    }
+    const std::string path =
+        (std::filesystem::path(m_sessionDir) / segmentFileName(index)).string();
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) {
+        return std::unexpected(
+            Error{"io_error", std::string("open segment: ") + std::strerror(errno)});
+    }
+    m_fd = fd;
+    m_segmentIndex = index;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0) {
+        const int err = errno;
+        ::close(fd);
+        m_fd = -1;
+        return std::unexpected(
+            Error{"io_error", std::string("stat segment: ") + std::strerror(err)});
+    }
+    m_currentSize = static_cast<std::uint64_t>(st.st_size);
+    return {};
+}
+
+std::expected<void, Error> LogWriter::rollSegment() {
+    const std::uint64_t nextIndex = m_segmentIndex + 1;
+    return openSegment(nextIndex);
+}
+
+std::expected<void, Error> LogWriter::writeBatch(
+    const std::vector<std::shared_ptr<Request>> &batch) {
+    std::string buffer;
+    auto flush = [this, &buffer]() -> std::expected<void, Error> {
+        if (buffer.empty()) return {};
+        auto written = writeAll(m_fd, buffer);
+        if (!written) return written;
+        m_currentSize += buffer.size();
+        buffer.clear();
+        return {};
+    };
+
+    for (const auto &request : batch) {
+        std::string one = request->line;
+        one.push_back('\n');
+        const std::size_t buffered = buffer.size();
+        if (m_currentSize > 0 && m_currentSize + buffered + one.size() > m_config.segmentBytes) {
+            auto flushed = flush();
+            if (!flushed) return flushed;
+            if (m_config.fsync) {
+                auto synced = fsyncFd(m_fd);
+                if (!synced) return synced;
+            }
+            auto rolled = rollSegment();
+            if (!rolled) return rolled;
+        }
+        buffer += one;
+    }
+    auto flushed = flush();
+    if (!flushed) return flushed;
+    if (m_config.fsync) return fsyncFd(m_fd);
+    return {};
+}
+
+std::expected<void, Error> LogWriter::appendCommit(std::string_view line) {
+    std::string normalized(line);
+    while (!normalized.empty() && normalized.back() == '\n') normalized.pop_back();
+    if (normalized.empty()) return std::unexpected(Error{"invalid_op", "empty commit line"});
+
+    auto request = std::make_shared<Request>();
+    request->line = std::move(normalized);
+
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_closed) return std::unexpected(Error{"io_error", "log writer closed"});
+    m_pending.push_back(request);
+    if (!m_flushing) {
+        m_flushing = true;
+        while (!m_pending.empty()) {
+            std::vector<std::shared_ptr<Request>> batch(m_pending.begin(), m_pending.end());
+            m_pending.clear();
+            lock.unlock();
+            const auto result = writeBatch(batch);
+            lock.lock();
+            for (const auto &item : batch) {
+                item->result = result;
+                item->done = true;
+            }
+            m_cv.notify_all();
+            if (!result) {
+                for (const auto &item : m_pending) {
+                    item->result = result;
+                    item->done = true;
+                }
+                m_pending.clear();
+                m_cv.notify_all();
+                break;
+            }
+        }
+        m_flushing = false;
+        m_cv.notify_all();
+    }
+    m_cv.wait(lock, [&request] { return request->done; });
+    return request->result;
+}
+
+std::expected<void, Error> LogWriter::sync() {
+    std::scoped_lock lock(m_mutex);
+    if (m_closed || m_fd < 0) return std::unexpected(Error{"io_error", "log writer closed"});
+    if (!m_config.fsync) return {};
+    return fsyncFd(m_fd);
+}
+
+void LogWriter::close() {
+    std::scoped_lock lock(m_mutex);
+    if (m_closed) return;
+    m_closed = true;
+    if (m_fd >= 0) {
+        ::close(m_fd);
+        m_fd = -1;
+    }
+    m_lock.reset();
+}
+
+std::uint64_t LogWriter::lastSeq() const { return m_existing.empty() ? 0 : m_existing.back().seq; }
+
+}  // namespace thinking::kernel

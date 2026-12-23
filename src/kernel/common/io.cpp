@@ -53,6 +53,26 @@ std::expected<void, Error> fsyncDir(std::string_view dirPath) {
     return result;
 }
 
+std::expected<void, Error> truncateFile(std::string_view path, std::uint64_t size) {
+    const std::string p(path);
+    const int fd = ::open(p.c_str(), O_WRONLY);
+    if (fd < 0) return std::unexpected(errnoError("open truncate", errno));
+    const int truncResult = ::ftruncate(fd, static_cast<off_t>(size));
+    const int savedErr = errno;
+    const auto syncResult =
+        truncResult == 0 ? fsyncFd(fd) : std::unexpected(errnoError("ftruncate", savedErr));
+    ::close(fd);
+    if (truncResult != 0) return syncResult;
+    return syncResult;
+}
+
+std::expected<std::uint64_t, Error> fileSize(std::string_view path) {
+    const std::string p(path);
+    struct stat st{};
+    if (::stat(p.c_str(), &st) != 0) return std::unexpected(errnoError("stat", errno));
+    return static_cast<std::uint64_t>(st.st_size);
+}
+
 std::expected<void, Error> writeAtomicFile(std::string_view path, std::string_view content) {
     const std::filesystem::path target(path);
     const std::filesystem::path parent = target.parent_path();
