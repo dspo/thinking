@@ -4,7 +4,8 @@
 > 定位：做一个 **C++ + QuickJS 的 durable agent kernel**——通用、独立维护；
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
 > 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，**单进程**：进程内经 bun:ffi 加载 C ABI 共享库 `libthinking_c`，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
-> **实施级规格见 `docs/spec/`**（索引 `docs/spec/README.md`：现状、命令、日志/内核/运行时/扩展/TUI/测试规格）。任意 coding agent 读完 `docs/spec/` 即可继续实施。
+> **实施级规格见 `docs/spec/`**（索引 `docs/spec/README.md`：现状、命令、日志/内核/运行时/扩展/TUI/测试规格）。
+> **可委托任务卡见 `docs/tasks/`**（索引 `docs/tasks/README.md`：S1–S5 共 48 个任务，含目标/依赖/范围/要点/验收 + 状态表 + 委托模板）。
 > 设计出处：语义对齐参考实现的公开文档与行为，实现原创（见 `README.md` 致意与 `AGENTS.md` 出处纪律）；仅在关键决策处引用。
 
 ---

@@ -47,6 +47,7 @@ bun run typecheck                      # tsc --noEmit
 | `docs/spec/extensions.md` | 扩展模型/打包、内建扩展规格（generation/tool/coding/codemode/subagent/approvals/compaction/spill/reminders/project_context/todo/mcp/opencode…）、系统提示词九段全文、压缩摘要提示词、重试分类表 |
 | `docs/spec/tui.md` | Bun + Ink TUI：单进程 FFI 结构、消费的视图/命令协议、屏幕与键位、Stream Markdown 规则、登录卡（接 `login_ui.ts`） |
 | `docs/spec/testing.md` | 七条不变量测法、混沌矩阵、fixture、各阶段验收清单 |
+| `docs/tasks/README.md` + `docs/tasks/S1..S5.md` | **可委托任务卡**（48 个任务：目标/依赖/范围/要点/验收）、状态表、委托模板 |
 
 ## 4. 通用约定
 
@@ -89,7 +90,7 @@ docs/{plan.md, spec/*.md}
 
 ## 5. 接续顺序（从零继续时）
 
-1. 读 `docs/plan.md` §1–§4（公理/七不变量）与 §9（决策）。
+1. 读 `docs/plan.md` §1–§4（公理/七不变量）与 §9（决策）；从 `docs/tasks/README.md` 取第一个未勾选任务（T1.1 起）。
 2. 按 `docs/spec/log.md` 实现 S1（内核 log/fold/commit/snapshot/只读/迁移），用 `docs/spec/testing.md` S1 验收。
 3. 按 `docs/spec/kernel.md` 实现 S2（task/signal/effect/recipe/view 数据结构），用假 StepExecutor 跑状态机测试。
 4. 按 `docs/spec/runtime.md` 实现 S3（QuickJS 池、效应执行器、C ABI/poll、CLI、最小 TUI），按 `docs/spec/tui.md` 建 `tui/` 最小壳。
