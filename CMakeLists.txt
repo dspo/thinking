@@ -41,6 +41,7 @@ add_library(thinking_kernel STATIC
     src/kernel/task/scheduler.cpp
     src/kernel/task/ownership.cpp
     src/kernel/task/abort.cpp
+    src/kernel/effect/journal.cpp
     src/kernel/signal/signals.cpp
     src/kernel/state/apply.cpp
     src/kernel/state/fold.cpp
@@ -170,6 +171,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_ownership_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_ownership_test)
     add_test(NAME kernel_ownership COMMAND kernel_ownership_test)
+
+    add_executable(kernel_effect_test tests/kernel_effect_test.cpp)
+    target_link_libraries(kernel_effect_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_effect_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_effect_test)
+    add_test(NAME kernel_effect COMMAND kernel_effect_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
