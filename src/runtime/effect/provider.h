@@ -17,6 +17,7 @@ struct EffectContext {
     std::string accessMode = "full";
     std::vector<std::string> writableRoots;
     std::function<bool()> cancelled;
+    std::function<bool()> paused;
 };
 
 class EffectProvider {

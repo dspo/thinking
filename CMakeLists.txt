@@ -113,6 +113,11 @@ add_library(thinking_runtime STATIC
     src/runtime/crypto/openssl.cpp
     src/runtime/net/curl_multi_loop.cpp
     src/runtime/effect/net_provider.cpp
+    src/runtime/llm/sse_parser.cpp
+    src/runtime/llm/event.cpp
+    src/runtime/llm/transport.cpp
+    src/runtime/llm/anthropic.cpp
+    src/runtime/llm/stream.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -354,6 +359,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_net_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_net_test)
     add_test(NAME runtime_net COMMAND runtime_net_test)
+
+    add_executable(runtime_llm_core_test tests/runtime_llm_core_test.cpp)
+    target_link_libraries(runtime_llm_core_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_llm_core_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_llm_core_test)
+    add_test(NAME runtime_llm_core COMMAND runtime_llm_core_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
