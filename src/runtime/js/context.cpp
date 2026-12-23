@@ -14,6 +14,7 @@
 
 #include "kernel/common/io.h"
 #include "kernel/signal/sha256.h"
+#include "runtime/js/modules/modules.h"
 
 namespace thinking::runtime::js {
 
@@ -84,6 +85,23 @@ double randomDouble(EvalState *state) {
 std::string errorMessage(JSContext *ctx) {
     JsVal exception(ctx, JS_GetException(ctx));
     if (JS_IsUndefined(exception.get()) || JS_IsNull(exception.get())) return "js exception";
+    if (JS_IsObject(exception.get())) {
+        JsVal name(ctx, JS_GetPropertyStr(ctx, exception.get(), "name"));
+        JsVal message(ctx, JS_GetPropertyStr(ctx, exception.get(), "message"));
+        std::string nameText;
+        std::string messageText;
+        if (const char *text = JS_ToCString(ctx, name.get()); text != nullptr) {
+            nameText = text;
+            JS_FreeCString(ctx, text);
+        }
+        if (const char *text = JS_ToCString(ctx, message.get()); text != nullptr) {
+            messageText = text;
+            JS_FreeCString(ctx, text);
+        }
+        if (!messageText.empty()) {
+            return nameText.empty() ? messageText : nameText + ": " + messageText;
+        }
+    }
     size_t len = 0;
     const char *text = JS_ToCStringLen(ctx, &len, exception.get());
     if (text == nullptr) return "js exception";
@@ -200,18 +218,44 @@ JSValue jsSetTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
     return JS_NewInt32(ctx, 1);
 }
 
+std::string effectClassArg(JSContext *ctx, int argc, JSValueConst *argv, int index) {
+    if (index >= argc || !JS_IsObject(argv[index])) return "pure";
+    JsVal cls(ctx, JS_GetPropertyStr(ctx, argv[index], "class"));
+    if (JS_IsUndefined(cls.get())) return "pure";
+    const char *text = JS_ToCString(ctx, cls.get());
+    std::string result = text == nullptr ? "pure" : std::string(text);
+    if (text != nullptr) JS_FreeCString(ctx, text);
+    return result.empty() ? "pure" : result;
+}
+
+kernel::Json invokeEffect(const std::string &kind, const kernel::Json &args,
+                          const std::string &cls) {
+    if (g_state != nullptr && g_state->hooks.effect) {
+        return g_state->hooks.effect(kind, args, cls);
+    }
+    return kernel::objectOf(
+        {{"ok", kernel::Json(false)}, {"error", kernel::Json("no_effect_handler")}});
+}
+
 JSValue jsEffect(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (g_state == nullptr) return makeResolvedPromise(ctx, JS_UNDEFINED);
     const std::string kind = argString(ctx, argc, argv, 0);
     const kernel::Json args = argJson(ctx, argc, argv, 1);
-    kernel::Json result;
-    if (g_state->hooks.effect) {
-        result = g_state->hooks.effect(kind, args);
-    } else {
-        result = kernel::objectOf(
-            {{"ok", kernel::Json(false)}, {"error", kernel::Json("no_effect_handler")}});
-    }
-    return makeResolvedPromiseJson(ctx, result);
+    const std::string cls = effectClassArg(ctx, argc, argv, 2);
+    return makeResolvedPromiseJson(ctx, invokeEffect(kind, args, cls));
+}
+
+JSValue jsEngineEffect(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    if (g_state == nullptr) return JS_UNDEFINED;
+    const std::string kind = argString(ctx, argc, argv, 0);
+    const kernel::Json args = argJson(ctx, argc, argv, 1);
+    std::string cls = argString(ctx, argc, argv, 2);
+    if (cls.empty()) cls = "pure";
+    return jsonToJs(ctx, invokeEffect(kind, args, cls));
+}
+
+JSModuleDef *moduleLoader(JSContext *ctx, const char *moduleName, void *) {
+    return loadEngineModule(ctx, moduleName);
 }
 
 JSValue jsAppendEntry(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -342,17 +386,10 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "emit", jsEmit, 2);
     defineFunction(ctx, ctxObj.get(), "log", jsLog, 2);
     defineFunction(ctx, ctxObj.get(), "__setTimeout", jsSetTimeout, 3);
-    JsVal signalObj(ctx, JS_NewObject(ctx));
-    setProp(ctx, signalObj.get(), "aborted", JS_NewBool(ctx, false));
-    defineFunction(
-        ctx, signalObj.get(), "throwIfAborted",
-        [](JSContext *, JSValueConst, int, JSValueConst *) { return JS_UNDEFINED; }, 0);
-    defineFunction(
-        ctx, signalObj.get(), "addEventListener",
-        [](JSContext *, JSValueConst, int, JSValueConst *) { return JS_UNDEFINED; }, 2);
-    setProp(ctx, ctxObj.get(), "signal", signalObj.release());
+    defineFunction(ctx, global.get(), "__engine_effect", jsEngineEffect, 3);
     setProp(ctx, global.get(), "__ctx", JS_DupValue(ctx, ctxObj.get()));
     setProp(ctx, global.get(), "ctx", ctxObj.release());
+    JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), nullptr, moduleLoader, nullptr);
     auto prelude = kernel::readWholeFile(THINKING_PRELUDE_FILE);
     if (prelude) {
         const JSValue result =
@@ -365,7 +402,7 @@ std::expected<kernel::Json, kernel::Error> evalException(JSContext *ctx, const E
     if (state.timedOut) return std::unexpected(kernel::Error{"timeout", "js step timed out"});
     if (state.callbackError) return std::unexpected(*state.callbackError);
     const std::string message = errorMessage(ctx);
-    if (message.contains("out of memory")) {
+    if (message.contains("out of memory") || message == "InternalError") {
         return std::unexpected(kernel::Error{"out_of_memory", message});
     }
     return std::unexpected(kernel::Error{"js_error", message});
@@ -463,6 +500,75 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
     if (state.callbackError) return std::unexpected(*state.callbackError);
     if (hooks.draftOps != nullptr) *hooks.draftOps = std::move(state.draftOps);
     if (hooks.logs != nullptr) *hooks.logs = std::move(state.logs);
+    return EvalOutput{std::move(*converted), state.virtualNow, classId};
+}
+
+std::expected<EvalOutput, kernel::Error> evaluateModule(const std::string &source,
+                                                        const EvalHooks &hooks,
+                                                        const JsLimits &limits) {
+    RuntimeGuard guard;
+    guard.rt = JS_NewRuntime();
+    if (guard.rt == nullptr) {
+        return std::unexpected(kernel::Error{"js_error", "cannot create QuickJS runtime"});
+    }
+    JS_SetMemoryLimit(guard.rt, limits.memoryLimitBytes);
+    JS_SetMaxStackSize(guard.rt, limits.stackLimitBytes);
+    JSClassID classId = 0;
+    JS_NewClassID(guard.rt, &classId);
+    JSClassDef classDef{};
+    classDef.class_name = "ThinkingRuntime";
+    JS_NewClass(guard.rt, classId, &classDef);
+    guard.ctx = JS_NewContext(guard.rt);
+    if (guard.ctx == nullptr) {
+        return std::unexpected(kernel::Error{"js_error", "cannot create QuickJS context"});
+    }
+    EvalState state;
+    state.ctx = guard.ctx;
+    state.hooks = hooks;
+    state.virtualNow = hooks.nowMs;
+    seedRandom(&state);
+    state.timeoutMs = limits.timeoutMs;
+    if (limits.timeoutMs > 0) {
+        state.deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(limits.timeoutMs);
+    }
+    g_state = &state;
+    JS_SetInterruptHandler(guard.rt, interruptHandler, nullptr);
+    struct StateReset {
+        ~StateReset() { g_state = nullptr; }
+    } reset;
+    installContext(&state);
+    JSValue moduleResult =
+        JS_Eval(guard.ctx, source.c_str(), source.size(), "<module>", JS_EVAL_TYPE_MODULE);
+    if (JS_IsException(moduleResult)) {
+        return std::unexpected(evalException(guard.ctx, state).error());
+    }
+    JsVal promise(guard.ctx, moduleResult);
+    auto promiseState = JS_PromiseState(guard.ctx, promise.get());
+    int jobGuard = 0;
+    while ((promiseState == JS_PROMISE_PENDING || JS_IsJobPending(guard.rt)) &&
+           jobGuard++ < 10000) {
+        JSContext *jobCtx = nullptr;
+        const int jobResult = JS_ExecutePendingJob(guard.rt, &jobCtx);
+        if (jobResult < 0) {
+            return std::unexpected(
+                kernel::Error{"js_error", errorMessage(jobCtx != nullptr ? jobCtx : guard.ctx)});
+        }
+        if (jobResult == 0 && promiseState == JS_PROMISE_PENDING) break;
+        promiseState = JS_PromiseState(guard.ctx, promise.get());
+    }
+    if (promiseState == JS_PROMISE_REJECTED) {
+        JsVal reason(guard.ctx, JS_PromiseResult(guard.ctx, promise.get()));
+        const auto reasonJson = valueToJson(guard.ctx, reason.get());
+        std::string message = "module rejected";
+        if (reasonJson && reasonJson->isString()) message = reasonJson->asString();
+        return std::unexpected(kernel::Error{"js_error", message});
+    }
+    JsVal global(guard.ctx, JS_GetGlobalObject(guard.ctx));
+    JsVal moduleValue(guard.ctx, JS_GetPropertyStr(guard.ctx, global.get(), "__moduleResult"));
+    auto converted = valueToJson(guard.ctx, moduleValue.get());
+    if (!converted) return std::unexpected(converted.error());
+    if (state.callbackError) return std::unexpected(*state.callbackError);
     return EvalOutput{std::move(*converted), state.virtualNow, classId};
 }
 

@@ -90,6 +90,12 @@ add_library(thinking_runtime STATIC
     src/runtime/js/context.cpp
     src/runtime/js/step.cpp
     src/runtime/js/pool.cpp
+    src/runtime/js/modules/modules.cpp
+    src/runtime/js/modules/runtime.cpp
+    src/runtime/js/modules/net.cpp
+    src/runtime/js/modules/crypto.cpp
+    src/runtime/js/modules/granted.cpp
+    src/runtime/js/modules/fs.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -278,6 +284,13 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_js_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_js_test)
     add_test(NAME runtime_js COMMAND runtime_js_test)
+
+    add_executable(runtime_engine_modules_test tests/runtime_engine_modules_test.cpp)
+    target_link_libraries(runtime_engine_modules_test PRIVATE thinking_runtime)
+    target_include_directories(runtime_engine_modules_test SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
+    target_compile_features(runtime_engine_modules_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_engine_modules_test)
+    add_test(NAME runtime_engine_modules COMMAND runtime_engine_modules_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P

@@ -19,4 +19,33 @@
     globalThis.Buffer = undefined;
     globalThis.setTimeout = (fn, ms, ...args) => ctx.__setTimeout(fn, ms, args);
     globalThis.clearTimeout = () => undefined;
+    function makeSignal() {
+        let aborted = false;
+        const listeners = [];
+        return {
+            get aborted() { return aborted; },
+            throwIfAborted() {
+                if (aborted) {
+                    const err = new Error('aborted');
+                    err.name = 'AbortError';
+                    err.code = 'aborted';
+                    throw err;
+                }
+            },
+            addEventListener(type, fn) {
+                if (type !== 'abort' || aborted) return;
+                listeners.push(fn);
+            },
+            _abort() {
+                if (aborted) return;
+                aborted = true;
+                const copy = [...listeners];
+                listeners.length = 0;
+                for (const fn of copy) fn();
+            }
+        };
+    }
+    globalThis.__makeSignal = makeSignal;
+    ctx.signal = makeSignal();
+    globalThis.__thinkingAbortStep = () => ctx.signal._abort();
 })();

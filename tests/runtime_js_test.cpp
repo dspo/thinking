@@ -118,7 +118,9 @@ static void testStepCtxAndOutcomeValidation() {
         "return {kind:'done', result:{r, checkpoint: ctx.checkpoint, phase: ctx.phase}};";
     JsStepCallbacks callbacks;
     bool effectCalled = false;
-    callbacks.effect = [&effectCalled](const std::string &kind, const Json &args) {
+    callbacks.effect = [&effectCalled](const std::string &kind, const Json &args,
+                                       const std::string &cls) {
+        (void)cls;
         effectCalled = true;
         check(kind == "fs.read" && args.find("path")->asString() == "/x",
               "js.step.effect_bridge_args");

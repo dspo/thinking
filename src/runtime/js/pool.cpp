@@ -78,6 +78,28 @@ std::expected<JsStepOutput, kernel::Error> JsPool::runStep(const JsStepRequest &
     return output;
 }
 
+std::expected<kernel::Json, kernel::Error> JsPool::evalModule(const std::string &source,
+                                                              const JsStepCallbacks &callbacks,
+                                                              std::int64_t nowMs) {
+    EvalHooks hooks;
+    hooks.nowMs = nowMs;
+    if (callbacks.effect) hooks.effect = callbacks.effect;
+    {
+        std::scoped_lock lock(m_impl->mutex);
+        ++m_impl->stats.runtimesCreated;
+        ++m_impl->stats.contextsCreated;
+    }
+    auto result = evaluateModule(source, hooks, m_impl->limits);
+    {
+        std::scoped_lock lock(m_impl->mutex);
+        ++m_impl->stats.runtimesDisposed;
+        ++m_impl->stats.contextsDisposed;
+        if (result) m_impl->classIds.push_back(result->classId);
+    }
+    if (!result) return std::unexpected(result.error());
+    return std::move(result->value);
+}
+
 JsRuntimeStats JsPool::stats() const {
     std::scoped_lock lock(m_impl->mutex);
     return m_impl->stats;

@@ -19,7 +19,9 @@ struct EvalHooks {
     std::string phase;
     kernel::Json checkpoint;
     std::int64_t nowMs = 0;
-    std::function<kernel::Json(const std::string &kind, const kernel::Json &args)> effect;
+    std::function<kernel::Json(const std::string &kind, const kernel::Json &args,
+                               const std::string &replayClass)>
+        effect;
     std::vector<kernel::Op> *draftOps = nullptr;
     std::vector<kernel::Json> *logs = nullptr;
 };
@@ -34,5 +36,8 @@ struct EvalOutput {
                                                                       const EvalHooks &hooks,
                                                                       const JsLimits &limits,
                                                                       bool wrapAsync);
+[[nodiscard]] std::expected<EvalOutput, kernel::Error> evaluateModule(const std::string &source,
+                                                                      const EvalHooks &hooks,
+                                                                      const JsLimits &limits);
 
 }  // namespace thinking::runtime::js

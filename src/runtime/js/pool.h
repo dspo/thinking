@@ -34,6 +34,8 @@ public:
         std::int64_t nowMs = 0);
     [[nodiscard]] std::expected<JsStepOutput, kernel::Error> runStep(
         const JsStepRequest &request, const JsStepCallbacks &callbacks = {});
+    [[nodiscard]] std::expected<kernel::Json, kernel::Error> evalModule(
+        const std::string &source, const JsStepCallbacks &callbacks = {}, std::int64_t nowMs = 0);
     [[nodiscard]] JsRuntimeStats stats() const;
     [[nodiscard]] std::vector<std::uint64_t> classIds() const;
 

@@ -24,7 +24,9 @@ struct JsStepRequest {
 };
 
 struct JsStepCallbacks {
-    std::function<kernel::Json(const std::string &kind, const kernel::Json &args)> effect;
+    std::function<kernel::Json(const std::string &kind, const kernel::Json &args,
+                               const std::string &replayClass)>
+        effect;
 };
 
 struct JsStepOutput {
