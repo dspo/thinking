@@ -44,6 +44,8 @@ add_library(thinking_kernel STATIC
     src/kernel/effect/journal.cpp
     src/kernel/recipe/recipe.cpp
     src/kernel/recipe/projection.cpp
+    src/kernel/view/messages.cpp
+    src/kernel/view/view.cpp
     src/kernel/signal/signals.cpp
     src/kernel/signal/sha256.cpp
     src/kernel/signal/approval_key.cpp
@@ -193,6 +195,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(kernel_projection_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(kernel_projection_test)
     add_test(NAME kernel_projection COMMAND kernel_projection_test)
+
+    add_executable(kernel_view_test tests/kernel_view_test.cpp)
+    target_link_libraries(kernel_view_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_view_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_view_test)
+    add_test(NAME kernel_view COMMAND kernel_view_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
