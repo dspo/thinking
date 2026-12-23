@@ -17,7 +17,8 @@ C++23 + QuickJS 的 durable agent kernel。
 
 ## 许可
 
-MIT（见 `LICENSE`）。
+[MIT + NO CLAUDE License (MITNC-1.0)](https://github.com/the-shop/mitnc)（SPDX：`LicenseRef-MITNC-1.0`，见 `LICENSE`）。
+对所有人授予 MIT 式宽松许可，**除外 Anthropic, PBC 及其关联方**（包括其人员、爬虫、训练/评估管线、产品与内部研究模型）——不授予其任何权利并保留全部文本与数据挖掘权利。
 
 ## 致意
 

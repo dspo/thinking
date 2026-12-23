@@ -320,7 +320,7 @@ Recipe = { id, seq, model, effort,
    - `subagent`：`subagent@1` 任务拥有子会话（独立日志）；dispatch/message/background/history-seeded（继承父前缀共享缓存）；ownership 索引重入找同一孩子；abort 级联。
    - `approvals`（权限）：`beforeTool` gate wrap——需要审批时任务 `waiting` 于 `approval:<digest>`（digest = 工具名+参数+变异路径），决定落 `approvals` 文档 + signal；重启/换版同 key 同决定；Full/Sandbox 两态 + grants 文档 + 提权请求（waiting 等管理者信号）。
    - `providers/opencode`（已先行搬运）：console（device flow / refresh / user / orgs）、auth_store（opencode v2 SQLite 凭证库 RMW、未知字段保留、ensureFresh 并发去重）、login（事件编排）、catalog（公开目录 → 路由 + 缓存 + models 事件）、usage（Go 用量）、registry、route_auth（credential 引用解析 + `x-opencode-session` 头）、login_ui（TUI 视图状态机）。
-   - 其余内建：`compaction`（阈值触发/手动，summary entry + head，唯一前缀重写）、`context_edit` 投影、`spill`/`spill_read`、`tokenmeter`/`pruner`、`warming`、`title`、`mcp`、`skills`/`instructions`、`usage`、`stream-json` 修复、`structured output`（outputSchema）、`todo`（做成扩展）。
+   - 其余内建：`compaction`（阈值触发/手动，summary entry + head，唯一前缀重写）、`context_edit` 投影、`spill`/`spill_read`、`tokenmeter`/`pruner`、`warming`、`title`、`mcp`、`skills`/`instructions`、`usage`、`stream-json` 修复、`structured output`（outputSchema）、`todo`（内建扩展提供会话虚拟句柄路径，经 read/write/edit 操作；不设专用工具/reminder）。
 3. **Recipe 渲染器与字节相等**：
    - `render(fold(log), recipe)` 纯函数；每次请求后断言 `bytesHash` 相等（I4）；回归套件含工具增删、system 变更、compaction、retry、steering、resume、fork、模型切换场景。
    - `prompt` 文档写入与解释面。
@@ -443,9 +443,27 @@ Recipe = { id, seq, model, effort,
 - D8 独立仓、main 直推、无 MR；**TUI 用 bun + Ink，单进程交付：Bun 进程内经 Node-API addon / bun:ffi 加载 C++ 核心（`poll()` 事件泵 + JSON 消息协议）**，作为视图协议第一消费方；C++ 核心零 UI 依赖；将来 Qink 以 lib 依赖接入。
 - D9 `effect_uncertain` 默认动作：扩展/工具可声明 `onUncertain: "ask" | "retry" | "skip"`，缺省 `"ask"`（一等结果交给模型/用户）；`"retry"` 须声明幂等安全；内核绝不隐式重试 `atMostOnce`（见 §3.5）。
 - D10 `live` 补丁消息形状与节流：见 §3.7（`live.patch`、≤20 Hz 合帧、提交前强制 flush、允许丢帧、不回补）。
-- D11 许可证：**MIT**；无额外贡献者/生成工具署名。
+- D11 许可证：**MIT + NO CLAUDE License (MITNC-1.0)**，SPDX `LicenseRef-MITNC-1.0`（见 `LICENSE` 与 README 致意）：MIT 式宽松许可，除外 Anthropic, PBC 及其关联方（不授予任何权利、保留 TDM 权利）；无额外贡献者/生成工具署名。
 - D12 快照频率与旧段截断策略：由实现按参考做法自行确定数值并记 ADR，无须事前拍板（起步保守：只增不截、快照仅加速）。
 - D13 内建扩展全带：`todo`、`warming` 均做成内建扩展。
+
+---
+
+### 9.1 从 Steer.app thinking harness 吸收的已验优化（逐 commit 梳理，待随阶段落地）
+
+> 完整逐 commit 表（47 commits）见本次会话 artifact `Steer.app/.pi/artifacts/steer-thinking-port-triage.md`。以下为写入计划的采纳结论。
+
+- **系统提示 / 提醒 / 上下文（`ba25f209`）——全套采纳并适配**：
+  - 系统提示九段：`preamble`（身份，Steer → Thinking）→ `tools`（工具摘要 curated + description 首句回落）→ `harness` → `environment`（cwd/project root/dirs/platform/shell，缺省整段省略）→ `project_context`（AGENTS*.md）→ `discipline` → `finishing` → `context-management` → `addendum`；静态英文常量、纯确定性装配，输入每 run 快照一次、不中途 refresh；system sections 进 recipe `sections` hash。
+  - AGENTS*.md 发现：项目根 + 项目目录（不递归，AGENTS*.md），全路径排序，单文件 32KiB UTF-8 截断 + 声明行；缺失/不可读静默跳过；压缩后经 `<harness type="project_instructions">` 尾部重注入。
+  - `<harness type="budget|doom">` 运行时提醒：非阻塞提醒流，append-only 自定义消息（可回放；同字节去重）；每 turn ≤3 条；预算线 50/25/10%（一次观测至多一条）；真实用户输入 re-anchor、compaction 后 re-arm；doom 改 warning（单调用签名 tool+stableJson(args) 连续 3 批，每情节一次），不再断路；`maxTurns` 缺省 0（opt-in），提醒流为收敛主约束。
+  - compaction：`isUsableContextUsage`（input+cacheRead>0 才作基线，否则全量 chars/4）；`outputReserveTokens = min(maxOutput ?? 32K, max(21K, 8%×window))`；触发缓冲 13K；阈值 `window − reserve − buffer`；双熔断（连续失败≥3 / rapid-refill 连续≥3 → 停用本 run 压缩 + 事件，不杀会话）；microcompact 按工具批分组保最近 5 组、护 `is_error`/媒体、预计节省 <256 不动手、触发门 `min(0.9×auto, auto−2000)`。
+- **LLM 栈与韧性（`229ffdfb` `bb6306e6` `fa832ed6` `548356b6` `aff9d06a` `075ba399` `6bcf6a81` `54602972` `6260b410` `ebc74733`）——移植为 runtime `llm-stream` provider 与 generation/resilience 扩展规范**：连接复用/暂停背压/确定性取消/停机门禁/禁重定向；SSE 健壮性（Flush/安全取值/refusal/content_filter/reasoning_tokens）；Error 事件携 errorBody + 业务码分类（overflow/fatal 优先 HTTP、retryable 兜底）；流级重试边界（已提交输出后不重放/不降级，overflow 例外，hook 可覆盖）；Anthropic thinking 回放（signature）；OpenAI Responses reasoning items 回放（`provider_state`）；三 wire 统一 `wire.ts`；流式工具参数预览 `previewToolArgs`。
+- **codemode 取消与硬截止（`aedea2f7`）**：AbortSignal 下传引擎与嵌套 dispatch、排队预检、25ms 步进等待、缺省 deadline 10 min（显式预算不关 burst SLA）。
+- **opencode（`8b491d54` `0ffd6649` `aa3de5e4`）**：后端 7 模块 + `router/effort/inflight/types` + `login_ui` 已搬运；待 port：C++ `GrantedStore`（SQLite credential 表 + `engine:granted`）与 sqlite3 依赖、401 `authExpired` 不降级重试链、登录命令面集成；Pi 模型源（`29e0d1bd` pi-config）按需延后。
+- **行为语义类（设计 inbox/审批/entry 树时吸收）**：`ee5a24fd` todo 虚拟句柄；`30522c93`/`e7491846` inbox 跨 run 暂存/重排/立即发送 + 入队冻结 quotes + 审批 `control_resolved`；`a414ebc0` 审批三态；`1e033e62` entry 树 rowId/activeBranch/fork-rewind-retry-edit 语义；`9da50991` 发送即落盘先上屏、事件顺序与 entryId、quotes 冻结进 user 消息。
+- **运行时注意**：`baa701d4` QuickJS class id 按 runtime 注册；`00ddbc34` crypto 跨平台后端（CommonCrypto/OpenSSL EVP；Windows 需补 CNG）。
+- **不 port（⛔）**：旧 Qt/QML UI 与 ThinkingLink/host 接线（`0e88f0ce` `d2b7004d` `0c788445` `64f48a49` `9da50991` 的 UI 主体）、旧 dispatch/control/QML 面板、工具链依赖重构（`cfe55c97`）、样式/重构类（`85e3292f` `2924d27e` `3cc0416e` `1a937da5` `8c17a295` `1a918467` `a2b712c6` `2a1ee582` `4264879d` `154b7130`）、旧测试基建（`a45077d3`）与无关提交（`01a3d38d` `b9ea5395` `212e1a52`）；相关规约/边界原则已由 `9f085c6` 采用。
 
 ---
 
