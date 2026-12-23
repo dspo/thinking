@@ -18,6 +18,27 @@ include(ThinkingStrictWarnings)
 
 find_package(xxHash CONFIG REQUIRED)
 
+option(THINKING_BUILD_CLI "Build thinking_cli" ${PROJECT_IS_TOP_LEVEL})
+option(THINKING_BUILD_EXTENSIONS "Build TS extension bundles" ${PROJECT_IS_TOP_LEVEL})
+option(THINKING_BUILD_TUI "Build TUI assets" ${PROJECT_IS_TOP_LEVEL})
+set(THINKING_SANITIZERS "OFF" CACHE STRING "Sanitizer build: OFF|asan|ubsan|tsan")
+
+# ---- kernel：durable log / fold / task / effect / recipe / view ----
+add_library(thinking_kernel STATIC
+    src/kernel/common/json.cpp
+    src/kernel/common/hash.cpp
+    src/kernel/common/ids.cpp
+    src/kernel/common/io.cpp
+)
+add_library(thinking::kernel ALIAS thinking_kernel)
+target_include_directories(thinking_kernel PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_compile_features(thinking_kernel PUBLIC cxx_std_23)
+target_link_libraries(thinking_kernel PUBLIC xxHash::xxhash)
+thinking_enable_strict_warnings(thinking_kernel)
+
 # ---- runtime/textfile：hashline 文本文件读写套件 ----
 # 机制层：Tag 指纹、hashline patch 解析/应用、快照出处（seen 守卫 + stale Recovery）、
 # 文件系统原语（fs_ops）与整文件原子替换（jsonl::WriteAtomic）。
@@ -45,4 +66,10 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(textfile_hashline_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(textfile_hashline_test)
     add_test(NAME textfile_hashline COMMAND textfile_hashline_test)
+
+    add_executable(kernel_common_test tests/kernel_common_test.cpp)
+    target_link_libraries(kernel_common_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_common_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_common_test)
+    add_test(NAME kernel_common COMMAND kernel_common_test)
 endif()
