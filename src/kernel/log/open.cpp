@@ -96,6 +96,11 @@ const SessionState &Session::state() const {
     return m_readState;
 }
 
+SessionState &Session::mutableState() {
+    if (m_builder) return m_builder->mutableState();
+    return m_readState;
+}
+
 std::expected<CommitInfo, Error> Session::commit(std::vector<Op> ops, CommitOptions opts) {
     if (m_readOnly || !m_builder) {
         return std::unexpected(Error{"read_only", "session opened read-only"});

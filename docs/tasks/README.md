@@ -52,7 +52,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T2.6 Signal 等待与审批 key helper
 - [x] T2.7 Recipe 校验与上下文投影
 - [x] T2.8 View 投影与 JSON 消息
-- [ ] T2.9 内核属性/混沌/真值表测试套件
+- [x] T2.9 内核属性/混沌/真值表测试套件
 
 ### S3（`docs/tasks/S3.md`）
 - [ ] T3.1 Host 核心与线程模型

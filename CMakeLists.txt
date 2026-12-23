@@ -202,6 +202,37 @@ if(THINKING_BUILD_TESTS)
     thinking_enable_strict_warnings(kernel_view_test)
     add_test(NAME kernel_view COMMAND kernel_view_test)
 
+    add_executable(kernel_property_test tests/kernel_property_test.cpp
+                                     tests/support/fake_executor.cpp)
+    target_include_directories(kernel_property_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(kernel_property_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_property_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_property_test)
+    add_test(NAME kernel_property COMMAND kernel_property_test)
+
+    add_executable(kernel_chaos_test tests/kernel_chaos_test.cpp
+                                  tests/support/fake_executor.cpp)
+    target_include_directories(kernel_chaos_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(kernel_chaos_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_chaos_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_chaos_test)
+    add_test(NAME kernel_chaos COMMAND kernel_chaos_test)
+
+    add_executable(kernel_truth_test tests/kernel_truth_test.cpp)
+    target_link_libraries(kernel_truth_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_truth_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_truth_test)
+    add_test(NAME kernel_truth COMMAND kernel_truth_test)
+
+    # Spec-name aliases (docs/spec/testing.md §4 S2).
+    add_test(NAME task_machine_test COMMAND kernel_task_transition_test)
+    add_test(NAME step_apply_test COMMAND kernel_step_apply_test)
+    add_test(NAME scheduler_test COMMAND kernel_scheduler_test)
+    add_test(NAME ownership_test COMMAND kernel_ownership_test)
+    add_test(NAME effect_test COMMAND kernel_effect_test)
+    add_test(NAME signal_test COMMAND kernel_signal_test)
+    add_test(NAME recipe_test COMMAND kernel_projection_test)
+    add_test(NAME view_test COMMAND kernel_view_test)
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/kernel_link_check.cmake)

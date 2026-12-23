@@ -25,6 +25,7 @@ public:
 
     [[nodiscard]] const LogHeader &header() const { return m_header; }
     [[nodiscard]] const SessionState &state() const;
+    [[nodiscard]] SessionState &mutableState();
     [[nodiscard]] const std::vector<LogCommit> &commits() const { return m_commits; }
     [[nodiscard]] bool usedSnapshot() const { return m_usedSnapshot; }
     [[nodiscard]] std::optional<std::uint64_t> snapshotSeq() const { return m_snapshotSeq; }

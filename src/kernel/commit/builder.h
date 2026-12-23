@@ -29,6 +29,7 @@ public:
                                                           CommitOptions opts = {});
 
     [[nodiscard]] const SessionState &state() const { return m_state; }
+    [[nodiscard]] SessionState &mutableState() { return m_state; }
 
 private:
     LogWriter &m_writer;

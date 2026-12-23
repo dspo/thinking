@@ -49,13 +49,13 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - 退出：`ctest` 含以上全绿；`thinking_kernel` 无 QuickJS/libuv 依赖（link 检查）。
 
 ### S2（Task · Signal · Effect · Recipe · View）
-- [ ] `task_machine_test`：状态迁移 CAS 表全覆盖（`log.md` §3.3）；phase 机；yield/wait/sleep/done/fail/completing；假 StepExecutor。
-- [ ] `scheduler_test`：确定性排序/并发上限/locks/wake 扫描；`wakeState` 真值表（含 completing/在飞 effect）。
-- [ ] `ownership_test`：子任务 abort 后序；completing 等所有物；子会话 session 等待（mock 回调）。
-- [ ] `effect_test`（I3 内核部分）：intent/result/uncertain/onUncertain 三分支/重复 result。
-- [ ] `signal_test`：latest-wins；waiting 满足即 requeue；先写 signal 后等待立即满足。
-- [ ] `recipe_test`：recipe 校验、contextHead/compaction/context_edit 投影（输入校验；渲染在 S4 测 I4）。
-- [ ] `view_test`：窗口 50/100 规则；loadEarlier/fillGap/resume；view.commit 增量（新增/滑出/文档/task）。
+- [x] `task_machine_test`：状态迁移 CAS 表全覆盖（`log.md` §3.3）；phase 机；yield/wait/sleep/done/fail/completing；假 StepExecutor。
+- [x] `scheduler_test`：确定性排序/并发上限/locks/wake 扫描；`wakeState` 真值表（含 completing/在飞 effect）。
+- [x] `ownership_test`：子任务 abort 后序；completing 等所有物；子会话 session 等待（mock 回调）。
+- [x] `effect_test`（I3 内核部分）：intent/result/uncertain/onUncertain 三分支/重复 result。
+- [x] `signal_test`：latest-wins；waiting 满足即 requeue；先写 signal 后等待立即满足。
+- [x] `recipe_test`：recipe 校验、contextHead/compaction/context_edit 投影（输入校验；渲染在 S4 测 I4）。
+- [x] `view_test`：窗口 50/100 规则；loadEarlier/fillGap/resume；view.commit 增量（新增/滑出/文档/task）。
 - [ ] 混沌：`chaos_commit_test` 在假 Executor 上每个 outcome 边界 kill 重开（I2）。
 - 退出：以上全绿；内核 API 冻结。
 
