@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
@@ -11,7 +12,9 @@
 #include "kernel/log/open.h"
 #include "kernel/task/scheduler.h"
 #include "runtime/clock/clock.h"
+#include "runtime/host/execution.h"
 #include "runtime/host/host_context.h"
+#include "runtime/js/pool.h"
 #include "runtime/js/registry.h"
 
 namespace thinking {
@@ -27,10 +30,35 @@ struct Host::Impl {
         context.registry = std::move(registry);
         context.extensionsDir = options.extensionsDir;
         context.builtinsBundlePath = options.builtinsBundlePath;
-        runtimeThread = std::thread([this] {
-            std::unique_lock<std::mutex> lock(m_wakeMutex);
-            m_wakeCv.wait(lock, [this] { return m_stop; });
-        });
+        runtimeThread = std::thread([this] { runtimeLoop(); });
+    }
+
+    void notifyRuntime() {
+        {
+            std::scoped_lock lock(m_wakeMutex);
+            wakeRequested.store(true);
+        }
+        m_wakeCv.notify_all();
+    }
+
+    void runtimeLoop() {
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(m_wakeMutex);
+                if (m_stop) break;
+                m_wakeCv.wait_for(lock, std::chrono::milliseconds(10),
+                                  [this] { return m_stop || wakeRequested.load(); });
+                wakeRequested.store(false);
+                if (m_stop) break;
+            }
+            bool progressed = false;
+            {
+                std::scoped_lock lock(commandMutex);
+                if (shuttingDown.load()) break;
+                progressed = runtime::pumpHostSessions(context, store, clock, pool);
+            }
+            if (progressed) notifyRuntime();
+        }
     }
 
     ~Impl() { stopThread(); }
@@ -48,11 +76,13 @@ struct Host::Impl {
     SessionStore store;
     runtime::EventQueue events;
     runtime::HostCommandContext context;
+    runtime::js::JsPool pool;
     std::mutex commandMutex;
     std::atomic<bool> shuttingDown{false};
     std::mutex m_wakeMutex;
     std::condition_variable m_wakeCv;
     bool m_stop = false;
+    std::atomic<bool> wakeRequested{false};
     std::thread runtimeThread;
 };
 
@@ -117,7 +147,9 @@ std::expected<Json, Error> Host::submit(const CommandEnvelope &command) {
         m_impl->stopThread();
         return objectOf({{"ok", Json(true)}});
     }
-    return runtime::dispatchHostCommand(m_impl->context, command);
+    auto result = runtime::dispatchHostCommand(m_impl->context, command);
+    m_impl->notifyRuntime();
+    return result;
 }
 
 std::expected<std::vector<Json>, Error> Host::poll(int maxEvents, int waitMs) {

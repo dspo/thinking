@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "thinking/host.h"
@@ -26,8 +27,13 @@ static void check(bool cond, const char *name) {
 }
 
 static std::unique_ptr<Host> makeHost(const std::string &root) {
+    std::filesystem::create_directories(root);
+    const std::string emptyManifest = root + "/empty-manifest.json";
+    const auto manifestWritten = thinking::kernel::writeAtomicFile(emptyManifest, "[]");
+    check(manifestWritten.has_value(), "commands.setup.empty_manifest");
     HostOptions options;
     options.sessionsRoot = root;
+    options.builtinsBundlePath = emptyManifest;
     options.clock = [] { return 1700000000000LL; };
     auto host = Host::create(options);
     check(host.has_value(), "commands.host_create");

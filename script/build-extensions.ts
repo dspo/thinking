@@ -7,7 +7,6 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import type { ExtensionDefinition } from "../extensions/thinking.d.ts";
 
 export interface ManifestEntry {
   name: string;
@@ -22,6 +21,12 @@ const DEFINE_BANNER =
 
 function sha256Hex(data: string): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+interface ExtensionDefinition {
+  name: string;
+  version: string;
+  [key: string]: unknown;
 }
 
 function validateDefinition(def: unknown): ExtensionDefinition {

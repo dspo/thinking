@@ -1,7 +1,7 @@
 // 扩展作者类型面（冻结接口见 docs/spec/extensions.md §1）。
 // 既可作为全局声明在扩展源码中使用 defineExtension，也可显式 import type。
 
-export type JsonValue =
+type JsonValue =
   | null
   | boolean
   | number
@@ -9,42 +9,54 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
-export type JsonSchema = Record<string, unknown>;
+type JsonSchema = Record<string, unknown>;
 
-export interface ContentBlock {
+interface ContentBlock {
   type: string;
   [key: string]: unknown;
 }
 
-export interface ToolResult {
+interface ToolResult {
   output: string | ContentBlock[];
   isError?: boolean;
   details?: unknown;
 }
 
-export type Outcome =
+type Outcome =
   | { kind: "done"; result?: unknown }
   | { kind: "failed"; error: string; errorKind?: string }
   | { kind: "waiting"; waitingOn: string[]; checkpoint?: unknown }
   | { kind: "sleeping"; until: number; checkpoint?: unknown }
-  | { kind: "yield"; phase: string; checkpoint?: unknown };
+  | { kind: "yield"; phase?: string; nextPhase?: string; checkpoint?: unknown };
 
-export interface AbortSignal {
+interface AbortSignal {
   readonly aborted: boolean;
   throwIfAborted(): void;
   addEventListener(type: "abort", fn: () => void): void;
 }
 
-export type EffectResult =
+type EffectResult =
   | { ok: true; value: unknown; hit?: boolean; executed?: boolean }
   | { ok: false; error: string; uncertain?: true; skipped?: true };
 
-export interface StepCtx {
+interface StepCtx {
   readonly taskId: string;
   readonly sessionId: string;
   readonly phase: string;
   readonly checkpoint: unknown;
   readonly signal: AbortSignal;
+  readonly session: SessionSnapshot & {
+    seq: number;
+    entries: Record<string, unknown>;
+    entryOrder: string[];
+    docs: Record<string, { v: number; value: Record<string, unknown> }>;
+    tasks: Record<string, Record<string, unknown>>;
+    recipes: Record<string, Record<string, unknown>>;
+    registry: { name: string; version: string; hash: string }[];
+  };
+  hash64(data: string): string;
+  sha256(data: string): string;
+  draftOp(op: Record<string, unknown>): void;
   now(): number;
   random(): number;
   sleep(ms: number): Promise<void>;
@@ -60,13 +72,13 @@ export interface StepCtx {
   log(level: string, msg: string): void;
 }
 
-export interface TaskDef {
+interface TaskDef {
   name: string;
   version: string;
   phases: Record<string, (ctx: StepCtx, checkpoint: unknown) => Promise<Outcome> | Outcome>;
 }
 
-export interface ToolDef {
+interface ToolDef {
   name: string;
   description: string;
   parameters: JsonSchema;
@@ -79,13 +91,13 @@ export interface ToolDef {
   execute(args: unknown, ctx: StepCtx): Promise<ToolResult> | ToolResult;
 }
 
-export interface SectionDef {
+interface SectionDef {
   name: string;
   order?: number;
   render(ctx: { session: SessionSnapshot }): string | undefined;
 }
 
-export interface SessionSnapshot {
+interface SessionSnapshot {
   sessionId?: string;
   cwd?: string;
   meta?: Record<string, unknown>;
@@ -93,7 +105,7 @@ export interface SessionSnapshot {
   [key: string]: unknown;
 }
 
-export interface WrapDef {
+interface WrapDef {
   target: "generation" | "tool";
   hook:
     | "beforeRequest"
@@ -106,13 +118,13 @@ export interface WrapDef {
   run(ctx: StepCtx, payload: unknown, next: () => unknown): Promise<unknown> | unknown;
 }
 
-export interface SignalDef {
+interface SignalDef {
   name: string;
   version: number;
   schema?: JsonSchema;
 }
 
-export interface CommandDef {
+interface CommandDef {
   name: string;
   run(
     ctx: StepCtx,
@@ -120,7 +132,7 @@ export interface CommandDef {
   ): Promise<{ result?: unknown } | void> | { result?: unknown } | void;
 }
 
-export interface ExtensionDefinition {
+interface ExtensionDefinition {
   name: string;
   version: string;
   tasks?: TaskDef[];
@@ -132,8 +144,6 @@ export interface ExtensionDefinition {
   descriptions?: Record<string, unknown>;
 }
 
-export function defineExtension(def: ExtensionDefinition): ExtensionDefinition;
+function defineExtension(def: ExtensionDefinition): ExtensionDefinition;
 
-declare global {
-  function defineExtension(def: ExtensionDefinition): ExtensionDefinition;
-}
+function defineExtension(def: ExtensionDefinition): ExtensionDefinition;

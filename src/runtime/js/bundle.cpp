@@ -66,8 +66,7 @@ std::expected<Json::Array, Error> fieldArray(const Json &obj, std::string_view f
 const Json *fieldValue(const Json &obj, std::string_view field) { return obj.find(field); }
 
 constexpr std::string_view kIntrospectionScript = R"JS(
-;(() => {
-  const mod = globalThis.__thinkingExtension;
+  const mod = (typeof __thinkingExtension !== "undefined") ? __thinkingExtension : globalThis.__thinkingExtension;
   let def;
   if (mod && typeof mod === "object" && "default" in mod) def = mod.default;
   if (def === undefined) def = globalThis.__thinkingCapturedDefinition;
@@ -116,7 +115,6 @@ constexpr std::string_view kIntrospectionScript = R"JS(
     commands: arr(def.commands).map((c) => ({ name: c && c.name })),
     descriptions: obj(def.descriptions)
   };
-})()
 )JS";
 
 std::expected<TaskDefMeta, Error> parseTask(const Json &obj, std::string_view context) {
@@ -268,10 +266,12 @@ std::expected<SignalDefMeta, Error> parseSignal(const Json &obj) {
 std::expected<BundleDefinition, Error> extractBundleDefinition(std::string_view source,
                                                                const js::JsLimits &limits) {
     std::string script;
-    script.reserve(source.size() + kIntrospectionScript.size() + 2);
+    script.reserve(source.size() + kIntrospectionScript.size() + 32);
+    script.append("(() => {\n");
     script.append(source);
     script.append("\n");
     script.append(kIntrospectionScript);
+    script.append("\n})()");
     js::JsPool pool(limits);
     auto evaluated = pool.eval(script, Json::object(), 0);
     if (!evaluated) {

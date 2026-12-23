@@ -51,6 +51,12 @@ std::expected<void, kernel::Error> validateOutcomeJson(const kernel::Json &outco
                 kernel::Error{"invalid_outcome", "nextPhase must be non-empty string"});
         }
     }
+    if (const kernel::Json *phase = outcome.find("phase"); phase) {
+        if (!phase->isString() || phase->asString().empty()) {
+            return std::unexpected(
+                kernel::Error{"invalid_outcome", "phase must be non-empty string"});
+        }
+    }
     if (const kernel::Json *checkpoint = outcome.find("checkpoint");
         checkpoint && !checkpoint->isObject() && !checkpoint->isNull()) {
         return std::unexpected(

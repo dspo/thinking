@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 
+#include "kernel/common/hash.h"
 #include "kernel/common/io.h"
 #include "kernel/signal/sha256.h"
 #include "runtime/js/modules/modules.h"
@@ -317,6 +318,25 @@ JSValue jsEmit(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     return JS_UNDEFINED;
 }
 
+JSValue jsHash64(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    const std::string text = argString(ctx, argc, argv, 0);
+    return JS_NewString(ctx, kernel::xxh3_hex(text).c_str());
+}
+
+JSValue jsSha256(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    const std::string text = argString(ctx, argc, argv, 0);
+    return JS_NewString(ctx, kernel::sha256Hex(text).c_str());
+}
+
+JSValue jsDraftOp(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    if (g_state == nullptr) return JS_UNDEFINED;
+    const kernel::Json arg = argJson(ctx, argc, argv, 0);
+    auto op = parseDraftOp(arg, g_state);
+    if (!op) return JS_ThrowTypeError(ctx, "invalid draft op");
+    g_state->draftOps.push_back(std::move(*op));
+    return JS_UNDEFINED;
+}
+
 JSValue jsDefineExtension(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (argc < 1) return JS_UNDEFINED;
     JsVal global(ctx, JS_GetGlobalObject(ctx));
@@ -383,6 +403,7 @@ void installContext(EvalState *state) {
     setProp(ctx, ctxObj.get(), "sessionId", JS_NewString(ctx, state->hooks.sessionId.c_str()));
     setProp(ctx, ctxObj.get(), "phase", JS_NewString(ctx, state->hooks.phase.c_str()));
     setProp(ctx, ctxObj.get(), "checkpoint", jsonToJs(ctx, state->hooks.checkpoint));
+    setProp(ctx, ctxObj.get(), "session", jsonToJs(ctx, state->hooks.sessionSnapshot));
     defineFunction(ctx, ctxObj.get(), "now", jsNow, 0);
     defineFunction(ctx, ctxObj.get(), "random", jsRandom, 0);
     defineFunction(ctx, ctxObj.get(), "sleep", jsSleep, 1);
@@ -392,6 +413,9 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "emitSignal", jsEmitSignal, 4);
     defineFunction(ctx, ctxObj.get(), "emit", jsEmit, 2);
     defineFunction(ctx, ctxObj.get(), "log", jsLog, 2);
+    defineFunction(ctx, ctxObj.get(), "hash64", jsHash64, 1);
+    defineFunction(ctx, ctxObj.get(), "sha256", jsSha256, 1);
+    defineFunction(ctx, ctxObj.get(), "draftOp", jsDraftOp, 1);
     defineFunction(ctx, ctxObj.get(), "__setTimeout", jsSetTimeout, 3);
     defineFunction(ctx, global.get(), "__engine_effect", jsEngineEffect, 3);
     defineFunction(ctx, global.get(), "defineExtension", jsDefineExtension, 1);

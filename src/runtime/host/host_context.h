@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <set>
 #include <string>
@@ -26,6 +27,7 @@ struct HostCommandContext {
     runtime::Registry registry;
     std::string extensionsDir;
     std::string builtinsBundlePath;
+    std::uint64_t liveSeq = 0;
 };
 
 [[nodiscard]] std::expected<kernel::Json, kernel::Error> dispatchHostCommand(

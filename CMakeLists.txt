@@ -115,6 +115,7 @@ add_library(thinking_runtime STATIC
     src/runtime/host/host.cpp
     src/runtime/host/commands_impl.cpp
     src/runtime/host/events.cpp
+    src/runtime/host/execution.cpp
     src/runtime/js/context.cpp
     src/runtime/js/step.cpp
     src/runtime/js/pool.cpp
@@ -453,6 +454,15 @@ if(THINKING_BUILD_TESTS)
         add_dependencies(runtime_registry_test thinking_extensions)
     endif()
     add_test(NAME runtime_registry COMMAND runtime_registry_test)
+
+    add_executable(runtime_generation_basic_test tests/runtime_generation_basic_test.cpp)
+    target_link_libraries(runtime_generation_basic_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_generation_basic_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_generation_basic_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_generation_basic_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_generation_basic COMMAND runtime_generation_basic_test)
 
     add_executable(runtime_commands_test tests/runtime_commands_test.cpp)
     target_link_libraries(runtime_commands_test PRIVATE thinking_runtime)

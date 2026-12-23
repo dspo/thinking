@@ -18,6 +18,7 @@ struct JsStepRequest {
     std::string phase;
     int attempt = 0;
     kernel::Json checkpoint;
+    kernel::Json sessionSnapshot = kernel::Json::object();
     std::string script;
     std::int64_t nowMs = 0;
     std::int64_t timeoutMs = 0;

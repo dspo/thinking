@@ -317,8 +317,30 @@ std::expected<Json, Error> sendInputCommand(HostCommandContext &context, const J
         session->commit({kernel::Op{kernel::DocOp{"inbox", 1, Json(std::move(inbox))}}});
     if (!committed) return std::unexpected(committed.error());
     emitAfterCommit(context, sessionId, session->state());
-    return std::unexpected(
-        Error{"no_generation_extension", "sendInput queued but generation extension missing"});
+    if (context.registry.findTask("generation", "1.0.0") == nullptr) {
+        return std::unexpected(
+            Error{"no_generation_extension", "sendInput queued but generation extension missing"});
+    }
+    bool activeGeneration = false;
+    for (const auto &[id, task] : session->state().tasks) {
+        (void)id;
+        if (task.name == "generation" && task.status != "done" && task.status != "failed") {
+            activeGeneration = true;
+            break;
+        }
+    }
+    if (!activeGeneration) {
+        kernel::TaskOp create;
+        create.type = "create";
+        create.id = kernel::taskId(session->state().seq + 1, 0);
+        create.name = "generation";
+        create.version = "1.0.0";
+        create.phase = "prepare";
+        auto created = session->commit({kernel::Op{create}});
+        if (!created) return std::unexpected(created.error());
+        emitAfterCommit(context, sessionId, session->state());
+    }
+    return objectOf({{"queued", Json(true)}, {"inboxId", Json(inboxId)}});
 }
 
 std::expected<Json, Error> approvalCommand(HostCommandContext &context, const Json &args) {

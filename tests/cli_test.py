@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "docs" in view_json and "tasks" in view_json and "wake" in view_json
 
     prompted = run(global_args + ["prompt", session_id, "hello"])
-    assert prompted.returncode == 1 and "no_generation_extension" in prompted.stderr, prompted.stderr
+    assert prompted.returncode == 0 and '"queued":true' in prompted.stdout, prompted.stdout
 
     missing = run(global_args + ["show", "missing-session"], check=1)
     assert "not_found" in missing.stderr, missing.stderr
