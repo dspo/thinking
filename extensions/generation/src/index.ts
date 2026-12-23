@@ -21,6 +21,12 @@ import {
   initialReminderState,
   type ReminderInputEntry,
 } from "../../reminders/src/logic.ts";
+import {
+  classifyError,
+  DEFAULT_RETRY_POLICY,
+  retryDelayMs,
+  streamedOutputErrorMessage,
+} from "./resilience.ts";
 import { computeToolDeltas, stableJson } from "./tool_delta.ts";
 
 const PREAMBLE_TEXT =
@@ -532,6 +538,12 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
         if (latest !== null && typeof latest.seq === "number") {
           compaction.lastSuccessSeq = latest.seq;
         }
+        if (live.resilience && typeof live.resilience === "object") {
+          live = {
+            ...live,
+            resilience: { ...(live.resilience as Record<string, unknown>), forceCompact: false },
+          };
+        }
         void finishedId;
       } else {
         compaction.consecutiveFailures += 1;
@@ -595,9 +607,26 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
     }
     estimate = Math.max(0, estimate - plan.savingsTokens);
   }
-  if (!compaction.disabledByFailures && estimate > autoThreshold) {
+  const resilienceRecord = live.resilience && typeof live.resilience === "object"
+    ? (live.resilience as Record<string, unknown>)
+    : {};
+  const forceCompact = resilienceRecord.forceCompact === true;
+  if (forceCompact && compaction.disabledByFailures) {
+    live = {
+      ...live,
+      runId: null,
+      status: "idle",
+      runFailure: "model_error",
+      compaction,
+      promptState,
+      resilience: { ...resilienceRecord, forceCompact: false },
+    };
+    ctx.setDoc("live", 1, live);
+    return { kind: "failed", error: "overflow_compaction_failed" };
+  }
+  if (!compaction.disabledByFailures && (estimate > autoThreshold || forceCompact)) {
     let allowCreate = true;
-    if (compaction.lastSuccessSeq > 0) {
+    if (!forceCompact && compaction.lastSuccessSeq > 0) {
       const turns = toolTurnsAfterSeq(orderedEntries(ctx), compaction.lastSuccessSeq);
       if (turns < RAPID_REFILL_TOOL_TURN_THRESHOLD) {
         compaction.consecutiveRapidRefills += 1;
@@ -710,21 +739,108 @@ async function request(ctx: StepCtx): Promise<Outcome> {
   const url = recipe && typeof recipe.url === "string" && recipe.url !== "" ? recipe.url : cfg.url;
   const headers =
     recipe && Array.isArray(recipe.headers) ? recipe.headers.filter((item): item is string => typeof item === "string") : cfg.headers;
+  const checkpointRaw =
+    ctx.checkpoint && typeof ctx.checkpoint === "object"
+      ? (ctx.checkpoint as Record<string, unknown>)
+      : {};
+  const currentBase =
+    typeof checkpointRaw.effectBase === "number" && Number.isFinite(checkpointRaw.effectBase)
+      ? Math.max(0, Math.floor(checkpointRaw.effectBase))
+      : 0;
+  const nextBase = currentBase + 1;
+  const resilience: Record<string, unknown> =
+    live.resilience && typeof live.resilience === "object"
+      ? { ...(live.resilience as Record<string, unknown>) }
+      : { attempts: 0, authRetried: false, forceCompact: false, lastError: "", lastDelayMs: 0 };
   const effect = await ctx.effect(
     "llm.stream",
     { wire: cfg.wire, url, headers, body, model: cfg.model, provider: cfg.provider },
     { class: "idempotent" },
   );
-  const failure = (error: string): Outcome => {
-    ctx.setDoc("live", 1, { ...live, runId: null, status: "idle", runFailure: "model_error" });
+  const failModel = (error: string, runFailure = "model_error"): Outcome => {
+    live = { ...live, runId: null, status: "idle", runFailure };
+    ctx.setDoc("live", 1, live);
     return { kind: "failed", error };
   };
-  if (!effect || !effect.ok) return failure("model_error");
-  const response = effect.value as Record<string, unknown> | null;
-  if (!response || response.ok !== true) {
-    const error = response && typeof response.error === "string" ? response.error : "model_error";
-    return failure(error === "no_model" ? "no_model" : "model_error");
+  const effectFailed = !effect || !effect.ok;
+  const response = effect && effect.ok
+    ? (effect.value as Record<string, unknown> | null)
+    : null;
+  if (effectFailed || !response || response.ok !== true) {
+    const errorMsg = effectFailed
+      ? (effect && !effect.ok ? effect.error : "effect_failed")
+      : (response && typeof response.error === "string" ? response.error : "model_error");
+    const status = response && typeof response.status === "number" ? response.status : undefined;
+    const errorType = response && typeof response.errorClass === "string" ? response.errorClass : undefined;
+    const errorBody = response ? response.errorBody : undefined;
+    const streamedOutput = response !== null && response.streamedOutput === true;
+    if (status === 401 && cfg.provider === "opencode") {
+      if (resilience.authRetried !== true) {
+        live = {
+          ...live,
+          resilience: { ...resilience, authRetried: true, lastError: errorMsg },
+        };
+        ctx.setDoc("live", 1, live);
+        return { kind: "yield", nextPhase: "request", checkpoint: { effectBase: nextBase } };
+      }
+      ctx.emit("login", { state: "expired", provider: cfg.provider });
+      live = { ...live, resilience: { ...resilience, authRetried: false, lastError: errorMsg } };
+      return failModel(errorMsg);
+    }
+    const cls = classifyError(errorMsg, status, errorType, errorBody);
+    if (cls === "overflow") {
+      live = {
+        ...live,
+        resilience: { ...resilience, forceCompact: true, lastError: errorMsg },
+      };
+      ctx.setDoc("live", 1, live);
+      return { kind: "yield", nextPhase: "prepare", checkpoint: { effectBase: nextBase } };
+    }
+    if (cls === "retryable" && !streamedOutput) {
+      const attempts =
+        typeof resilience.attempts === "number" && Number.isFinite(resilience.attempts)
+          ? Math.max(0, Math.floor(resilience.attempts))
+          : 0;
+      if (attempts < DEFAULT_RETRY_POLICY.maxRetries) {
+        const delay = retryDelayMs(attempts, DEFAULT_RETRY_POLICY, () => ctx.random());
+        live = {
+          ...live,
+          resilience: {
+            ...resilience,
+            attempts: attempts + 1,
+            lastDelayMs: delay,
+            lastError: errorMsg,
+          },
+        };
+        ctx.setDoc("live", 1, live);
+        await ctx.sleep(delay);
+        return { kind: "yield", nextPhase: "request", checkpoint: { effectBase: nextBase } };
+      }
+      live = { ...live, resilience: { ...resilience, attempts, lastError: errorMsg } };
+      return failModel(errorMsg);
+    }
+    if (cls === "retryable" && streamedOutput) {
+      const suppressed = streamedOutputErrorMessage(errorMsg);
+      ctx.emit("retry_suppressed", {
+        reason: "streamed_output",
+        error: errorMsg,
+        status: status ?? 0,
+        provider: cfg.provider,
+      });
+      live = {
+        ...live,
+        resilience: { ...resilience, lastError: suppressed, streamedOutput: true },
+      };
+      return failModel(suppressed);
+    }
+    live = { ...live, resilience: { ...resilience, lastError: errorMsg } };
+    const runFailure = status === 404 ? "no_model" : "model_error";
+    return failModel(errorMsg, runFailure);
   }
+  live = {
+    ...live,
+    resilience: { attempts: 0, authRetried: false, forceCompact: false, lastError: "", lastDelayMs: 0 },
+  };
   const blocks = Array.isArray(response.blocks) ? response.blocks : [];
   const stopReason = typeof response.stopReason === "string" ? response.stopReason : "";
   const assistantBody: Record<string, unknown> = {

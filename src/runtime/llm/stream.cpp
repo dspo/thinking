@@ -177,7 +177,8 @@ std::expected<kernel::Json, kernel::Error> LlmStreamProvider::perform(
     const LlmStreamResult &result = *streamed;
     if (!result.ok) {
         kernel::Json::Object obj{{"ok", kernel::Json(false)},
-                                 {"error", kernel::Json(result.error)}};
+                                 {"error", kernel::Json(result.error)},
+                                 {"streamedOutput", kernel::Json(result.streamedOutput)}};
         if (!result.errorClass.empty()) obj.emplace("errorClass", kernel::Json(result.errorClass));
         if (result.status) obj.emplace("status", kernel::Json(*result.status));
         if (!result.errorBody.empty()) obj.emplace("errorBody", kernel::Json(result.errorBody));
@@ -188,7 +189,8 @@ std::expected<kernel::Json, kernel::Error> LlmStreamProvider::perform(
     kernel::Json::Object obj{{"ok", kernel::Json(true)},
                              {"stopReason", kernel::Json(result.stopReason)},
                              {"blocks", kernel::Json(std::move(blocks))},
-                             {"usage", usageToJson(result.usage)}};
+                             {"usage", usageToJson(result.usage)},
+                             {"streamedOutput", kernel::Json(result.streamedOutput)}};
     if (result.providerState) obj.emplace("providerState", *result.providerState);
     return kernel::Json(std::move(obj));
 }
