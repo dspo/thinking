@@ -280,7 +280,7 @@ Recipe = { id, seq, model, effort,
    - step 调用协议：加载扩展导出的 phase 函数 / tool execute 函数，传（checkpoint, ctx），收 Outcome；序列化与校验；上下文释放后检查无泄漏（`JS_FreeRuntime` gc 断言）。
    - 热更新：registry 快照替换 bundle（内容寻址），运行中任务钉旧版本，由内核闸门处理重入。
 2. `src/runtime/effect/`：
-   - Effect Provider 接口（C++）：`fs`（read/write/edit hashline/grep/glob/ls 等）、`process`（shell exec、进程组、超时、sandbox fence）、`net`（fetch/SSE）、`llm-stream`（三 wire 解析，可复用 Qink 既有 `src/thinking/src/harness/llm/` 的自有实现）、`mcp`。
+   - Effect Provider 接口（C++）：`fs`（在已移植的 `src/runtime/textfile/` 套件之上：hashline 编辑、fs_ops 原语、原子写）、`process`（shell exec、进程组、超时、sandbox fence）、`net`（fetch/SSE）、`llm-stream`（三 wire 解析，可复用 Qink 既有 `src/thinking/src/harness/llm/` 的自有实现）、`mcp`。
    - **ExecutionWorld 围栏**：路径白名单 fail-closed、进程/网络权限刻度。
    - 取消/追踪上下文：每 step 的 CancellationToken + TraceID 沿 provider 传递；取消 wait 不取消 work 的 API 区分。
 3. `src/runtime/host/` 与 `src/runtime/clock/`：
@@ -432,6 +432,7 @@ Recipe = { id, seq, model, effort,
 │  ├─ kernel/                    # C++23，零 QuickJS/libuv
 │  │  ├─ log/ state/ commit/ task/ effect/ signal/ recipe/ registry/ view/
 │  ├─ runtime/                   # C++23 + QuickJS + libuv
+│  │  ├─ textfile/               # 已移植：hashline 文本读写套件（hashline/fs_ops/snapshot/edit_patch/WriteAtomic）
 │  │  ├─ js/ effect/ host/ clock/ loop/
 │  ├─ export/                    # 会话导出（Markdown / JSONL）
 │  └─ cli/                       # thinking_cli
