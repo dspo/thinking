@@ -317,6 +317,13 @@ JSValue jsEmit(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     return JS_UNDEFINED;
 }
 
+JSValue jsDefineExtension(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_UNDEFINED;
+    JsVal global(ctx, JS_GetGlobalObject(ctx));
+    JS_SetPropertyStr(ctx, global.get(), "__thinkingCapturedDefinition", JS_DupValue(ctx, argv[0]));
+    return JS_DupValue(ctx, argv[0]);
+}
+
 JSValue jsLog(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (g_state == nullptr) return JS_UNDEFINED;
     g_state->logs.push_back(
@@ -387,6 +394,8 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "log", jsLog, 2);
     defineFunction(ctx, ctxObj.get(), "__setTimeout", jsSetTimeout, 3);
     defineFunction(ctx, global.get(), "__engine_effect", jsEngineEffect, 3);
+    defineFunction(ctx, global.get(), "defineExtension", jsDefineExtension, 1);
+    defineFunction(ctx, global.get(), "__thinkingDefineExtension", jsDefineExtension, 1);
     setProp(ctx, global.get(), "__ctx", JS_DupValue(ctx, ctxObj.get()));
     setProp(ctx, global.get(), "ctx", ctxObj.release());
     JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), nullptr, moduleLoader, nullptr);

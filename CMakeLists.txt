@@ -21,6 +21,14 @@ find_package(xxHash CONFIG REQUIRED)
 option(THINKING_BUILD_CLI "Build thinking_cli" ${PROJECT_IS_TOP_LEVEL})
 option(THINKING_BUILD_EXTENSIONS "Build TS extension bundles" ${PROJECT_IS_TOP_LEVEL})
 option(THINKING_BUILD_TUI "Build TUI assets" ${PROJECT_IS_TOP_LEVEL})
+set(THINKING_DEFAULT_BUILTINS_MANIFEST "")
+if(THINKING_BUILD_EXTENSIONS)
+    find_program(BUN_EXECUTABLE bun)
+    if(BUN_EXECUTABLE)
+        set(THINKING_DEFAULT_BUILTINS_MANIFEST
+            "${CMAKE_CURRENT_SOURCE_DIR}/extensions/dist/manifest.json")
+    endif()
+endif()
 set(THINKING_SANITIZERS "OFF" CACHE STRING "Sanitizer build: OFF|asan|ubsan|tsan")
 if(THINKING_SANITIZERS STREQUAL "asan")
     add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
@@ -116,6 +124,9 @@ add_library(thinking_runtime STATIC
     src/runtime/js/modules/crypto.cpp
     src/runtime/js/modules/granted.cpp
     src/runtime/js/modules/fs.cpp
+    src/runtime/js/registry.cpp
+    src/runtime/js/bundle.cpp
+    src/runtime/js/loader.cpp
     src/runtime/effect/fence.cpp
     src/runtime/effect/fs_provider.cpp
     src/runtime/effect/process_provider.cpp
@@ -151,9 +162,30 @@ endif()
 target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
 target_compile_definitions(thinking_runtime PRIVATE
     THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js")
+if(THINKING_DEFAULT_BUILTINS_MANIFEST)
+    target_compile_definitions(thinking_runtime PRIVATE
+        THINKING_DEFAULT_BUILTINS_MANIFEST="${THINKING_DEFAULT_BUILTINS_MANIFEST}")
+endif()
 thinking_enable_strict_warnings(thinking_runtime)
 set_target_properties(thinking_kernel thinking_runtime PROPERTIES
     POSITION_INDEPENDENT_CODE ON)
+
+if(THINKING_DEFAULT_BUILTINS_MANIFEST)
+    file(GLOB_RECURSE THINKING_EXTENSION_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/extensions/*/src/*")
+    add_custom_command(
+        OUTPUT "${THINKING_DEFAULT_BUILTINS_MANIFEST}"
+        COMMAND "${BUN_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/script/build-extensions.ts"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/script/build-extensions.ts"
+            "${CMAKE_CURRENT_SOURCE_DIR}/extensions/builtin.json"
+            ${THINKING_EXTENSION_SOURCES}
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Building builtin extension bundles")
+    add_custom_target(thinking_extensions ALL
+        DEPENDS "${THINKING_DEFAULT_BUILTINS_MANIFEST}")
+    add_dependencies(thinking_runtime thinking_extensions)
+endif()
 
 if(THINKING_BUILD_CLI)
     add_executable(thinking_cli cli/main.cpp)
@@ -412,6 +444,15 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_capi_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_capi_test)
     add_test(NAME runtime_capi COMMAND runtime_capi_test)
+
+    add_executable(runtime_registry_test tests/runtime_registry_test.cpp)
+    target_link_libraries(runtime_registry_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_registry_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_registry_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_registry_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_registry COMMAND runtime_registry_test)
 
     add_executable(runtime_commands_test tests/runtime_commands_test.cpp)
     target_link_libraries(runtime_commands_test PRIVATE thinking_runtime)

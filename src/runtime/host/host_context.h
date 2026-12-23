@@ -9,6 +9,7 @@
 #include "runtime/clock/clock.h"
 #include "runtime/host/command.h"
 #include "runtime/host/queue.h"
+#include "runtime/js/registry.h"
 
 namespace thinking::runtime {
 
@@ -22,6 +23,9 @@ struct HostCommandContext {
     std::map<std::string, kernel::ViewManager> views;
     std::map<std::string, std::string> viewSession;
     std::set<std::string> readOnlySessions;
+    runtime::Registry registry;
+    std::string extensionsDir;
+    std::string builtinsBundlePath;
 };
 
 [[nodiscard]] std::expected<kernel::Json, kernel::Error> dispatchHostCommand(

@@ -12,6 +12,7 @@
 #include "kernel/task/scheduler.h"
 #include "runtime/clock/clock.h"
 #include "runtime/host/host_context.h"
+#include "runtime/js/registry.h"
 
 namespace thinking {
 
@@ -21,8 +22,11 @@ using kernel::objectOf;
 using kernel::SessionStore;
 
 struct Host::Impl {
-    explicit Impl(const HostOptions &options)
+    Impl(const HostOptions &options, runtime::Registry registry)
         : clock(options.clock), store(options.sessionsRoot), context{&store, &clock, &events} {
+        context.registry = std::move(registry);
+        context.extensionsDir = options.extensionsDir;
+        context.builtinsBundlePath = options.builtinsBundlePath;
         runtimeThread = std::thread([this] {
             std::unique_lock<std::mutex> lock(m_wakeMutex);
             m_wakeCv.wait(lock, [this] { return m_stop; });
@@ -73,8 +77,13 @@ std::expected<std::unique_ptr<Host>, Error> Host::create(HostOptions options) {
     if (ec) {
         return std::unexpected(Error{"io_error", "create sessionsRoot: " + ec.message()});
     }
+    runtime::RegistryLoadOptions loadOptions;
+    loadOptions.extensionsDir = options.extensionsDir;
+    loadOptions.builtinsBundlePath = options.builtinsBundlePath;
+    auto registry = runtime::loadRegistry(loadOptions);
+    if (!registry) return std::unexpected(registry.error());
     auto host = std::make_unique<Host>(std::move(options));
-    host->m_impl = std::make_unique<Impl>(host->m_options);
+    host->m_impl = std::make_unique<Impl>(host->m_options, std::move(*registry));
     return host;
 }
 

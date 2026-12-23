@@ -11,6 +11,7 @@
 #include "kernel/task/scheduler.h"
 #include "kernel/view/messages.h"
 #include "runtime/host/host_context.h"
+#include "runtime/js/registry.h"
 
 namespace thinking::runtime {
 
@@ -86,6 +87,13 @@ std::expected<Json, Error> createSessionCommand(HostCommandContext &context, con
     if (roots.empty()) roots.emplace_back(cwd);
     Json::Array rootsJson;
     for (const auto &root : roots) rootsJson.push_back(root);
+    std::optional<kernel::Json> resolvedExtensions;
+    if (const Json *extensionsArg = args.find("extensions");
+        extensionsArg != nullptr && !extensionsArg->isNull()) {
+        auto resolved = context.registry.resolveExtensions(*extensionsArg);
+        if (!resolved) return std::unexpected(resolved.error());
+        resolvedExtensions = std::move(*resolved);
+    }
     auto created = context.store->createSession(sessionId, createdAt);
     if (!created) return std::unexpected(created.error());
     auto session = kernel::Session::openWritable(context.store->sessionPath(sessionId));
@@ -99,11 +107,15 @@ std::expected<Json, Error> createSessionCommand(HostCommandContext &context, con
                                 {"createdAt", Json(createdAt)}});
     auto metaResult = session->commit({kernel::Op{kernel::DocOp{"meta", 1, meta}}});
     if (!metaResult) return std::unexpected(metaResult.error());
-    if (!model.empty() || !provider.empty()) {
+    if (!model.empty() || !provider.empty() || resolvedExtensions) {
+        Json::Array extensionList;
+        if (resolvedExtensions && resolvedExtensions->isArray()) {
+            extensionList = resolvedExtensions->asArray();
+        }
         const Json agent = objectOf({{"provider", Json(provider)},
                                      {"model", Json(model)},
                                      {"effort", Json("medium")},
-                                     {"extensions", Json::array()}});
+                                     {"extensions", Json(std::move(extensionList))}});
         auto agentResult = session->commit({kernel::Op{kernel::DocOp{"agent", 1, agent}}});
         if (!agentResult) return std::unexpected(agentResult.error());
     }
@@ -498,6 +510,21 @@ std::expected<Json, Error> compactCommand(HostCommandContext &context, const Jso
 
 }  // namespace
 
+std::expected<Json, Error> applyRegistryCommand(HostCommandContext &context, const Json &args) {
+    const std::string extensionsDir = stringArg(args, "extensionsDir", context.extensionsDir);
+    const std::string builtinsBundlePath =
+        stringArg(args, "builtinsBundlePath", context.builtinsBundlePath);
+    runtime::RegistryLoadOptions loadOptions;
+    loadOptions.extensionsDir = extensionsDir;
+    loadOptions.builtinsBundlePath = builtinsBundlePath;
+    auto loaded = runtime::loadRegistry(loadOptions);
+    if (!loaded) return std::unexpected(loaded.error());
+    context.registry = std::move(*loaded);
+    context.extensionsDir = extensionsDir;
+    context.builtinsBundlePath = builtinsBundlePath;
+    return objectOf({{"registryHash", Json(context.registry.hash())}});
+}
+
 std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
                                                const CommandEnvelope &command) {
     const Json &args = command.args;
@@ -520,7 +547,8 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
     if (command.cmd == "invoke") {
         return std::unexpected(Error{"unknown_command", "no extension command handler"});
     }
-    if (command.cmd == "fork" || command.cmd == "export" || command.cmd == "applyRegistry") {
+    if (command.cmd == "applyRegistry") return applyRegistryCommand(context, args);
+    if (command.cmd == "fork" || command.cmd == "export") {
         return std::unexpected(Error{"not_implemented", "command not implemented yet"});
     }
     return std::unexpected(Error{"unknown_command", "unknown command " + command.cmd});
