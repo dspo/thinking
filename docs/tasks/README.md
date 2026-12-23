@@ -62,7 +62,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T3.2 QuickJS 池与 step 执行
 - [ ] T3.3 engine:* 模块桥
 - [x] T3.4 fs 效应 provider + 围栏
-- [ ] T3.5 process / crypto / granted provider
+- [x] T3.5 process / crypto / granted provider
 - [ ] T3.6 net provider
 - [ ] T3.7 llm-stream 核心（传输 + SSE + Anthropic）
 - [ ] T3.8 llm-stream OpenAI 两 wire + 回放 + 错误面

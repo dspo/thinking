@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,6 +21,8 @@ struct HostOptions {
     std::function<std::int64_t()> clock;
     int maxParallel = 8;
     int runtimeThreads = 1;
+    std::vector<std::string> grantedFiles;
+    std::map<std::string, std::string> grantedStores;
 };
 
 struct CommandEnvelope {

@@ -81,6 +81,13 @@ FetchContent_Declare(quickjs_ng
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(quickjs_ng)
 
+find_path(THINKING_SQLITE3_INCLUDE_DIR sqlite3.h)
+find_library(THINKING_SQLITE3_LIBRARY sqlite3 REQUIRED)
+if(THINKING_SQLITE3_INCLUDE_DIR)
+    # Ensure system SQLite headers are treated as SYSTEM for strict warning isolation.
+    set(THINKING_SQLITE3_INCLUDE_DIRS ${THINKING_SQLITE3_INCLUDE_DIR})
+endif()
+
 # ---- runtime：Host/线程模型 + QuickJS 求值池 ----
 add_library(thinking_runtime STATIC
     src/runtime/clock/clock.cpp
@@ -98,6 +105,11 @@ add_library(thinking_runtime STATIC
     src/runtime/js/modules/fs.cpp
     src/runtime/effect/fence.cpp
     src/runtime/effect/fs_provider.cpp
+    src/runtime/effect/process_provider.cpp
+    src/runtime/effect/crypto_provider.cpp
+    src/runtime/effect/granted_provider.cpp
+    src/runtime/crypto/commoncrypto.cpp
+    src/runtime/crypto/openssl.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -105,7 +117,11 @@ target_include_directories(thinking_runtime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 target_compile_features(thinking_runtime PUBLIC cxx_std_23)
-target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs thinking_textfile)
+target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs thinking_textfile
+                      ${THINKING_SQLITE3_LIBRARY})
+if(THINKING_SQLITE3_INCLUDE_DIR)
+    target_include_directories(thinking_runtime SYSTEM PRIVATE ${THINKING_SQLITE3_INCLUDE_DIRS})
+endif()
 target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
 target_compile_definitions(thinking_runtime PRIVATE
     THINKING_PRELUDE_FILE="${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/js/prelude.js")
@@ -305,6 +321,27 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_fence_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_fence_test)
     add_test(NAME runtime_fence COMMAND runtime_fence_test)
+
+    add_executable(runtime_crypto_test tests/runtime_crypto_test.cpp)
+    target_link_libraries(runtime_crypto_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_crypto_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_crypto_test)
+    add_test(NAME runtime_crypto COMMAND runtime_crypto_test)
+
+    add_executable(runtime_granted_test tests/runtime_granted_test.cpp)
+    target_link_libraries(runtime_granted_test PRIVATE thinking_runtime ${THINKING_SQLITE3_LIBRARY})
+    if(THINKING_SQLITE3_INCLUDE_DIR)
+        target_include_directories(runtime_granted_test SYSTEM PRIVATE ${THINKING_SQLITE3_INCLUDE_DIRS})
+    endif()
+    target_compile_features(runtime_granted_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_granted_test)
+    add_test(NAME runtime_granted COMMAND runtime_granted_test)
+
+    add_executable(runtime_process_test tests/runtime_process_test.cpp)
+    target_link_libraries(runtime_process_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_process_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_process_test)
+    add_test(NAME runtime_process COMMAND runtime_process_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@ struct EffectContext {
     std::string cwd;
     std::string accessMode = "full";
     std::vector<std::string> writableRoots;
+    std::function<bool()> cancelled;
 };
 
 class EffectProvider {
