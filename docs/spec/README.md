@@ -3,18 +3,22 @@
 > 本目录是 `docs/plan.md` 的细化规格：任何 coding agent 读完本目录即可继续实施，不需要额外上下文。
 > 先读 `AGENTS.md` → `AGENTS.instructions.md`（C++ 规约）→ `.agents/skills/modern-cpp/SKILL.md`，再读本目录。
 
-## 1. 当前状态（截至最近一次提交）
+## 1. 当前状态（v0.1.0 发布）
 
-已实现（在仓库里，可运行/可测试）：
+本仓已完成 S1–S5 全部任务并通过验收（状态表 `docs/tasks/README.md`，发布摘要 `CHANGELOG.md`）：
 
 | 路径 | 内容 |
 |---|---|
-| `src/runtime/textfile/` + `src/runtime/boundary/ffi.h` + `tests/hashline_test.cpp` | hashline 文本读写套件（Tag 指纹、patch 解析/应用、SnapshotStore、EditPatch、fs_ops、原子写）；CMake target `thinking_textfile`，`ctest` 通过 |
-| `extensions/providers/opencode/*.ts`、`extensions/providers/inflight.ts`、`extensions/router.ts`、`extensions/effort.ts`、`extensions/providers/types.ts` | OpenCode Go/Zen 登录与认证后端（console/auth_store/login/catalog/usage/registry/route_auth + login_ui TUI 状态机） |
-| `tests/support/engine/*.ts` + `tests/opencode/*.test.ts` | Bun 测试垫片（`engine:runtime/net/crypto/granted`，经 tsconfig `paths` 映射）+ 12 个单测 |
-| `.agents/skills/modern-cpp/`、`AGENTS.instructions.md`、`.clang-format`、`.clang-tidy`、`cmake/ThinkingStrictWarnings.cmake`、`script/check-cpp-boundaries.py`、`script/lint-cpp.sh` | 工程规约与门禁 |
+| `src/kernel/` | durable log/快照/只读/迁移、fold、任务/调度/所有权、effect journal、signal、recipe 投影、视图分页/父链合并、fork |
+| `src/runtime/` | Host 线程泵/命令/事件、QuickJS 池/确定性 step、`engine:*` 模块、fs/textfile/process/net/crypto/granted/llm-stream(三 wire)/mcp 执行器、codemode 沙箱、C ABI |
+| `src/export/` + `include/thinking/` | Markdown/JSONL 导出、Host/session/export/C ABI 公开头 |
+| `extensions/` | 13 个内建 bundle（generation/tool/coding/codemode/spill/subagent/approvals/compaction/reminders/instructions/skills/mcp/providers-opencode/misc）与构建管线 |
+| `tui/` | Bun + Ink 单进程 TUI（`bun:ffi` 加载 `libthinking_c`；Stream Markdown/登录/审批/队列/检查/子代理/命令） |
+| `cli/` | `thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version） |
+| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke（ctest 75）+ TUI/扩展 Bun 单测（84） |
+| `cmake/thinkingConfig.cmake.in` + `docs/consumption.md` | 安装态 `find_package(thinking CONFIG)` / FetchContent / C ABI 消费 |
 
-尚未实现：内核（log/fold/task/effect/recipe/view）、运行时（QuickJS/效应执行器/C ABI）、内建扩展、TUI、导出。按本文档从 S1 开始。
+完成态架构总览与索引见 `docs/architecture.md`；扩展指南见 `docs/extension-guide.md`；决策记录见 `docs/adr/README.md`。
 
 ## 2. 构建与测试命令
 
@@ -33,13 +37,16 @@ bun test
 bun run typecheck                      # tsc --noEmit
 ```
 
-依赖（均免费商用）：xxhash（现有）；后续 S3 增加 quickjs-ng（FetchContent v0.18.0）、libuv、simdjson、libcurl、sqlite3（vcpkg 清单）；TUI 侧 ink/react/marked/cli-highlight（MIT）。
+依赖（均免费商用）：vcpkg 清单 `xxhash/curl/libuv/simdjson/sqlite3`；QuickJS-ng v0.18.0（FetchContent）；TUI 侧 ink/react/marked/cli-highlight（MIT）。
 
 ## 3. 文档索引
 
 | 文档 | 内容 |
 |---|---|
-| `docs/plan.md` | 公理、目标分层、五阶段（S1–S5）与退出条件、已定决策 D1–D14、吸收清单 |
+| `docs/plan.md` | 公理、目标分层、五阶段（S1–S5）与退出条件、已定决策 D1–D14、吸收清单（v0.1 定稿） |
+| `docs/architecture.md` | v0.1.0 完成态架构总览与文档索引 |
+| `docs/consumption.md` / `docs/extension-guide.md` | 库消费指南 / 扩展作者指南 |
+| `docs/adr/README.md` | 决策索引（D1–D14 + ADR 0001–0021） |
 | `docs/spec/README.md`（本文） | 现状、命令、索引、通用约定（JSON/ID/命名/目录） |
 | `docs/spec/log.md` | 日志文件格式、commit/op schema、校验、快照、只读打开、迁移、CRUD 规则 |
 | `docs/spec/kernel.md` | SessionState/fold、entry/doc 词汇、Task 状态机/调度/所有权/等待/信号、Effect journal、Recipe、View 协议、fork/子会话 |

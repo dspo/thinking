@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S5 进行中 —— T5.1–T5.4 已提交，下一任务为 T5.5 文档定稿、许可/致意、v0.1 发布清单；详见 `docs/handoff/S5.md`。
+> 状态：S1–S5 全部任务完成（v0.1.0 发布，tag `v0.1.0`，2026-12-24）；最终验证见 `docs/handoff/S5.md` 与 `CHANGELOG.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
@@ -91,10 +91,10 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 
 ### S5（`docs/tasks/S5.md`）
 - [x] T5.1 导出（Markdown/JSONL）
-- [ ] T5.2 Fork 与多会话管理 + view 性质测试
+- [x] T5.2 Fork 与多会话管理 + view 性质测试
 - [x] T5.3 安装/消费封装与消费指南
 - [x] T5.4 跨端构建与 CI（macOS/Linux/Windows + sanitizers）
-- [ ] T5.5 文档定稿、许可/致意、v0.1 tag 清单
+- [x] T5.5 文档定稿、许可/致意、v0.1 tag 清单
 
 ## 5. 已完成的准备工作（不在任务列表内）
 

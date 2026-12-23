@@ -1,0 +1,28 @@
+Thinking v0.1.0 — NOTICE and third-party acknowledgements
+
+Copyright (c) 2026 dspo. Licensed under MIT + NO CLAUDE License (MITNC-1.0),
+SPDX-License-Identifier: LicenseRef-MITNC-1.0. See LICENSE for the full terms.
+This NOTICE must be included with copies/substantial portions of the Work.
+
+Implementation is original (C++23 + QuickJS + TypeScript). Design inspiration:
+  - pi-durable / @earendil-works/pi (Earendil Works, MIT): public documentation on
+    durable agent runtimes (commit log, documents, durable tasks, typed signals,
+    extension registry, committed views). No source code from that project is
+    included in this repository.
+
+Runtime / build dependencies (all free for commercial use; not bundled as source
+except where fetched/built by the build system):
+  - xxHash (BSD-2-Clause)
+  - QuickJS-ng v0.18.0 (MIT; fetched via CMake FetchContent)
+  - libcurl (curl license, MIT/X derivate)
+  - SQLite3 (Public Domain)
+  - libuv (MIT)
+  - simdjson (Apache-2.0)
+  - CMake / Ninja (BSD-3-Clause / Apache-2.0, build tools)
+
+TUI / tooling devDependencies (MIT unless noted):
+  - Bun (MIT), TypeScript (Apache-2.0), esbuild (MIT), React (MIT),
+    Ink (MIT), marked (MIT), cli-highlight (MIT), @types/* (MIT/Apache-2.0).
+
+No third-party copyright text is copied into this repository; dependency
+sources/binaries remain under their own licenses.

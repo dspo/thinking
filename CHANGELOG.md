@@ -1,0 +1,22 @@
+# Changelog
+
+## v0.1.0 — 2026-12-24
+
+首个可发布版本：C++23 + QuickJS 的 durable agent kernel（S1–S5 全部完成）。
+
+### Added
+- **内核（S1–S2）**：追加式提交日志/group commit/fsync/尾部撕裂容忍/快照/只读打开/迁移框架；确定性 `fold` 与 `stateHash`；任务状态机、确定性调度器、所有权树与 abort；effect journal（`pure/idempotent/atMostOnce` 与本征不确定）；typed signal/审批 key；recipe 校验与 `activeTranscript` 投影；视图窗口/分页/gap/resume；fork 父链合并与视图性质。
+- **运行时（S3）**：Host 线程泵与命令/事件通道；QuickJS 池与确定性 step 上下文（虚拟时钟/种子随机/内存与栈限额/超时/GC 断言）；`engine:*` 模块桥；effect providers（fs/textfile hashline、process、net curl multi、crypto、granted SQLite、llm-stream 三 wire）；ExecutionWorld 围栏；C ABI 共享库 `libthinking_c`；`thinking_cli`；最小 TUI。
+- **扩展与 agent 行为（S4）**：esbuild 扩展打包与注册表/热更新；generation（流式、工具循环、重试/错误分类/401 刷新、overflow 压缩、steering/follow_up、maxTurns）；tool/approvals 审批 gate；coding 工具套件（Read/Write/Edit hashline/Bash/Ls/Grep/Glob/read-image/todo）；compaction（阈值/microcompact/摘要/双熔断）；九段提示/AGENTS/skills；reminders（预算/doom）；subagent（fresh/history_seeded/background、子会话与 abort 级联）；codemode 沙箱（嵌套工具 journal/replay/取消/spill）；MCP stdio/HTTP 动态工具；structured-output/title/usage/warming；providers-opencode 登录/目录/路由鉴权/401 强刷/用量。
+- **完整 TUI（T4.14）**：Stream Markdown 全部件（表格/嵌套列表/任务列表/引用/代码高亮/未闭合围栏/稳定块 memo/节流）、登录卡（六态、OSC52/OSC8）、审批卡/uncertain 卡、队列面板、检查面板（tasks/docs/recipe/子代理）、子代理只读页签、slash 命令补全与全部命令、帮助覆盖层。
+- **端到端与混沌回归（T4.15）**：mock SSE 多轮（Read/Edit→审批→steer→compaction→continue）；真实 `SIGKILL` 后重启续跑（generation/tool/approval-wait/subagent/codemode）；`runFailure` 枚举回归；fixture 会话；sanitizer 全绿（ASan/UBSan/TSan）。
+- **导出（T5.1）**：确定性 Markdown 转录与 JSONL schema v1；host `export`、CLI `--out`、TUI `/export`。
+- **Fork 与多会话（T5.2）**：`forkSession`（父链只读前缀、深度上限 16、`parent_missing`）；跨父链窗口/分页；`rename`/`archive`/`listSessions` 过滤归档；并发视图性质测试。
+- **消费封装（T5.3）**：`cmake --install`、`find_package(thinking CONFIG)`（`thinking::kernel/runtime/textfile/c`）、内建 bundle 安装到 `share/thinking/extensions`、`docs/consumption.md`、独立 `consumption_smoke`（含 C ABI）。
+- **跨端与 CI（T5.4）**：Windows 分支（process CreateProcess/cmd+taskkill、BCrypt CNG、WSAStartup、IO/lock/jsonl/MCP Windows 走位）、完整 `vcpkg.json` 依赖、GitHub Actions 三端 + 6 sanitizer legs、`ci/check.sh`。
+- **文档（T5.5）**：`docs/architecture.md`、`docs/extension-guide.md`、`docs/consumption.md`、`docs/adr/` 索引、更新 README/NOTICE/CHANGELOG，计划标注 v0.1 定稿。
+
+### Verification
+- macOS Debug：`ctest` 75/75 全绿（含 `consumption_smoke`），`bun test` 84/84，`bun run typecheck`、边界守卫、`lint-cpp` 全绿。
+- macOS ASan：`ctest` 74/74 全绿（sanitizer 构建跳过消费冒烟）。
+- T4.15 阶段 ASan/UBSan/TSan 71/71 全绿；T5.4 CI 配置覆盖 macOS/Ubuntu sanitizer 与三端构建。

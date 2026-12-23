@@ -1,6 +1,6 @@
 # Thinking —— C++ + QuickJS 的 durable agent kernel · 计划书
 
-> 状态：计划（待开工）。仓库：本地 `~/projects/dspo/thinking`，发展期直接在 `main` 上开发（无 MR 概念）。
+> 状态：**v0.1.0 定稿（2026-12-24）**。S1–S5 全部任务已实施并通过验收；完成态架构索引见 `docs/architecture.md`，冻结规格见 `docs/spec/`，任务状态见 `docs/tasks/README.md`，发布记录见 `CHANGELOG.md`。仓库：本地 `~/projects/dspo/thinking`，发展期直接在 `main` 上开发（无 MR 概念）。
 > 定位：做一个 **C++ + QuickJS 的 durable agent kernel**——通用、独立维护；
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
 > 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，**单进程**：进程内经 bun:ffi 加载 C ABI 共享库 `libthinking_c`，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
@@ -436,7 +436,7 @@ Recipe = { id, seq, model, effort,
 - 本地仓 `~/projects/dspo/thinking`，直接在 `main` 开发，无 MR/PR 概念；GitHub `dspo/thinking` 以后创建并仅作镜像。
 - 阶段 S1–S5 是验收门；每个阶段退出条件满足后再进入下一阶段。
 - 大块工作可派 subagent（独立 worktree/branch），主 agent 照单验收后合入 `main`；出处与提及纪律见 `AGENTS.md`。
-- 许可证待定；许可与出处声明在 S5 落盘。
+- 许可证已落盘：`LICENSE`（MITNC-1.0）+ `NOTICE`（第三方依赖与致意，v0.1.0）。
 - 依赖（免费商用）：quickjs-ng（MIT）、libuv（MIT）、simdjson（Apache-2.0）、xxhash（BSD-2）、libcurl（curl）、esbuild/bun（构建期/TUI 运行时）、Ink/React/marked/cli-highlight（TUI，MIT）、CMake/Ninja。
 
 ---
@@ -461,7 +461,7 @@ Recipe = { id, seq, model, effort,
 
 ---
 
-### 9.1 从 Steer.app thinking harness 吸收的已验优化（逐 commit 梳理，待随阶段落地）
+### 9.1 从 Steer.app thinking harness 吸收的已验优化（逐 commit 梳理，S1–S5 已落地）
 
 > 完整逐 commit 表（47 commits）见本次会话 artifact `Steer.app/.pi/artifacts/steer-thinking-port-triage.md`。以下为写入计划的采纳结论。
 

@@ -13,6 +13,7 @@ bun install
 bun test
 bun run typecheck
 python3 script/check-cpp-boundaries.py
+python3 script/check-docs-links.py
 script/lint-cpp.sh "$@"
 
 if [ -n "${SAN:-}" ]; then
