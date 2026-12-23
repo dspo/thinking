@@ -16,6 +16,11 @@ import {
   renderToolListForBody,
   type PromptState,
 } from "./prompt_build.ts";
+import {
+  evaluateReminders,
+  initialReminderState,
+  type ReminderInputEntry,
+} from "../../reminders/src/logic.ts";
 import { computeToolDeltas, stableJson } from "./tool_delta.ts";
 
 const PREAMBLE_TEXT =
@@ -135,6 +140,15 @@ function requestMessages(entries: SnapshotEntry[]): WireMessage[] {
   let index = 0;
   while (index < entries.length) {
     const entry = entries[index];
+    if (entry.kind === "custom" && entry.body?.customType === "thinking.reminder") {
+      const data = entry.body?.data;
+      const text = data && typeof data === "object"
+        ? (data as Record<string, unknown>).text
+        : undefined;
+      if (typeof text === "string" && text !== "") messages.push({ role: "user", content: text });
+      index += 1;
+      continue;
+    }
     if (entry.kind === "user") {
       const text = messageText(entry.body);
       if (text !== "") messages.push({ role: "user", content: text });
@@ -438,6 +452,8 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
       tools: [],
       compaction: initialCompactionState(),
       promptState: freshPrompt,
+      reminders: initialReminderState(),
+      runStartSeq: Number(snapshot.seq ?? 0),
     };
     delete freshLive.runFailure;
     delete freshLive.pendingGate;
@@ -612,6 +628,38 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
       return { kind: "waiting", waitingOn: ["task:" + compactId] };
     }
   }
+  const reminderState = live.reminders && typeof live.reminders === "object"
+    ? (live.reminders as typeof live.reminders)
+    : initialReminderState();
+  const reminderWindow = typeof agentDoc.contextWindow === "number"
+    ? agentDoc.contextWindow
+    : typeof configDoc.window === "number" ? configDoc.window : 100000;
+  const reminderResult = evaluateReminders(
+    reminderState as never,
+    entries as unknown as ReminderInputEntry[],
+    { window: reminderWindow, estimateTokens: estimateCompactionTokens(entries) },
+  );
+  if (reminderResult.reminders.length > 0 || reminderResult.events.length > 0) {
+    live = { ...live, reminders: reminderResult.state };
+    for (const event of reminderResult.events) ctx.emit(event.type, event.payload);
+    for (let i = 0; i < reminderResult.reminders.length; i += 1) {
+      const reminder = reminderResult.reminders[i];
+      ctx.appendEntry("custom", {
+        customType: "thinking.reminder",
+        data: { kind: reminder.kind, text: reminder.text },
+      });
+      entries = [
+        ...entries,
+        {
+          id: `pending-reminder-${i}`,
+          kind: "custom",
+          body: { customType: "thinking.reminder", data: { kind: reminder.kind, text: reminder.text } },
+        },
+      ];
+    }
+  } else {
+    live = { ...live, reminders: reminderResult.state };
+  }
   live = { ...live, compaction, promptState };
   ctx.setDoc("live", 1, live);
   writeRecipe(ctx, entries, cfg, runId, promptState);
@@ -696,6 +744,28 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     cacheWrite: usageNumber(previous.cacheWrite) + usageNumber(usage.cacheWrite),
     updatedAt: ctx.now(),
   });
+  const agentForTurns = docValue(ctx, "agent");
+  const maxTurns = typeof agentForTurns.maxTurns === "number" && Number.isFinite(agentForTurns.maxTurns)
+    ? Math.floor(agentForTurns.maxTurns)
+    : 0;
+  if (maxTurns > 0) {
+    const runStartSeq = typeof live.runStartSeq === "number" ? live.runStartSeq : 0;
+    let assistantTurns = 1;
+    for (const entry of orderedEntries(ctx)) {
+      if (entry.kind === "assistant" && typeof entry.seq === "number" && entry.seq > runStartSeq) {
+        assistantTurns += 1;
+      }
+    }
+    if (assistantTurns >= maxTurns) {
+      ctx.setDoc("live", 1, {
+        ...live,
+        runId: null,
+        status: "idle",
+        runFailure: "turn_limit",
+      });
+      return { kind: "failed", error: "turn_limit" };
+    }
+  }
   const hasToolUse = blocks.some(
     (block) => block && typeof block === "object" && (block as Record<string, unknown>).type === "tool_use",
   );
