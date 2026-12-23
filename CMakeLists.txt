@@ -83,6 +83,7 @@ FetchContent_MakeAvailable(quickjs_ng)
 
 find_path(THINKING_SQLITE3_INCLUDE_DIR sqlite3.h)
 find_library(THINKING_SQLITE3_LIBRARY sqlite3 REQUIRED)
+find_package(CURL REQUIRED)
 if(THINKING_SQLITE3_INCLUDE_DIR)
     # Ensure system SQLite headers are treated as SYSTEM for strict warning isolation.
     set(THINKING_SQLITE3_INCLUDE_DIRS ${THINKING_SQLITE3_INCLUDE_DIR})
@@ -110,6 +111,8 @@ add_library(thinking_runtime STATIC
     src/runtime/effect/granted_provider.cpp
     src/runtime/crypto/commoncrypto.cpp
     src/runtime/crypto/openssl.cpp
+    src/runtime/net/curl_multi_loop.cpp
+    src/runtime/effect/net_provider.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -118,9 +121,12 @@ target_include_directories(thinking_runtime PUBLIC
     $<INSTALL_INTERFACE:include>)
 target_compile_features(thinking_runtime PUBLIC cxx_std_23)
 target_link_libraries(thinking_runtime PUBLIC thinking_kernel PRIVATE qjs thinking_textfile
-                      ${THINKING_SQLITE3_LIBRARY})
+                      ${THINKING_SQLITE3_LIBRARY} ${CURL_LIBRARIES})
 if(THINKING_SQLITE3_INCLUDE_DIR)
     target_include_directories(thinking_runtime SYSTEM PRIVATE ${THINKING_SQLITE3_INCLUDE_DIRS})
+endif()
+if(CURL_INCLUDE_DIRS)
+    target_include_directories(thinking_runtime SYSTEM PRIVATE ${CURL_INCLUDE_DIRS})
 endif()
 target_include_directories(thinking_runtime SYSTEM PRIVATE ${quickjs_ng_SOURCE_DIR})
 target_compile_definitions(thinking_runtime PRIVATE
@@ -342,6 +348,12 @@ if(THINKING_BUILD_TESTS)
     target_compile_features(runtime_process_test PRIVATE cxx_std_23)
     thinking_enable_strict_warnings(runtime_process_test)
     add_test(NAME runtime_process COMMAND runtime_process_test)
+
+    add_executable(runtime_net_test tests/runtime_net_test.cpp)
+    target_link_libraries(runtime_net_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_net_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_net_test)
+    add_test(NAME runtime_net COMMAND runtime_net_test)
 
     add_test(NAME kernel_link_check
         COMMAND ${CMAKE_COMMAND} "-DDEPS=${_thinking_kernel_link_deps}" -P
