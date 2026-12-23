@@ -362,14 +362,14 @@ Recipe = { id, seq, model, effort,
 
 **技术选型**： [FTXUI](https://github.com/ArthurSonzogni/FTXUI)（MIT，C++20，CMake FetchContent 钉稳定 release tag；macOS/Linux/Windows 终端可用）。
 独立可执行目标 `thinking_tui`（`THINKING_BUILD_TUI`，顶层默认 ON、被消费时 OFF）；只依赖公开头 `include/thinking/{session,view,host}.h`（或经进程内宿主通道），不 include 内核/runtime 内部头。
-渲染保持轻量：纯文本 + ANSI/行内高亮即可；Markdown 富渲染不做（留给宿主）。
+**Stream Markdown 必做**（「麻雀虽小五脏俱全」）：转录与助手输出做增量 Markdown 渲染（非纯文本）——标题、段落、强调/粗体/删除线、行内代码、围栏代码块（ANSI 语法高亮；未闭合围栏在流式期间也要正确渲染）、有序/无序/嵌套/任务列表、引用块、链接、水平线、表格；流式增量按稳定块解析、不整屏闪烁重排；数学公式 / Mermaid 作为增强项（终端友好的降级呈现）。
 
 **界面（S3 最小 → S4 完整）**：
 
 | 区域 | 内容 | 阶段 |
 |---|---|---|
 | 会话列表 | 新建（cwd 可选）/打开/重命名/删除；S5：export/fork | S3 / S5 |
-| 转录视图 | 条目窗口（自动 load earlier、缺口提示）、流式文本/思考（live 补丁）、工具卡（参数/输出/错误）、压缩/重置分隔、`effect_uncertain` 卡（重试/跳过） | S3 文本；S4 完整 |
+| 转录视图 | 条目窗口（自动 load earlier、缺口提示）、**stream Markdown 增量渲染**（标题/列表/表格/行内格式/围栏代码 ANSI 高亮/引用/链接）、流式思考（live 补丁）、工具卡（参数/输出/错误）、压缩/重置分隔、`effect_uncertain` 卡（重试/跳过） | S3 基础流式渲染；S4 完整 |
 | Composer | 输入框 + 发送模式（prompt / steer / follow_up）；`/model` `/effort` `/compact` `/access` `/fork` `/rename` `/export` `/quit` | S3 基础命令；S4 完整 |
 | 审批/提问卡 | allow / deny；选择题；输入题（prompt-card 语义） | S3 toy；S4 完整 |
 | 子代理 | 名册（状态/任务）+ 只读查看页签（openReadOnly） | S4 |

@@ -1,5 +1,5 @@
 // 通用文件系统操作原语（M2-a1）：ExecutionEnv 机制层（seam 形状移植自
-// -harness core/env.rs，C++ 实现走 std::filesystem/fstream）。纯机制，无业务语义。
+// C++ 实现走 std::filesystem/fstream）。纯机制，无业务语义。
 // 接口：可失败操作一律 std::expected<T, std::string>；缺文件/缺目录为错误，
 // 由 JS 绑定层（fs_module.cpp）转成可捕获的 PlainError。remove 的缺路径是 no-op 成功。
 #pragma once

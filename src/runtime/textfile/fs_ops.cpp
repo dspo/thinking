@@ -2,6 +2,8 @@
 // std::filesystem 全部走 error_code 重载（无异常路径）；fstream RAII 关闭。
 #include "runtime/textfile/fs_ops.h"
 
+#include "runtime/boundary/ffi.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -15,10 +17,6 @@
 namespace thinking::fs {
 
 namespace {
-
-[[nodiscard]] char *MutableChars(std::uint8_t *data) noexcept {
-    return reinterpret_cast<char *>(data);
-}
 
 namespace fs = std::filesystem;
 
@@ -115,7 +113,7 @@ std::expected<std::vector<std::uint8_t>, std::string> ReadBytes(const std::strin
     }
     std::vector<std::uint8_t> buf(static_cast<std::size_t>(size));
     if (!buf.empty()) {
-        f.read(MutableChars(buf.data()), static_cast<std::streamsize>(buf.size()));
+        f.read(boundary::ffi::mutableCharsOf(buf.data()), static_cast<std::streamsize>(buf.size()));
         if (static_cast<std::size_t>(f.gcount()) != buf.size()) {
             return std::unexpected(std::format("read {}: unexpected end of file", path));
         }

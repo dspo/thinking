@@ -1,7 +1,8 @@
 # thinking — 协作与工程规约
 
 独立仓库：本地 `~/projects/dspo/thinking`，发展期**直接在 `main` 上开发**（无 MR / PR 流程；GitHub 镜像后续再建）。
-唯一设计事实源：[docs/plan.md](docs/plan.md)。
+唯一设计事实源：[docs/plan.md](docs/plan.md)。**C++ 工程规约（必须遵守）：[AGENTS.instructions.md](AGENTS.instructions.md)。**
+编码前先读 `.agents/skills/modern-cpp/SKILL.md`（Qt/QML 专题 skill 不适用于本仓）。
 
 ## 仓库边界
 
@@ -22,16 +23,16 @@
 
 ## 代码品味（C++）
 
-- C++23；现代惯用法：RAII + 智能指针表所有权、`std::span`、`std::expected`、`std::variant`、`enum class`、`std::scoped_lock`、`std::jthread`、`constexpr`、`[[nodiscard]]`、声明即初始化。
+- 严格遵守 [AGENTS.instructions.md](AGENTS.instructions.md)（C++23 Minus 子集、隔离边界 BND-SYS/BND-FFI、严格警告、`.clang-format`/`.clang-tidy`、边界守卫 `script/check-cpp-boundaries.py` 与 `script/lint-cpp.sh`）。
 - QuickJS / libuv C ABI 互操作处：裸指针与引用计数必须 RAII 封装 + 所有权注释（`JS_DupValue`/`JS_FreeValue` owned vs borrowed）。
-- 编译：`-Wall -Wextra -Wpedantic -Werror`；ASan / UBSan / TSan；无泄漏（`JS_FreeRuntime` gc 断言）。
+- 编译：`thinking_enable_strict_warnings` 全量警告集 + `-Werror`；ASan / UBSan / TSan；无泄漏（`JS_FreeRuntime` gc 断言）。
 - 注释中文可，风格与周边一致。
 
 ## 测试与门禁
 
 - 七条不变量与各阶段退出条件见 `docs/plan.md` §4、§5。
-- 构建：CMake ≥ 3.24 + Ninja + vcpkg（libuv / simdjson / xxhash / curl 等）；quickjs-ng 与 FTXUI 走 FetchContent 钉稳定版本。
-- 交付前：`cmake --build build -j 8` 与 `ctest --output-on-failure` 绿；sanitizer 构建绿。
+- 构建：CMake ≥ 3.24 + Ninja + vcpkg（libuv / simdjson / xxhash / curl / sqlite3 等）；quickjs-ng 与 FTXUI 走 FetchContent 钉稳定版本。
+- 交付前：`cmake --build build -j 8`、`ctest --output-on-failure`、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh` 全绿；sanitizer 构建绿。
 
 ## 工作方式
 

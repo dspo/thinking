@@ -1,0 +1,17 @@
+# 见 AGENTS.instructions.md §1.2。
+# 与原始规约模板的差异：指针/引用右对齐对齐既有 Qt 风格（QObject *parent / const T &x）；
+# clang-format 21/22 不接受 Standard: c++23，使用 Latest。
+BasedOnStyle: Google
+Language: Cpp
+Standard: Latest
+IndentWidth: 4
+ColumnLimit: 100
+AccessModifierOffset: -4
+PointerAlignment: Right
+ReferenceAlignment: Right
+ReflowComments: false
+SortIncludes: CaseSensitive
+ForEachMacros:
+  - foreach
+  - Q_FOREACH
+  - BOOST_FOREACH
