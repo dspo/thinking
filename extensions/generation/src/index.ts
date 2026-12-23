@@ -27,7 +27,8 @@ import {
   retryDelayMs,
   streamedOutputErrorMessage,
 } from "./resilience.ts";
-import { computeToolDeltas, stableJson } from "./tool_delta.ts";
+import { renderWireBody } from "./render.ts";
+import { computeToolDeltas } from "./tool_delta.ts";
 
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
@@ -239,24 +240,18 @@ function llmConfig(ctx: StepCtx): LlmConfig {
 }
 
 function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: PromptState): string {
-  const messages: unknown[] = requestMessages(entries);
-  if (promptState.toolDeltas.length > 0) {
-    messages.push({ role: "assistant", content: promptState.toolDeltas });
-  }
-  if (promptState.pendingReinject !== "") {
-    messages.push({ role: "user", content: promptState.pendingReinject });
-  }
-  const payload: Record<string, unknown> = {
+  return renderWireBody({
+    wire: cfg.wire,
     model: cfg.model,
-    max_tokens: DEFAULT_MAX_TOKENS,
-    stream: true,
-    system: promptState.systemText,
-    messages,
-  };
-  if (promptState.tools.length > 0) {
-    payload.tools = renderToolListForBody(promptState.tools);
-  }
-  return stableJson(payload);
+    provider: cfg.provider,
+    effort: cfg.effort,
+    maxTokens: DEFAULT_MAX_TOKENS,
+    systemText: promptState.systemText,
+    tools: promptState.tools,
+    entries,
+    toolDeltas: promptState.toolDeltas,
+    reinject: promptState.pendingReinject,
+  });
 }
 
 function nextSeqOf(ctx: StepCtx): number {
