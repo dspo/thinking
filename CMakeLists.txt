@@ -150,6 +150,8 @@ add_library(thinking_runtime STATIC
     src/runtime/llm/error_map.cpp
     src/runtime/llm/openai_completions.cpp
     src/runtime/llm/openai_responses.cpp
+    src/export/markdown.cpp
+    src/export/jsonl.cpp
 )
 add_library(thinking::runtime ALIAS thinking_runtime)
 target_include_directories(thinking_runtime PUBLIC
@@ -630,6 +632,15 @@ if(THINKING_BUILD_TESTS)
             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.py
                     $<TARGET_FILE:thinking_cli>)
     endif()
+
+    add_executable(runtime_export_test tests/runtime_export_test.cpp)
+    target_link_libraries(runtime_export_test PRIVATE thinking_runtime)
+    target_compile_features(runtime_export_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(runtime_export_test)
+    if(TARGET thinking_extensions)
+        add_dependencies(runtime_export_test thinking_extensions)
+    endif()
+    add_test(NAME runtime_export COMMAND runtime_export_test)
 
     add_executable(runtime_chaos_test tests/runtime_chaos_test.cpp)
     target_link_libraries(runtime_chaos_test PRIVATE thinking_runtime)

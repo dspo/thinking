@@ -1,0 +1,12 @@
+# ADR 0018：会话导出（Markdown / JSONL）与 host/CLI/TUI 接线
+
+- 状态：接受（T5.1）
+- 背景：`docs/plan.md` §3.9 与 T5.1 要求从只读日志投影导出会话：Markdown 人类可读转录与 JSONL 自有 schema v1（`{"v":1,"kind":"entry"|"doc"|...,"seq":N}`），确定性输出、只读不写盘（I6），并接通 host `export`、CLI `export` 与 TUI `/export`。
+
+- 决策：
+  1. **API**：新增公开头 `include/thinking/export.h` 与 `src/export/{markdown.cpp,jsonl.cpp}`（编入 `thinking_runtime`）：`exportMarkdown(state, sessionId)`、`exportJsonl(state, sessionId)`、`exportTranscript(state, sessionId, format)`，纯函数作用于 fold 后的 `SessionState` + sessionId，不做任何 IO/写盘。
+  2. **Markdown 格式**：首部 `# <meta.title|sessionId>` + `sessionId/cwd/model/effort` 列表；随后按 `state.entryOrder` 渲染：`user` → `## User`；`assistant` → `## Assistant`（text 原文、thinking 用 `<details><summary>Thinking</summary>...</details>` 折叠注记、redacted_thinking、tool_use 为 `**Tool call:** \`name\` (\`id\`)` + canonical JSON 代码块、image/provider_state 注记）；`tool_result` → `### Tool result: <name> (<id>) [error]` + 内容；`compaction` → `── compressed ──` 分隔 + summary；`context_edit` 标注 target/omit/replacement；`custom` 标注 customType + canonical data；`system` → `## System`；`reset` → `── reset: reason ──`；`usage` → `_[usage: input=... output=... cacheRead=... cacheWrite=...]_`。若 `usage` 文档存在，末尾追加 `**Usage:**` 聚合行。除数据本身外不引入时间戳/随机量，确定性。
+  3. **JSONL schema v1**：每行 `canonical(Json)` + `\n`，字段 `v:1`、`kind`、`seq:int`。首行 `kind:"session"`（sessionId/title/head）；随后按 `entryOrder` 输出 `kind:"entry"`（id/entryKind/parentId/body，seq=entry.seq）；docs 按名字排序输出 `kind:"doc"`（name/docV/value，seq=state.seq）；tasks/effects/signals/recipes/counters 按 map 键序输出 `kind:"task"|"effect"|"signal"|"recipe"|"counter"`（带对应原始的 canonical 视图或 id/引用值，seq 取 createdAt/result.at|intentAt/seq/createdAt/state.seq）。所有 `state` 容器在 fold 中为有序 map / entryOrder，故字节确定性。
+  4. **Host `export`**：`{session, format:"markdown"|"jsonl"}`（接受 `md` 别名）→ `{content}`；格式非法 `invalid_args`，缺失会话 `not_found`；使用 `SessionStore::openReadOnly`，**不**把会话加入 `context.readOnlySessions`（导出是瞬时只读，不应阻止后续运行），不 emit 事件/不提交。`fork` 仍保持 `not_implemented` 留给 T5.2。
+  5. **CLI/TUI**：`thinking_cli export <sessionId> [--format markdown|jsonl] [--out FILE]`：默认保持输出 canonical 响应 `{content}`；给 `--out` 时用 `kernel::writeAtomicFile` 落盘并打印路径（`md` 归一为 `markdown`）。TUI `/export [md|jsonl]` 既有实现收到 `{content}` 后已按 `thinking-export-<session>-<ts>.md|jsonl` 写入 cwd（T4.14），本任务接通后端后即可用。
+- 影响：新增 `runtime_export` ctest（fixture 确定性/I6/覆盖全部 entry 类型/错误路径/CLI `--out` 冒烟）；状态无新 log/op/schema。

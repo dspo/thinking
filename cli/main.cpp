@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "kernel/state/fold.h"
@@ -245,17 +246,33 @@ int commandExport(Host &host, std::vector<std::string> args) {
     if (args.empty()) return fail(Error{"invalid_args", "sessionId required"});
     const std::string sessionId = args[0];
     std::string format = "markdown";
+    std::string outPath;
     for (std::size_t i = 1; i < args.size();) {
         if (auto value = takeFlagValue(args, i, "--format")) {
             format = *value;
             continue;
         }
+        if (auto value = takeFlagValue(args, i, "--out")) {
+            outPath = *value;
+            continue;
+        }
         return fail(Error{"invalid_args", "unknown export option " + args[i]});
     }
+    if (format == "md") format = "markdown";
     auto result = submitCommand(host, "export",
                                 objectOf({{"session", Json(sessionId)}, {"format", Json(format)}}));
     if (!result) return fail(result.error());
-    std::cout << canonical(*result) << "\n";
+    if (outPath.empty()) {
+        std::cout << canonical(*result) << "\n";
+        return 0;
+    }
+    const Json *content = result->find("content");
+    if (content == nullptr || !content->isString()) {
+        return fail(Error{"io_error", "export content missing"});
+    }
+    auto written = thinking::kernel::writeAtomicFile(outPath, content->asString());
+    if (!written) return fail(written.error());
+    std::cout << outPath << "\n";
     return 0;
 }
 

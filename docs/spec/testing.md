@@ -86,7 +86,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - 退出：以上全绿；TUI 完整功能手测（登录卡、子代理页签、检查面板、/命令）。
 
 ### S5（导出 · 收尾 · 发布 v0.1）
-- [ ] `export_test`：Markdown/JSONL 导出确定性、只读、不写会话目录（I6）。
+- [x] `runtime_export_test`：Markdown/JSONL 导出确定性、只读、不写会话目录（I6）。
 - [ ] `fork_view_test`：父链前缀继承、父删除报错、view 跨 fork 窗口；view 性质测试（只增不改、id 稳定、gap/loadEarlier、并发写）。
 - [ ] 多会话索引/listSessions/rename/归档语义。
 - [ ] 三端构建（macOS/Linux/Windows CI 配置）；sanitizer 全绿。

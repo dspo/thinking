@@ -41,6 +41,24 @@ with tempfile.TemporaryDirectory() as tmp:
     assert view_json["viewId"].startswith("view-") and isinstance(view_json["entries"], list)
     assert "docs" in view_json and "tasks" in view_json and "wake" in view_json
 
+    exported = run(global_args + ["export", session_id, "--format", "markdown"], check=0)
+    export_json = json.loads(exported.stdout)
+    assert "# CLI Session" in export_json["content"], exported.stdout
+
+    out_file = Path(tmp) / "export.md"
+    exported_out = run(
+        global_args + ["export", session_id, "--format", "markdown", "--out", str(out_file)],
+        check=0,
+    )
+    assert str(out_file) in exported_out.stdout, exported_out.stdout
+    assert out_file.exists() and "# CLI Session" in out_file.read_text(), out_file.read_text()
+
+    exported_jsonl = run(global_args + ["export", session_id, "--format", "jsonl"], check=0)
+    jsonl_content = json.loads(exported_jsonl.stdout)["content"]
+    jsonl_lines = [json.loads(line) for line in jsonl_content.splitlines() if line.strip()]
+    assert jsonl_lines[0]["v"] == 1 and jsonl_lines[0]["kind"] == "session", jsonl_lines[0]
+    assert all(line["v"] == 1 and "kind" in line and "seq" in line for line in jsonl_lines)
+
     prompted = run(global_args + ["prompt", session_id, "hello"])
     assert prompted.returncode == 0 and '"queued":true' in prompted.stdout, prompted.stdout
 

@@ -5,7 +5,7 @@
 
 ## 1. 规则
 
-> 未完成点（handoff）：S4 完成 —— T4.0–T4.15 已提交，下一阶段为 S5，第一个任务为 T5.1 导出（Markdown / JSONL）；详见 `docs/handoff/S4.md`。
+> 未完成点（handoff）：S5 进行中 —— T5.1 已提交，下一任务为 T5.2 Fork、多会话管理与视图性质；详见 `docs/handoff/S5.md`。
 
 
 - **顺序**：按阶段 S1→S5；同阶段内按依赖列执行，无依赖者可并行委托（不同 worktree/分支）。
@@ -90,7 +90,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T4.15 端到端 + 重启混沌回归
 
 ### S5（`docs/tasks/S5.md`）
-- [ ] T5.1 导出（Markdown/JSONL）
+- [x] T5.1 导出（Markdown/JSONL）
 - [ ] T5.2 Fork 与多会话管理 + view 性质测试
 - [ ] T5.3 安装/消费封装与消费指南
 - [ ] T5.4 跨端构建与 CI（macOS/Linux/Windows + sanitizers）

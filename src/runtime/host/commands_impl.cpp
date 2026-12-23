@@ -14,6 +14,7 @@
 #include "runtime/host/execution.h"
 #include "runtime/host/host_context.h"
 #include "runtime/js/registry.h"
+#include "thinking/export.h"
 
 namespace thinking::runtime {
 
@@ -581,6 +582,25 @@ std::expected<Json, Error> renameCommand(HostCommandContext &context, const Json
     return objectOf({{"ok", Json(true)}});
 }
 
+std::expected<Json, Error> exportCommand(HostCommandContext &context, const Json &args) {
+    const std::string sessionId = sessionArg(args);
+    if (sessionId.empty()) return std::unexpected(Error{"invalid_args", "session required"});
+    const std::string formatArg = stringArg(args, "format", "markdown");
+    ExportFormat format = ExportFormat::Markdown;
+    if (formatArg == "markdown" || formatArg == "md") {
+        format = ExportFormat::Markdown;
+    } else if (formatArg == "jsonl") {
+        format = ExportFormat::Jsonl;
+    } else {
+        return std::unexpected(Error{"invalid_args", "invalid export format"});
+    }
+    auto session = context.store->openReadOnly(sessionId);
+    if (!session) return std::unexpected(session.error());
+    auto content = exportTranscript(session->state(), sessionId, format);
+    if (!content) return std::unexpected(content.error());
+    return objectOf({{"content", Json(std::move(*content))}});
+}
+
 std::expected<Json, Error> compactCommand(HostCommandContext &context, const Json &args) {
     const std::string sessionId = sessionArg(args);
     if (sessionId.empty()) return std::unexpected(Error{"invalid_args", "session required"});
@@ -635,6 +655,7 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
     if (command.cmd == "setAccess") return setAccessCommand(context, args);
     if (command.cmd == "rename") return renameCommand(context, args);
     if (command.cmd == "compact") return compactCommand(context, args);
+    if (command.cmd == "export") return exportCommand(context, args);
     if (command.cmd == "invoke") {
         const std::string sessionId = sessionArg(args);
         std::string commandName = stringArg(args, "command");
@@ -661,7 +682,7 @@ std::expected<Json, Error> dispatchHostCommand(HostCommandContext &context,
         return invokeExtensionCommand(context, sessionId, commandName, callArgs);
     }
     if (command.cmd == "applyRegistry") return applyRegistryCommand(context, args);
-    if (command.cmd == "fork" || command.cmd == "export") {
+    if (command.cmd == "fork") {
         return std::unexpected(Error{"not_implemented", "command not implemented yet"});
     }
     return std::unexpected(Error{"unknown_command", "unknown command " + command.cmd});
