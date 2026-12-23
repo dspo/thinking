@@ -3,7 +3,7 @@
 
 业务/生产 C++ 代码禁止出现 try/catch/throw、裸 new/delete 与 reinterpret_cast；
 唯一允许位置是隔离边界目录：
-  `src/runtime/boundary/`、`src/kernel/boundary/`、`tui/boundary/`。
+  `src/runtime/boundary/`、`src/kernel/boundary/`。
 测试文件（tests/、*_test.cpp、selftest_*）允许用 throw 验证边界契约。
 
 扫描前剥离 C/C++ 注释与字符串字面量（含 raw string），避免误报 JS/JSON 文本。
@@ -15,11 +15,10 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCAN_DIRS = ("src", "tui")
+SCAN_DIRS = ("src",)
 ALLOW_PREFIXES = (
     "src/runtime/boundary/",
     "src/kernel/boundary/",
-    "tui/boundary/",
 )
 EXCLUDE_PARTS = {".git", "build", "node_modules", "third_party", "vcpkg_installed"}
 

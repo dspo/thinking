@@ -7,14 +7,14 @@
 ## 仓库边界
 
 - **Thinking = C++23 + QuickJS 的 durable agent kernel**（日志/状态机/任务树/效应/信号/扩展/视图协议）。
-- headless、**零 Qt / 零 Steer 依赖**；唯一 UI 依赖是 TUI 的 FTXUI（MIT），且 TUI 只消费公开 API / 视图协议，不写业务逻辑。
+- headless、**零 Qt / 零 Steer 依赖**、C++ 核心零 UI 依赖；TUI 是 `tui/` 下独立的 Bun + Ink（TS/React）视图进程，只经 stdio JSON 行宿主通道消费视图协议/发命令，不写业务逻辑。
 - 内核 `src/kernel/`：确定性状态机 + 存储，**零 QuickJS、零 libuv**。
 - 运行时 `src/runtime/`：可弃 QuickJS 求值池 + 效应执行器（fs/process/net/llm-stream/mcp）+ ExecutionWorld 围栏。
 - 扩展 `extensions/`：TS 编写（esbuild → JS bundle，内容寻址）。
 
 ## 技术红线
 
-- 所用技术栈皆为免费商用授权；禁 GPL v3 传染性风险（核心依赖 quickjs-ng / libuv / simdjson / xxhash / libcurl / FTXUI 皆 MIT/BSD 系）。
+- 所用技术栈皆为免费商用授权；禁 GPL v3 传染性风险（核心依赖 quickjs-ng / libuv / simdjson / xxhash / libcurl 皆 MIT/BSD 系；TUI 侧 Ink / React / marked / cli-highlight 均 MIT）。
 - 不得抄袭开源 / 闭源 / 商业项目。
 - **语义出处，非逐行移植**：机制与状态机的语义对齐参考实现的公开文档/行为，实现原创，不拷贝其源码。
 - **提及克制**：代码、注释与普通文档中不堆砌参考项目的名称；只在解释关键设计决策时可引用出处；项目 `README.md` 致意。
@@ -31,7 +31,7 @@
 ## 测试与门禁
 
 - 七条不变量与各阶段退出条件见 `docs/plan.md` §4、§5。
-- 构建：CMake ≥ 3.24 + Ninja + vcpkg（libuv / simdjson / xxhash / curl / sqlite3 等）；quickjs-ng 与 FTXUI 走 FetchContent 钉稳定版本。
+- 构建：CMake ≥ 3.24 + Ninja + vcpkg（libuv / simdjson / xxhash / curl / sqlite3 等）；quickjs-ng 走 FetchContent 钉稳定版本；TUI 侧用 Bun（`bun test` / `bun run tui/src/main.ts`）。
 - 交付前：`cmake --build build -j 8`、`ctest --output-on-failure`、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh` 全绿；sanitizer 构建绿。
 
 ## 工作方式

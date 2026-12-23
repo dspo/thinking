@@ -2,7 +2,7 @@
 
 > 本文件是从 `dspo/Steer.app` 的 `AGENTS.instructions.md` 裁剪而来的 C++ 规约事实源（去除 Qt/QML 部分）。
 > 所有 agent 编码、评审与提交前必须先遵守本文件；编码前先读 `.agents/skills/modern-cpp/SKILL.md`。
-> 第三方/外部依赖（FetchContent、vcpkg、QuickJS、FTXUI 等）不受本规约约束（经 SYSTEM include 隔离警告）。
+> 第三方/外部依赖（FetchContent、vcpkg、QuickJS 等）不受本规约约束（经 SYSTEM include 隔离警告）。TUI 为 Bun + Ink（TS），见 §3。
 
 ---
 
@@ -15,7 +15,7 @@
 - 严格警告（仅项目目标，经 `cmake/ThinkingStrictWarnings.cmake` 的 `thinking_enable_strict_warnings(<target>…)` 统一施加，第三方目标不施加）：
   - GCC/Clang：`-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align -Woverloaded-virtual -Wconversion -Wsign-conversion -Werror`
   - MSVC：`/W4 /permissive- /WX`
-- 所有第三方头文件目录（FetchContent、vcpkg、quickjs、FTXUI）对消费方必须标记为 `SYSTEM`，不得让第三方头文件警告污染项目门禁。
+- 所有第三方头文件目录（FetchContent、vcpkg、quickjs）对消费方必须标记为 `SYSTEM`，不得让第三方头文件警告污染项目门禁。
 - 门禁：项目自身源码在 `-std=c++23` 下零警告（`-Werror` 已启用）。
 
 **异常与 RTTI**：不关闭例外、不关闭 RTTI。项目业务逻辑不得用 C++ 异常做控制流；业务代码禁 `throw`/`try`/`catch`（隔离边界见 §2.4）。
@@ -32,7 +32,7 @@
 
 ### 1.4 门禁入口
 
-- `script/check-cpp-boundaries.py`：C++ 隔离边界守卫（§2.4），扫描 `src/`、`tui/` 的生产 C++，业务代码禁止 `try/catch/throw`、直接 `JS_*Opaque`、裸 `new/delete`、`reinterpret_cast`（隔离边界目录与测试除外）。
+- `script/check-cpp-boundaries.py`：C++ 隔离边界守卫（§2.4），扫描 `src/` 的生产 C++，业务代码禁止 `try/catch/throw`、直接 `JS_*Opaque`、裸 `new/delete`、`reinterpret_cast`（隔离边界目录与测试除外）。
 - `script/lint-cpp.sh`：面向变更文件执行 `clang-format --dry-run --Werror` 与 `clang-tidy -p build`（需 `build/compile_commands.json`）。工具自动发现 LLVM 22（Homebrew `llvm@22`、PATH、`/usr/lib/llvm-22`、`xcrun` 兜底），可用 `CLANG_FORMAT` / `CLANG_TIDY` 覆盖；`LINT_CPP_BASE=<rev>` 指定比较基线（缺省 `main`）。
 - 提交前：`cmake --build build -j 8`、`ctest --output-on-failure`、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh` 全绿。
 
@@ -76,18 +76,17 @@
 | BND-SYS | `src/runtime/boundary/system.{h,cpp}` | `try/catch` 包裹标准库/第三方可能抛异常构造（`std::thread`、`std::jthread`、`std::future::get` 等）；`std::system_error` 转换 | `std::expected<T, E>` 或 `bool` + 错误枚举 |
 | BND-FFI | `src/runtime/boundary/ffi.h`（及与 C/QuickJS/OS ABI 直接交接的适配器文件） | `reinterpret_cast` 到 C 缓冲/字符视图；与 FFI 生命周期绑定的裸 `new`/`delete`；`JS_*Opaque` / finalizer | RAII 句柄/回调/`std::expected`；文件或函数标注 `BND-FFI` |
 
-`script/check-cpp-boundaries.py` 会扫描 `src/`、`tui/` 下业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问、裸 `new/delete` 与 `reinterpret_cast` 在边界/测试之外重新出现。新增边界目录必须在本文与守卫脚本 `ALLOW_PREFIXES` 同时登记并写明理由。
+`script/check-cpp-boundaries.py` 会扫描 `src/` 下业务 C++ 代码，阻止 `try/catch/throw`、直接 `JS_*Opaque` 访问、裸 `new/delete` 与 `reinterpret_cast` 在边界/测试之外重新出现。新增边界目录必须在本文与守卫脚本 `ALLOW_PREFIXES` 同时登记并写明理由。
 
 ---
 
-## 3. TUI（FTXUI）
+## 3. TUI（Bun + Ink · TypeScript）
 
-- TUI 是视图协议的消费方与仓库内体验入口，**不含业务逻辑**：只做「渲染视图协议 + 发送命令」。
-- 依赖 FTXUI（MIT，FetchContent 钉稳定 tag，SYSTEM include）；独立目标 `thinking_tui`（`THINKING_BUILD_TUI`，顶层默认 ON、被消费时 OFF）。
-- **Stream Markdown 必做**：对话转录与助手输出要做增量（streaming）Markdown 渲染，不是纯文本。范围至少覆盖：标题、段落、强调/粗体/删除线、行内代码、围栏代码块（ANSI 语法高亮，未闭合围栏流式期间也要正确渲染）、有序/无序/嵌套/任务列表、引用块、链接、水平线、表格；流式增量到达时按稳定块解析、不整屏闪烁重排。数学公式/Mermaid 作为后续增强（可用终端友好的降级呈现）。
-- 其余界面仍保持轻量：Terminal 原生能力内做完整（面板、弹层、键位帮助、复制/选择、滚动窗口化）。
-
----
+- TUI 位于 `tui/`，是独立的 TypeScript/React 应用（Bun + Ink），**不链接 C++ runtime**：只经 stdio JSON 行宿主通道消费视图协议、发送命令；不含业务逻辑。
+- 业务/状态机在后端：`extensions/`（TS，运行在 QuickJS runtime 或测试垫片）与 C++ 内核/运行时；TUI 只复用纯视图状态机（如 `extensions/providers/opencode/login_ui.ts`）。
+- **Stream Markdown 必做**：增量（streaming）Markdown 渲染，不是纯文本。至少覆盖：标题、段落、强调/粗体/删除线、行内代码、围栏代码块（ANSI 语法高亮，未闭合围栏流式期间也要正确渲染）、有序/无序/嵌套/任务列表、引用块、链接、水平线、表格；流式增量按稳定块解析、节流合帧、不整屏闪烁重排。数学公式/Mermaid 作为后续增强。
+- 依赖（MIT）：`ink`、`react`、`marked`（或 markdown-it）、`cli-highlight`；Bun 用于运行与打包（`bun build --compile` 可选单文件）。
+- TS 侧类型检查 `bun run typecheck`、测试 `bun test` 必须绿；新增 TUI 依赖须为 MIT/BSD/Apache 系免费商用许可。
 
 ## 4. Agent 执行清单
 
@@ -95,5 +94,5 @@
 2. 可恢复错误是否用 `std::expected` / `std::optional` 处理，而非业务层 `try/catch`？
 3. 是否避免协程、`deducing this`、Modules、多重实现继承、非 const 引用参数、自定义运算符、宏常量？
 4. 例外是否收口在 §2.4 的隔离边界并在守卫脚本登记？
-5. 是否通过 `cmake --build build -j 8`、`ctest --output-on-failure`、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh`？
+5. 是否通过 `cmake --build build -j 8`、`ctest --output-on-failure`（C++）与 `bun test`、`bun run typecheck`（TS/TUI）、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh`？
 6. 新增命名是否遵守 `.clang-tidy` 的目标风格（类/结构 `CamelCase`、函数/变量 `camelBack`、成员 `m_`、常量 `kCamelCase`）？

@@ -6,14 +6,14 @@ C++23 + QuickJS 的 durable agent kernel。
 
 独立维护于本地仓 `~/projects/dspo/thinking`（GitHub 镜像 `dspo/thinking` 后续再建）。
 未来由宿主（如 `dspo/Qink` / Steer.app 的 Thinking sheet）以 C++ 库依赖引入；
-在此之前自带 CLI 与基于 [FTXUI](https://github.com/ArthurSonzogni/FTXUI) 的轻量 TUI 用于独立体验。
+在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，见 `docs/plan.md` §6）用于独立体验。
 
 - 计划与架构（唯一设计事实源）：[docs/plan.md](docs/plan.md)
 - 协作与工程规约：[AGENTS.md](AGENTS.md)
 
 ## 状态
 
-阶段 S1 之前（已移植：`runtime/textfile` hashline 文本读写套件；opencode 登录与认证集成 + TUI 登录交互状态机）。进度见 `docs/status.md`。
+阶段 S1 之前（已移植：`runtime/textfile` hashline 文本读写套件；opencode 登录与认证集成 + TUI 登录交互状态机）。
 
 ## 许可
 
