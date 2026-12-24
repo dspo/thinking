@@ -81,6 +81,10 @@ jobs:
       - name: Setup vcpkg
         shell: bash
         run: sh script/setup-vcpkg-ci.sh
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
       - name: Configure
         run: |
           cmake -S . -B "build-${{ matrix.san }}" -G Ninja \
