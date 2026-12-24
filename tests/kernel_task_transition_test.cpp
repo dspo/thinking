@@ -57,8 +57,8 @@ static void testTransitionTable() {
     const std::vector<std::string> statuses = {"pending",    "running", "waiting", "sleeping",
                                                "completing", "done",    "failed"};
     for (const auto &status : statuses) {
-        for (const std::string &type :
-             {"start", "wait", "sleep", "requeue", "completing", "done", "fail", "upgrade"}) {
+        for (const std::string &type : std::initializer_list<std::string>{
+                 "start", "wait", "sleep", "requeue", "completing", "done", "fail", "upgrade"}) {
             bool expected = false;
             if (type == "start") expected = status == "pending";
             if (type == "wait" || type == "sleep") expected = status == "running";

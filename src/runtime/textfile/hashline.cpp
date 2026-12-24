@@ -353,7 +353,7 @@ struct HeaderResult {
     while (i < t.size() && t[i] >= '0' && t[i] <= '9') ++i;
     if (i == 0 || i == t.size() || (t[i] != ':' && t[i] != '|')) return std::nullopt;
     std::size_t n = 0;
-    const auto *digits = t.begin();
+    const auto *digits = t.data();
     std::from_chars(digits, digits + i, n);
     return std::make_pair(n, t.substr(i + 1));
 }
@@ -504,7 +504,7 @@ std::expected<std::pair<std::size_t, std::string_view>, std::string> ParseLid(
     std::size_t end = 0;
     while (end < t.size() && t[end] >= '0' && t[end] <= '9') ++end;
     std::size_t n = 0;
-    const auto *digits = t.begin();
+    const auto *digits = t.data();
     const auto r = std::from_chars(digits, digits + end, n);
     if (r.ec != std::errc{} || std::cmp_not_equal(r.ptr - digits, end)) {
         return std::unexpected(std::format("line number overflow: \"{}\"", Clip(t, 40)));

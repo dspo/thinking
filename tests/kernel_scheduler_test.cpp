@@ -280,7 +280,7 @@ static void testWakeStateTruthTable() {
         auto wake = wakeState(state);
         check(!wake.active && wake.at && *wake.at == 300, "scheduler.wake.waiting_sleeping");
     }
-    for (const std::string &status : {"pending", "running"}) {
+    for (const std::string &status : std::initializer_list<std::string>{"pending", "running"}) {
         SessionState state;
         state.tasks.emplace("t-1-0", makeRecord("t-1-0", status));
         state.tasks.emplace("t-2-0", makeRecord("t-2-0", "sleeping", std::nullopt, 300));

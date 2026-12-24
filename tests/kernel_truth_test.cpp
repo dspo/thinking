@@ -95,7 +95,8 @@ static void testCompletingRecursion() {
         check(!wake.active && wake.at && *wake.at == 250, "truth.completing_idle_descendants");
     }
     // completing -> pending/running child -> active.
-    for (const std::string &childStatus : {"pending", "running"}) {
+    for (const std::string &childStatus :
+         std::initializer_list<std::string>{"pending", "running"}) {
         SessionState state;
         state.tasks.emplace("t-1-0", record("t-1-0", "completing"));
         state.tasks.emplace("t-2-0", record("t-2-0", childStatus, "t-1-0"));

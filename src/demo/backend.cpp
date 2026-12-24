@@ -13,6 +13,9 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 
 #include "instance_lock.h"
 #include "thinking/host.h"
@@ -132,6 +135,10 @@ struct TuiBackend::Impl {
     std::deque<AsyncTask> queue;
     bool worker_stop = false;
     std::thread worker;
+#if !defined(_WIN32)
+    pthread_t worker_pthread{};
+    bool worker_pthread_active = false;
+#endif
     std::string active_session;
     std::string active_inner_command;
 
@@ -227,7 +234,27 @@ struct TuiBackend::Impl {
             worker_stop = false;
             queue.clear();
         }
+#if defined(_WIN32)
         worker = std::thread([this] { workerLoop(); });
+#else
+        pthread_attr_t attr;
+        if (pthread_attr_init(&attr) == 0) {
+            // worker 线程同步执行 invoke 的 QuickJS step；ASan 下原生栈需求高于
+            // macOS 默认的 512KiB，与 Host runtime 线程同档放宽到 16MiB。
+            (void)pthread_attr_setstacksize(&attr, 16U << 20U);
+            worker_pthread_active = pthread_create(
+                                        &worker_pthread, &attr,
+                                        [](void *arg) -> void * {
+                                            static_cast<Impl *>(arg)->workerLoop();
+                                            return nullptr;
+                                        },
+                                        this) == 0;
+            pthread_attr_destroy(&attr);
+        }
+        if (!worker_pthread_active) {
+            worker = std::thread([this] { workerLoop(); });
+        }
+#endif
     }
 
     void stopWorker() {
@@ -240,6 +267,12 @@ struct TuiBackend::Impl {
         }
         worker_cv.notify_all();
         if (!session.empty()) spawnCancel(session);
+#if !defined(_WIN32)
+        if (worker_pthread_active) {
+            pthread_join(worker_pthread, nullptr);
+            worker_pthread_active = false;
+        }
+#endif
         if (worker.joinable()) worker.join();
         std::vector<std::thread> toJoin;
         {

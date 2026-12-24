@@ -569,7 +569,7 @@ std::vector<std::size_t> SeenLinesFromBody(const std::string_view body) {
         while (i < t.size() && t[i] >= '0' && t[i] <= '9') ++i;
         if (i == 0 || i == t.size()) continue;
         std::size_t first = 0;
-        const auto *digits = t.begin();
+        const auto *digits = t.data();
         std::from_chars(digits, digits + i, first);
         t = t.substr(i);
         std::size_t last = first;
@@ -578,7 +578,7 @@ std::vector<std::size_t> SeenLinesFromBody(const std::string_view body) {
             std::size_t j = 0;
             while (j < t.size() && t[j] >= '0' && t[j] <= '9') ++j;
             if (j == 0 || j == t.size()) continue;
-            const auto *tail_digits = t.begin();
+            const auto *tail_digits = t.data();
             std::from_chars(tail_digits, tail_digits + j, last);
             t = t.substr(j);
         }
