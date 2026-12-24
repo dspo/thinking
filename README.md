@@ -16,7 +16,7 @@
 
 ## 快速开始
 
-依赖：macOS/Linux（Windows 分支已备，CI 见 `.github/workflows/ci.yml`）、CMake ≥ 3.24、Ninja、vcpkg（`vcpkg.json` 声明 xxhash/curl/libuv/simdjson/sqlite3；QuickJS-ng v0.18.0 顶层独立构建时经 FetchContent 自举，作为依赖时由宿主提供 `QuickJS::qjs`；RTXUI v0.1.5 仅构建 demo TUI 时 FetchContent）、Bun（仅维护者构建内建扩展/TS 测试；消费方不需要）。
+依赖：macOS/Linux（CI 见 `.github/workflows/ci.yml`；Windows 分支代码暂保留但当前不纳入 CI/验证）、CMake ≥ 3.24、Ninja、vcpkg（`vcpkg.json` 声明 xxhash/curl/libuv/simdjson/sqlite3；QuickJS-ng v0.18.0 顶层独立构建时经 FetchContent 自举，作为依赖时由宿主提供 `QuickJS::qjs`；RTXUI v0.1.5 仅构建 demo TUI 时 FetchContent）、Bun（仅维护者构建内建扩展/TS 测试；消费方不需要）。
 
 ```sh
 # 配置 + 构建（使用本机 vcpkg 根）

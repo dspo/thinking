@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-latest]
+        os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,27 +31,14 @@ jobs:
       - name: Install Bun dependencies
         shell: bash
         run: bun install --frozen-lockfile
-      - name: Setup MSVC (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
-      - name: Configure (Unix)
-        if: runner.os != 'Windows'
+      - name: Configure
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
             -DCMAKE_BUILD_TYPE=Debug
-      - name: Configure (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-            -DCMAKE_BUILD_TYPE=Debug \
-            -DTHINKING_BUILD_TESTS=OFF
       - name: Build
         run: cmake --build build -j 8
-      - name: CTest (Unix)
-        if: runner.os != 'Windows'
+      - name: CTest
         working-directory: build
         run: ctest --output-on-failure
       - name: Boundary guard

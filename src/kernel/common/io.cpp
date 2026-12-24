@@ -194,11 +194,20 @@ std::expected<void, Error> writeAtomicFile(std::string_view path, std::string_vi
 }
 
 std::expected<std::string, Error> readWholeFile(std::string_view path) {
-    std::ifstream file(std::string(path), std::ios::binary);
+    std::ifstream file(std::string(path), std::ios::binary | std::ios::ate);
     if (!file)
         return std::unexpected(Error{"io_error", std::string("cannot read ") + std::string(path)});
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (!file.eof() && file.fail()) {
+    const std::streampos end = file.tellg();
+    if (end < 0) {
+        return std::unexpected(Error{"io_error", std::string("read failed ") + std::string(path)});
+    }
+    const auto size = static_cast<std::size_t>(end);
+    file.seekg(0, std::ios::beg);
+    std::string content(size, '\0');
+    if (size > 0) {
+        file.read(content.data(), static_cast<std::streamsize>(size));
+    }
+    if (!file) {
         return std::unexpected(Error{"io_error", std::string("read failed ") + std::string(path)});
     }
     return content;

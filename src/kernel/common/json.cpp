@@ -2,7 +2,6 @@
 
 #include <charconv>
 #include <cstdio>
-#include <format>
 #include <utility>
 
 namespace thinking::kernel {
@@ -10,19 +9,26 @@ namespace thinking::kernel {
 namespace {
 
 void appendEscaped(std::string &out, std::string_view text) {
+    static constexpr char kHex[] = "0123456789abcdef";
     out.push_back('"');
-    for (const char raw : text) {
+    std::size_t chunkStart = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char raw = text[i];
         const auto c = static_cast<unsigned char>(raw);
+        if (raw != '"' && raw != '\\' && c >= 0x20U) continue;
+        out.append(text.substr(chunkStart, i - chunkStart));
         if (raw == '"') {
             out += "\\\"";
         } else if (raw == '\\') {
             out += "\\\\";
-        } else if (c < 0x20U) {
-            out += std::format("\\u{:04x}", static_cast<unsigned int>(c));
         } else {
-            out.push_back(raw);
+            out += "\\u00";
+            out.push_back(kHex[c >> 4U]);
+            out.push_back(kHex[c & 0x0FU]);
         }
+        chunkStart = i + 1;
     }
+    out.append(text.substr(chunkStart));
     out.push_back('"');
 }
 

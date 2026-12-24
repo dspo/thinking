@@ -53,15 +53,7 @@ std::expected<std::vector<SegmentFile>, Error> listSegments(const std::filesyste
 }
 
 std::expected<std::string, Error> readSegment(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-        return std::unexpected(Error{"io_error", "cannot open segment " + path.string()});
-    }
-    std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (!file.eof() && file.fail()) {
-        return std::unexpected(Error{"io_error", "read segment failed " + path.string()});
-    }
-    return content;
+    return readWholeFile(path.string());
 }
 
 }  // namespace

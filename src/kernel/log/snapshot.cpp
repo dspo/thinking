@@ -74,15 +74,15 @@ std::expected<SnapshotData, Error> decodeSnapshot(const LogHeader &header, std::
         !stateJson->isObject()) {
         return std::unexpected(Error{"snapshot_mismatch", "snapshot envelope invalid"});
     }
+    const std::string expectedHash = xxh3_hex(canonical(*stateJson));
+    if (hash->asString() != expectedHash) {
+        return std::unexpected(Error{"snapshot_mismatch", "snapshot stateHash mismatch"});
+    }
     auto state = stateFromJson(*stateJson);
     if (!state) return std::unexpected(Error{"snapshot_mismatch", "snapshot state invalid"});
     const std::uint64_t seqValue = static_cast<std::uint64_t>(seq->asInt());
     if (state->seq != seqValue) {
         return std::unexpected(Error{"snapshot_mismatch", "snapshot seq mismatch"});
-    }
-    const std::string expectedHash = stateHash(*state);
-    if (hash->asString() != expectedHash) {
-        return std::unexpected(Error{"snapshot_mismatch", "snapshot stateHash mismatch"});
     }
     return SnapshotData{seqValue, expectedHash, std::move(*state)};
 }

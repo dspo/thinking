@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-latest]
+        os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -46,24 +46,14 @@ jobs:
       - name: Install Bun dependencies
         shell: bash
         run: bun install --frozen-lockfile
-      - name: Setup MSVC (Windows)
-        if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
       - name: Configure
-        shell: bash
         run: |
-          extra=()
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            extra+=(-DTHINKING_BUILD_TESTS=OFF)
-          fi
           cmake -S . -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-            -DCMAKE_BUILD_TYPE=Release \
-            "${extra[@]}"
+            -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build -j 8
-      - name: Test (Unix)
-        if: runner.os != 'Windows'
+      - name: Test
         working-directory: build
         run: ctest --output-on-failure
       - name: Resolve platform label

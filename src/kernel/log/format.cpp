@@ -66,14 +66,31 @@ std::expected<std::string, Error> encodeCommitLine(std::uint64_t seq, std::int64
     if (!ops.isArray()) {
         return std::unexpected(Error{"invalid_op", "ops must be an array"});
     }
-    const Json crcInput =
-        objectOf({{"seq", Json(static_cast<std::int64_t>(seq))}, {"ts", Json(ts)}, {"ops", ops}});
-    const Json line = objectOf({{"kind", Json("commit")},
-                                {"seq", Json(static_cast<std::int64_t>(seq))},
-                                {"ts", Json(ts)},
-                                {"ops", ops},
-                                {"crc", Json(xxh3_hex(canonical(crcInput)))}});
-    return canonical(line);
+    const std::string opsText = canonical(ops);
+    const std::string seqText = std::to_string(static_cast<std::int64_t>(seq));
+    const std::string tsText = std::to_string(ts);
+    std::string crcInput;
+    crcInput.reserve(opsText.size() + seqText.size() + tsText.size() + 32);
+    crcInput += "{\"ops\":";
+    crcInput += opsText;
+    crcInput += ",\"seq\":";
+    crcInput += seqText;
+    crcInput += ",\"ts\":";
+    crcInput += tsText;
+    crcInput.push_back('}');
+    const std::string crc = xxh3_hex(crcInput);
+    std::string line;
+    line.reserve(opsText.size() + seqText.size() + tsText.size() + crc.size() + 64);
+    line += "{\"crc\":\"";
+    line += crc;
+    line += "\",\"kind\":\"commit\",\"ops\":";
+    line += opsText;
+    line += ",\"seq\":";
+    line += seqText;
+    line += ",\"ts\":";
+    line += tsText;
+    line.push_back('}');
+    return line;
 }
 
 std::expected<LogCommit, Error> decodeCommitLine(std::string_view line) {
@@ -99,12 +116,22 @@ std::expected<LogCommit, Error> decodeCommitLine(std::string_view line) {
     }
     const std::int64_t seqValue = seq->asInt();
     const std::int64_t tsValue = ts->asInt();
-    const Json crcInput = objectOf({{"seq", Json(seqValue)}, {"ts", Json(tsValue)}, {"ops", *ops}});
-    const std::string expected = xxh3_hex(canonical(crcInput));
-    if (crc->asString() != expected) {
+    const std::string opsText = canonical(*ops);
+    const std::string seqText = std::to_string(seqValue);
+    const std::string tsText = std::to_string(tsValue);
+    std::string crcInput;
+    crcInput.reserve(opsText.size() + seqText.size() + tsText.size() + 32);
+    crcInput += "{\"ops\":";
+    crcInput += opsText;
+    crcInput += ",\"seq\":";
+    crcInput += seqText;
+    crcInput += ",\"ts\":";
+    crcInput += tsText;
+    crcInput.push_back('}');
+    if (crc->asString() != xxh3_hex(crcInput)) {
         return std::unexpected(Error{"log_corrupt", "commit crc mismatch"});
     }
-    return LogCommit{static_cast<std::uint64_t>(seqValue), tsValue, *ops, std::string(line)};
+    return LogCommit{static_cast<std::uint64_t>(seqValue), tsValue, *ops, {}};
 }
 
 }  // namespace thinking::kernel
