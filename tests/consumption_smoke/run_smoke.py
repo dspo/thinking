@@ -44,6 +44,9 @@ def main() -> int:
         candidate = build / "_deps" / "quickjs_ng-src"
         if candidate.is_dir():
             qjs_source = str(candidate)
+    vcpkg_installed = cache_value(cache_text, "VCPKG_INSTALLED_DIR")
+    vcpkg_triplet = cache_value(cache_text, "VCPKG_TARGET_TRIPLET")
+    curl_dir = cache_value(cache_text, "CURL_DIR")
     qjs_library = None
     for candidate in sorted(build.rglob("libqjs.a")):
         if "consumption_smoke_work" not in candidate.parts:
@@ -92,6 +95,9 @@ def main() -> int:
         return 1
 
     smoke_build = work / "build"
+    prefix_paths = [str(prefix)]
+    if vcpkg_installed and vcpkg_triplet:
+        prefix_paths.append(str(Path(vcpkg_installed) / vcpkg_triplet))
     configure = [
         "cmake",
         "-S",
@@ -100,7 +106,7 @@ def main() -> int:
         str(smoke_build),
         "-G",
         generator,
-        f"-DCMAKE_PREFIX_PATH={prefix}",
+        f"-DCMAKE_PREFIX_PATH={';'.join(prefix_paths)}",
         f"-DTHINKING_SMOKE_QUICKJS_LIBRARY={qjs_library}",
         f"-DTHINKING_SMOKE_QUICKJS_INCLUDE_DIR={qjs_source}",
     ]
@@ -108,6 +114,8 @@ def main() -> int:
         configure.append(f"-DCMAKE_TOOLCHAIN_FILE={toolchain}")
     if xxhash_dir:
         configure.append(f"-DxxHash_DIR={xxhash_dir}")
+    if curl_dir:
+        configure.append(f"-DCURL_DIR={curl_dir}")
     run(configure)
     run(["cmake", "--build", str(smoke_build), "-j", "8"])
 
