@@ -19,6 +19,7 @@
 #include "runtime/llm/anthropic.h"
 #include "runtime/llm/sse_parser.h"
 #include "runtime/llm/stream.h"
+#include "support/timeout.h"
 
 using thinking::kernel::Json;
 using thinking::kernel::objectOf;
@@ -251,7 +252,7 @@ private:
                         "content_block_delta",
                         R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"A"}})"));
             const auto deadline =
-                std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+                std::chrono::steady_clock::now() + thinking::test::scaledTimeout(1000);
             while (!stop.load() && std::chrono::steady_clock::now() < deadline) sleepMs(10);
         } else {
             sendAll(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");

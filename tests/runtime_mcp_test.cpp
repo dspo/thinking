@@ -23,6 +23,7 @@
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "kernel/task/step.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -484,7 +485,7 @@ static std::string runDirectTool(Host &host, const std::string &root, const std:
             objectOf({{"callId", Json(callId)}, {"name", Json(name)}, {"args", args}});
         if (!session->commit({Op{create}})) return "";
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(8000);
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 10);
         if (!events) break;
@@ -618,7 +619,7 @@ int main() {
         objectOf(
             {{"session", Json(sessionId)}, {"text", Json("use mcp")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "mcp.send_input");
-    check(pollIdle(*host, sessionId, std::chrono::milliseconds(8000)), "mcp.generation_idle");
+    check(pollIdle(*host, sessionId, thinking::test::scaledTimeout(8000)), "mcp.generation_idle");
 
     const auto bodies = llm.bodies();
     check(bodies.size() == 2, "mcp.two_llm_requests");

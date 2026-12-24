@@ -20,6 +20,7 @@
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "kernel/signal/sha256.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -439,7 +440,7 @@ static void testReadOnlyAskAutoAllows(MockSseServer &server) {
         objectOf(
             {{"session", Json(sessionId)}, {"text", Json("read")}, {"mode", Json("prompt")}})});
     check(input.has_value() && input->find("queued")->asBool(), "approvals.read_send_input");
-    check(pollUntil(*host, true, std::chrono::milliseconds(5000)), "approvals.read_idle");
+    check(pollUntil(*host, true, thinking::test::scaledTimeout(5000)), "approvals.read_idle");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
     check(ro.has_value(), "approvals.read_reopen");
@@ -490,7 +491,7 @@ static void testWriteAskAllowAcrossRestart(MockSseServer &server) {
                                                             {"mode", Json("prompt")}})});
         check(input.has_value(), "approvals.allow_send_input");
         Json gateEvent;
-        check(pollUntil(*host, false, std::chrono::milliseconds(5000), &gateEvent),
+        check(pollUntil(*host, false, thinking::test::scaledTimeout(5000), &gateEvent),
               "approvals.allow_pending_gate_committed");
         const Json gate = pendingGateFromEvent(gateEvent);
         key = gate.isObject() && gate.find("key") != nullptr ? gate.find("key")->asString() : "";
@@ -540,7 +541,7 @@ static void testWriteAskAllowAcrossRestart(MockSseServer &server) {
         5, "approval",
         objectOf({{"session", Json(sessionId)}, {"key", Json(key)}, {"decision", Json("allow")}})});
     check(approved.has_value() && approved->find("ok")->asBool(), "approvals.allow_command");
-    check(pollUntil(*host, true, std::chrono::milliseconds(5000)),
+    check(pollUntil(*host, true, thinking::test::scaledTimeout(5000)),
           "approvals.allow_resumes_and_finishes");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
@@ -597,7 +598,7 @@ static void testWriteAskDeny(MockSseServer &server) {
             {{"session", Json(sessionId)}, {"text", Json("deny")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "approvals.deny_send_input");
     Json gateEvent;
-    check(pollUntil(*host, false, std::chrono::milliseconds(5000), &gateEvent),
+    check(pollUntil(*host, false, thinking::test::scaledTimeout(5000), &gateEvent),
           "approvals.deny_pending_gate");
     const Json gate = pendingGateFromEvent(gateEvent);
     const std::string key =
@@ -607,7 +608,7 @@ static void testWriteAskDeny(MockSseServer &server) {
         4, "approval",
         objectOf({{"session", Json(sessionId)}, {"key", Json(key)}, {"decision", Json("deny")}})});
     check(denied.has_value() && denied->find("ok")->asBool(), "approvals.deny_command");
-    check(pollUntil(*host, true, std::chrono::milliseconds(5000)),
+    check(pollUntil(*host, true, thinking::test::scaledTimeout(5000)),
           "approvals.deny_finishes_with_tool_error");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
@@ -650,7 +651,7 @@ static void testAutoModeSkipsGate(MockSseServer &server) {
         objectOf(
             {{"session", Json(sessionId)}, {"text", Json("auto")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "approvals.auto_send_input");
-    check(pollUntil(*host, true, std::chrono::milliseconds(5000)),
+    check(pollUntil(*host, true, thinking::test::scaledTimeout(5000)),
           "approvals.auto_finishes_without_gate");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);

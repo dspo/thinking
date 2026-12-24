@@ -12,6 +12,7 @@
 #include "kernel/log/open.h"
 #include "kernel/task/step.h"
 #include "runtime/textfile/hashline.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -119,7 +120,7 @@ static ToolRunResult runTool(Host &host, const std::string &root, const std::str
             return result;
         }
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(8000);
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 10);
         if (events) {

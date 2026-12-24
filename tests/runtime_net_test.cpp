@@ -17,6 +17,7 @@
 #include "kernel/common/json.h"
 #include "runtime/effect/net_provider.h"
 #include "runtime/net/curl_multi_loop.h"
+#include "support/timeout.h"
 
 using thinking::kernel::Json;
 using thinking::kernel::objectOf;
@@ -173,7 +174,8 @@ private:
                         "chain");
         }
         if (path == "/slow") {
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+            const auto deadline =
+                std::chrono::steady_clock::now() + thinking::test::scaledTimeout(400);
             while (!stop.load() && std::chrono::steady_clock::now() < deadline) sleepMs(10);
             return make(200, "OK", "", "slow-done");
         }

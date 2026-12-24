@@ -10,6 +10,7 @@
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
 #include "kernel/task/step.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -109,7 +110,7 @@ static ToolRunResult runTool(Host &host, const std::string &root, const std::str
             return result;
         }
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(10000);
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 10);
         if (!events) break;

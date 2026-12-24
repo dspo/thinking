@@ -19,6 +19,7 @@
 #include "kernel/common/hash.h"
 #include "kernel/common/io.h"
 #include "kernel/common/json.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -324,7 +325,7 @@ static void runPrompt(Host &host, const std::string &sessionId, const std::strin
         10, "sendInput",
         objectOf({{"session", Json(sessionId)}, {"text", Json(text)}, {"mode", Json("prompt")}})});
     check(input.has_value(), (tag + ".send_input").c_str());
-    check(pollIdle(host, std::chrono::milliseconds(10000)), (tag + ".idle").c_str());
+    check(pollIdle(host, thinking::test::scaledTimeout(10000)), (tag + ".idle").c_str());
 }
 
 static Json docOf(const thinking::kernel::SessionState &state, const std::string &name) {
@@ -515,7 +516,8 @@ int main() {
                                                                 {"mode", Json("prompt")}})});
     check(compactInput.has_value(), "recipe.compact.send_input");
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8000);
+        const auto deadline =
+            std::chrono::steady_clock::now() + thinking::test::scaledTimeout(8000);
         bool done = false;
         while (std::chrono::steady_clock::now() < deadline) {
             SessionStore peek(root);

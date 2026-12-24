@@ -22,6 +22,7 @@
 #include "kernel/log/open.h"
 #include "kernel/signal/sha256.h"
 #include "kernel/task/step.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -333,7 +334,7 @@ static bool sendPrompt(Host &host, const std::string &sessionId, const std::stri
         2, "sendInput",
         objectOf({{"session", Json(sessionId)}, {"text", Json(text)}, {"mode", Json("prompt")}})});
     if (!input) return false;
-    return pollIdle(host, sessionId, std::chrono::milliseconds(8000));
+    return pollIdle(host, sessionId, thinking::test::scaledTimeout(8000));
 }
 
 static std::expected<thinking::kernel::Session, thinking::kernel::Error> openWritableRetry(
@@ -373,7 +374,7 @@ static DirectResult runDirectTool(Host &host, const std::string &root, const std
             objectOf({{"callId", Json(callId)}, {"name", Json(name)}, {"args", Json::object()}});
         if (!session->commit({Op{create}})) return result;
     }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(8000);
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 10);
         if (!events) break;

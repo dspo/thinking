@@ -458,7 +458,7 @@ static void childPromptUntilGate(const std::string &root, const std::string &ses
         objectOf({{"session", Json(sessionId)}, {"text", Json(text)}, {"mode", Json("prompt")}})});
     if (!view || !input) ::_exit(4);
     SessionStore store(root);
-    const bool found = waitUntil(std::chrono::milliseconds(9000), [&] {
+    const bool found = waitUntil(thinking::test::scaledTimeout(9000), [&] {
         auto ro = store.openReadOnly(sessionId);
         if (!ro) return false;
         const auto it = ro->state().docs.find("live");

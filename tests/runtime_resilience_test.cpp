@@ -19,6 +19,7 @@
 
 #include "kernel/common/io.h"
 #include "kernel/common/json.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -454,7 +455,7 @@ static std::string runOne(const std::string &tag, MockSseServer &server, const s
         3, "sendInput",
         objectOf({{"session", Json(sessionId)}, {"text", Json(title)}, {"mode", Json("prompt")}})});
     check(input.has_value(), (tag + ".send_input").c_str());
-    check(pollLiveIdle(*host, std::chrono::milliseconds(12000)), (tag + ".idle").c_str());
+    check(pollLiveIdle(*host, thinking::test::scaledTimeout(12000)), (tag + ".idle").c_str());
     check(host->shutdown().has_value(), (tag + ".shutdown").c_str());
     return sessionId;
 }

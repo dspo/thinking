@@ -14,6 +14,7 @@
 #include "kernel/log/open.h"
 #include "kernel/view/messages.h"
 #include "kernel/view/view.h"
+#include "support/timeout.h"
 #include "thinking/session.h"
 
 using thinking::kernel::canonical;
@@ -113,7 +114,7 @@ int main() {
     bool secondWriterChecked = false;
     bool sawConcurrentBusy = false;
     const auto start = std::chrono::steady_clock::now();
-    const auto deadline = start + std::chrono::seconds(20);
+    const auto deadline = start + thinking::test::scaledTimeout(20000);
     int snapshotsChecked = 0;
     while (std::chrono::steady_clock::now() < deadline) {
         if (!secondWriterChecked && writerOpened.load()) {

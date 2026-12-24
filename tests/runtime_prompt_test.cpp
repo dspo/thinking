@@ -20,6 +20,7 @@
 #include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/signal/sha256.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 #include "thinking/session.h"
 
@@ -403,7 +404,7 @@ static void testPromptAssemblyAndDeterminism(MockSseServer &server) {
                                                             {"text", Json("hello prompt")},
                                                             {"mode", Json("prompt")}})});
         check(input.has_value(), "prompt.send_input");
-        check(pollLiveIdle(*host, std::chrono::milliseconds(8000)), "prompt.finishes_idle");
+        check(pollLiveIdle(*host, thinking::test::scaledTimeout(8000)), "prompt.finishes_idle");
         auto ro = store.openReadOnly(sessionId);
         if (ro) {
             const auto &state = ro->state();
@@ -564,7 +565,7 @@ static void testTruncationAndEmptySections(MockSseServer &server) {
                                                      {"mode", Json("prompt")}})})
                   .has_value(),
               "prompt.trunc_send");
-        check(pollLiveIdle(*host, std::chrono::milliseconds(8000)), "prompt.trunc_idle");
+        check(pollLiveIdle(*host, thinking::test::scaledTimeout(8000)), "prompt.trunc_idle");
         check(host->shutdown().has_value(), "prompt.trunc_shutdown");
     }
     const auto bodies = server.bodies("/v1/prompt");
@@ -594,7 +595,7 @@ static void testTruncationAndEmptySections(MockSseServer &server) {
                                                      {"mode", Json("prompt")}})})
                   .has_value(),
               "prompt.empty_send");
-        check(pollLiveIdle(*host, std::chrono::milliseconds(8000)), "prompt.empty_idle");
+        check(pollLiveIdle(*host, thinking::test::scaledTimeout(8000)), "prompt.empty_idle");
         SessionStore store(root);
         auto ro = store.openReadOnly(sessionId);
         if (ro) {
@@ -709,7 +710,7 @@ static void testToolDelta(MockSseServer &server) {
             {{"session", Json(sessionId)}, {"text", Json("delta")}, {"mode", Json("prompt")}})});
     check(input.has_value(), "prompt.delta_send");
     std::string key;
-    check(pollGate(*host, key, std::chrono::milliseconds(5000)), "prompt.delta_gate_pending");
+    check(pollGate(*host, key, thinking::test::scaledTimeout(5000)), "prompt.delta_gate_pending");
     auto applied = host->submit(CommandEnvelope{
         4, "applyRegistry",
         objectOf({{"extensionsDir", Json(ext2)}, {"builtinsBundlePath", Json(manifestPath())}})});
@@ -719,7 +720,7 @@ static void testToolDelta(MockSseServer &server) {
         5, "approval",
         objectOf({{"session", Json(sessionId)}, {"key", Json(key)}, {"decision", Json("allow")}})});
     check(approved.has_value(), "prompt.delta_approve");
-    check(pollLiveIdle(*host, std::chrono::milliseconds(8000)), "prompt.delta_finishes_idle");
+    check(pollLiveIdle(*host, thinking::test::scaledTimeout(8000)), "prompt.delta_finishes_idle");
     SessionStore store(root);
     auto ro = store.openReadOnly(sessionId);
     if (ro) {
@@ -828,7 +829,7 @@ static void testCompactionReinjectionOnce(MockSseServer &server) {
     auto host = makeHost(root);
     if (!host) return;
     bool done = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(8000);
+    const auto deadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(8000);
     while (std::chrono::steady_clock::now() < deadline) {
         SessionStore peek(root);
         auto ro = peek.openReadOnly(sessionId);

@@ -168,9 +168,10 @@ static Json waitTask(Host &host, const std::string &root, const std::string &ses
     return result.taskDone || result.taskFailed ? Json::object() : Json(nullptr);
 }
 
-static ToolRunResult runTool(Host &host, const std::string &root, const std::string &sessionId,
-                             const std::string &callId, const std::string &name, const Json &args,
-                             std::chrono::milliseconds timeout = std::chrono::milliseconds(10000)) {
+static ToolRunResult runTool(
+    Host &host, const std::string &root, const std::string &sessionId, const std::string &callId,
+    const std::string &name, const Json &args,
+    std::chrono::milliseconds timeout = thinking::test::scaledTimeout(10000)) {
     (void)waitTask;
     ToolRunResult result;
     const std::string tid = createToolTask(root, sessionId, callId, name, args);
@@ -391,7 +392,7 @@ int main() {
     // 2) 超时：挂死脚本在显式短超时后终止。
     auto timeout = runTool(*host, root, sessionId, "cm-timeout", "codemode",
                            objectOf({{"code", Json("while (true) {}")}, {"timeoutMs", Json(120)}}),
-                           std::chrono::milliseconds(5000));
+                           thinking::test::scaledTimeout(5000));
     check(timeout.isError && timeout.taskDone && timeout.contentText.contains("timeout") &&
               timeout.elapsed < std::chrono::milliseconds(2000),
           "codemode.timeout_hung_script");
@@ -401,7 +402,7 @@ int main() {
         const std::string cancelSession = createSession(*host, work);
         const std::string tid = createToolTask(root, cancelSession, "cm-cancel", "codemode",
                                                objectOf({{"code", Json("while (true) {}")}}));
-        check(waitTaskRunning(root, cancelSession, tid, std::chrono::seconds(2)),
+        check(waitTaskRunning(root, cancelSession, tid, thinking::test::scaledTimeout(2000)),
               "codemode.cancel_script_running");
         const auto start = std::chrono::steady_clock::now();
         auto aborted =
@@ -439,9 +440,10 @@ int main() {
             "return r.output;";
         const std::string tid = createToolTask(root, cancelSession, "cm-bash-cancel", "codemode",
                                                objectOf({{"code", Json(code)}}));
-        check(waitTaskRunning(root, cancelSession, tid, std::chrono::seconds(2)),
+        check(waitTaskRunning(root, cancelSession, tid, thinking::test::scaledTimeout(2000)),
               "codemode.cancel_bash_running");
-        const auto markerDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        const auto markerDeadline =
+            std::chrono::steady_clock::now() + thinking::test::scaledTimeout(3000);
         while (!std::filesystem::exists(started) &&
                std::chrono::steady_clock::now() < markerDeadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -476,8 +478,8 @@ int main() {
         const std::string tid = createRunningTaskWithEffects(root, replaySession, "cm-replay", args,
                                                              std::move(effects));
         check(!tid.empty(), "codemode.replay_setup");
-        Json final =
-            waitTask(*host, root, replaySession, tid, "cm-replay", std::chrono::milliseconds(5000));
+        Json final = waitTask(*host, root, replaySession, tid, "cm-replay",
+                              thinking::test::scaledTimeout(5000));
         SessionStore checkStore(root);
         auto ro = checkStore.openReadOnly(replaySession);
         std::string content;
@@ -523,7 +525,8 @@ int main() {
         const std::string tid =
             createRunningTaskWithEffects(root, divSession, "cm-diverge", args, std::move(effects));
         check(!tid.empty(), "codemode.diverge_setup");
-        (void)waitTask(*host, root, divSession, tid, "cm-diverge", std::chrono::milliseconds(5000));
+        (void)waitTask(*host, root, divSession, tid, "cm-diverge",
+                       thinking::test::scaledTimeout(5000));
         SessionStore checkStore(root);
         auto ro = checkStore.openReadOnly(divSession);
         bool sawDiverged = false;
@@ -569,7 +572,7 @@ int main() {
                                                              std::move(effects));
         check(!tid.empty(), "codemode.uncertain_setup");
         (void)waitTask(*host, root, uncSession, tid, "cm-uncertain",
-                       std::chrono::milliseconds(5000));
+                       thinking::test::scaledTimeout(5000));
         SessionStore checkStore(root);
         auto ro = checkStore.openReadOnly(uncSession);
         std::string content;
