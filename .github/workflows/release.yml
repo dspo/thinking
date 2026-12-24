@@ -46,6 +46,9 @@ jobs:
       - name: Install Bun dependencies
         shell: bash
         run: bun install --frozen-lockfile
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
       - name: Configure
         shell: bash
         run: |

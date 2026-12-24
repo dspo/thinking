@@ -1,6 +1,6 @@
 build/
 build-*/
-sessions/
+/sessions/
 node_modules/
 *.local
 .DS_Store

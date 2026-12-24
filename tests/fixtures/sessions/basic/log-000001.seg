@@ -1,0 +1,2 @@
+{"crc":"f8b99ca3beefe74e","kind":"commit","ops":[{"name":"meta","op":"doc","v":1,"value":{"accessMode":"full","approvalMode":"auto","createdAt":1798053388907,"cwd":"/tmp","sessionId":"01a2a455-626b-7de5-9348-3bcce1095da6","title":"Fixture Session","writableRoots":["/tmp"]}}],"seq":1,"ts":1798053388908}
+{"crc":"4745552f636821c1","kind":"commit","ops":[{"name":"agent","op":"doc","v":1,"value":{"effort":"medium","extensions":[],"model":"mock-model","provider":"mock"}}],"seq":2,"ts":1798053388908}

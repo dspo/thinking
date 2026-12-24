@@ -8,14 +8,17 @@
 
 #include "runtime/crypto/backend.h"
 
-#if defined(__APPLE__)
-#include <CommonCrypto/CommonDigest.h>
-#elif defined(_WIN32)
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <bcrypt.h>
 #include <windows.h>
+#endif
+
+#if defined(__APPLE__)
+#include <CommonCrypto/CommonDigest.h>
+#elif defined(_WIN32)
+#include <bcrypt.h>
 #endif
 
 #include "kernel/signal/sha256.h"

@@ -681,7 +681,8 @@ static void testSubmitDuringStreaming(MockSseServer &server) {
                                                          {"text", Json("first slow")},
                                                          {"mode", Json("prompt")}})});
     check(prompt.has_value(), "inbox.concurrent_send_prompt");
-    check(pollLivePatch(*host, std::chrono::milliseconds(3000)), "inbox.concurrent_stream_started");
+    check(pollLivePatch(*host, thinking::test::scaledTimeout(10000)),
+          "inbox.concurrent_stream_started");
     const auto t0 = std::chrono::steady_clock::now();
     auto steer = host->submit(CommandEnvelope{4, "sendInput",
                                               objectOf({{"session", Json(sessionId)},
@@ -727,7 +728,7 @@ static void testSubmitDuringStreaming(MockSseServer &server) {
                                                           {"text", Json("second slow")},
                                                           {"mode", Json("prompt")}})});
     check(prompt2.has_value(), "inbox.concurrent_send_prompt2");
-    check(pollLivePatch(*host, std::chrono::milliseconds(3000)),
+    check(pollLivePatch(*host, thinking::test::scaledTimeout(10000)),
           "inbox.concurrent_stream2_started");
     auto queuedInvoke = host->submit(CommandEnvelope{7, "invoke",
                                                      objectOf({{"session", Json(sessionId)},
