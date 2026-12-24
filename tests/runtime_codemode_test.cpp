@@ -13,6 +13,7 @@
 #include "kernel/log/open.h"
 #include "kernel/signal/sha256.h"
 #include "kernel/task/step.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -410,8 +411,9 @@ int main() {
         check(aborted.has_value() && aborted->find("aborted")->asBool() &&
                   elapsed < std::chrono::milliseconds(1000),
               "codemode.cancel_script_quick");
-        check(waitTaskStatus(root, cancelSession, tid, "failed", std::chrono::milliseconds(500)),
-              "codemode.cancel_script_task_failed");
+        check(
+            waitTaskStatus(root, cancelSession, tid, "failed", thinking::test::scaledTimeout(500)),
+            "codemode.cancel_script_task_failed");
         SessionStore checkStore(root);
         auto ro = checkStore.openReadOnly(cancelSession);
         bool taskAborted = false;
