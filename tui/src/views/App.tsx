@@ -8,9 +8,9 @@ import {
   clearPendingGate,
   closeLogin,
   closeSubagent,
+  activeModelKey,
   createInitialState,
   isBusy,
-  modelLabel,
   pendingGate,
   setPane,
   togglePane,
@@ -18,6 +18,7 @@ import {
 } from "../store.ts";
 import type { HostClient, SubmitResponse } from "../ffi.ts";
 import type { LoginCommand } from "../../../extensions/providers/opencode/login_ui.ts";
+import { providerForRoute, resolveModelArg } from "../models.ts";
 import {
   exportFileName,
   parseSlashCommand,
@@ -28,6 +29,7 @@ import { Composer } from "./Composer.tsx";
 import { HelpOverlay } from "./HelpOverlay.tsx";
 import { InspectPanel } from "./InspectPanel.tsx";
 import { LoginCard } from "./LoginCard.tsx";
+import { ModelPicker } from "./ModelPicker.tsx";
 import { QueuePanel } from "./QueuePanel.tsx";
 import { SessionList } from "./SessionList.tsx";
 import { StatusBar } from "./StatusBar.tsx";
@@ -73,8 +75,13 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
   const [state, setState] = useState<TuiState>(createInitialState);
   const [toast, setToast] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
+  const [modelPicker, setModelPicker] = useState<{ open: boolean; filter: string }>({
+    open: false,
+    filter: "",
+  });
   const nextId = useRef(1);
   const pollBusy = useRef(false);
+  const catalogInflight = useRef<Set<string>>(new Set());
   const { exit } = useApp();
 
   const runCommand = useCallback(
@@ -98,11 +105,26 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
     [client],
   );
 
-  const openSession = useCallback(
+  const requestCatalog = useCallback(
     (sessionId: string) => {
-      runCommand("openView", { session: sessionId });
+      if (sessionId === "" || catalogInflight.current.has(sessionId)) return;
+      catalogInflight.current.add(sessionId);
+      const response = runCommand("invoke", {
+        session: sessionId,
+        command: "catalog",
+        args: {},
+      });
+      if (response?.ok !== true) catalogInflight.current.delete(sessionId);
     },
     [runCommand],
+  );
+
+  const openSession = useCallback(
+    (sessionId: string) => {
+      const response = runCommand("openView", { session: sessionId });
+      if (response?.ok === true) requestCatalog(sessionId);
+    },
+    [requestCatalog, runCommand],
   );
 
   const createSession = useCallback(() => {
@@ -134,6 +156,12 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
       try {
         const events = client.poll(64, 0);
         if (events.length > 0) {
+          for (const event of events) {
+            if (event.type === "event" && event.name === "models") {
+              const sid = typeof event.session === "string" ? event.session : "";
+              if (sid !== "") catalogInflight.current.delete(sid);
+            }
+          }
           setState((prev) => events.reduce(applyEvent, prev));
         }
       } catch (error) {
@@ -182,6 +210,47 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
     [runCommand, state.activeSessionId],
   );
 
+  const selectModel = useCallback(
+    (routeKey: string, providerHint?: string) => {
+      const session = state.activeSessionId;
+      if (session === null) return;
+      const resolvedProvider =
+        providerHint !== undefined && providerHint !== ""
+          ? providerHint
+          : providerForRoute(state.models, routeKey);
+      const args: Record<string, unknown> = { session, model: routeKey };
+      if (resolvedProvider !== "") args.provider = resolvedProvider;
+      const response = runCommand("setModel", args);
+      if (response?.ok === true) {
+        setModelPicker({ open: false, filter: "" });
+        setToast(`已切换模型：${routeKey}`);
+      }
+    },
+    [runCommand, state.activeSessionId, state.models],
+  );
+
+  const openModelPicker = useCallback(
+    (filter: string) => {
+      setModelPicker({ open: true, filter });
+      const session = state.activeSessionId;
+      if (session === null) return;
+      if (
+        (!state.modelsLoaded || !state.modelsOk || state.models.length === 0) &&
+        !state.modelsPending
+      ) {
+        requestCatalog(session);
+      }
+    },
+    [
+      requestCatalog,
+      state.activeSessionId,
+      state.models.length,
+      state.modelsLoaded,
+      state.modelsOk,
+      state.modelsPending,
+    ],
+  );
+
   const handleLoginClose = useCallback(() => {
     if (state.login.kind === "form" || state.login.kind === "code") {
       const session = state.activeSessionId;
@@ -226,14 +295,25 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
         case "inspect":
           if (session !== null) setState((prev) => setPane(prev, "inspect"));
           return;
-        case "model":
+        case "model": {
           if (session === null) return;
-          if (arg === "") {
-            setToast(`当前模型：${modelLabel(state) || "未设置"}`);
+          const choice = resolveModelArg(state.models, arg);
+          if (choice.kind === "select") {
+            selectModel(choice.routeKey, choice.provider);
             return;
           }
-          runCommand("setModel", { session, model: arg });
+          if (choice.kind === "picker") {
+            openModelPicker(choice.filter);
+            return;
+          }
+          if (!choice.value.includes("/") && (!state.modelsLoaded || state.modelsPending)) {
+            openModelPicker(choice.value);
+            return;
+          }
+          const response = runCommand("setModel", { session, model: choice.value });
+          if (response?.ok === true) setToast(`已设置模型：${choice.value}`);
           return;
+        }
         case "effort":
           if (session === null) return;
           runCommand("setEffort", { session, effort: arg });
@@ -293,7 +373,7 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
           setToast(`unknown command: /${parsed.name}`);
       }
     },
-    [createSession, cwd, exit, openSession, runCommand, state],
+    [createSession, cwd, exit, openModelPicker, openSession, runCommand, selectModel, state],
   );
 
   const handleSend = useCallback(
@@ -336,7 +416,14 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
 
   const gate = pendingGate(state);
   const loginVisible = state.login.kind !== "hidden";
+  const modelPickerOpen = modelPicker.open;
   const subagentTab = state.subagent;
+
+  useEffect(() => {
+    if (modelPickerOpen && (gate !== null || loginVisible)) {
+      setModelPicker({ open: false, filter: "" });
+    }
+  }, [gate, loginVisible, modelPickerOpen]);
 
   useInput((input, key) => {
     if (key.ctrl && input === "l") {
@@ -355,7 +442,7 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
       if (input === "?") setHelp(true);
       return;
     }
-    if (gate !== null || loginVisible) return;
+    if (gate !== null || loginVisible || modelPickerOpen) return;
     if (subagentTab !== null) {
       if (input === "?") setHelp(true);
       else if (key.escape) setState((prev) => closeSubagent(prev));
@@ -446,7 +533,7 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
       <StatusBar state={state} />
       <Transcript state={state} />
       <QueuePanel state={state} />
-      {gate !== null && !help && !loginVisible ? (
+      {gate !== null && !help && !loginVisible && !modelPickerOpen ? (
         <ApprovalCard
           gate={gate}
           isActive
@@ -463,10 +550,26 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
           onClose={handleLoginClose}
           onOpenUri={(uri) => setToast(`打开登录链接：${uri}`)}
         />
+      ) : modelPickerOpen ? (
+        <ModelPicker
+          models={state.models}
+          currentModel={activeModelKey(state)}
+          pending={state.modelsPending}
+          loaded={state.modelsLoaded}
+          ok={state.modelsOk}
+          error={state.modelsError}
+          initialFilter={modelPicker.filter}
+          isActive={!help && gate === null}
+          onSelect={(routeKey) => selectModel(routeKey)}
+          onRefresh={() => {
+            if (state.activeSessionId !== null) requestCatalog(state.activeSessionId);
+          }}
+          onClose={() => setModelPicker({ open: false, filter: "" })}
+        />
       ) : (
         <Composer
           busy={isBusy(state)}
-          isActive={!help && gate === null && !loginVisible}
+          isActive={!help && gate === null && !loginVisible && !modelPickerOpen}
           disabled={state.readOnly}
           onSubmit={handleSend}
           onAbort={handleAbort}

@@ -23,6 +23,7 @@ export function HelpOverlay({ isActive, onClose }: HelpOverlayProps) {
       <Text>导航：Tab 检查面板 · ? 帮助 · Esc 关闭弹层/子代理 · Ctrl+L 清屏重绘 · PageUp/PageDown 历史</Text>
       <Text>审批：y/Enter 允许 · n/Esc 拒绝 · effect_uncertain：r 重试 / s 跳过</Text>
       <Text>登录卡：j/k 选择 · Enter 发起 · a API Key · c 复制(OSC 52) · o 打开链接 · r 重试 · Esc 取消</Text>
+      <Text>模型面板：↑/↓ 选择 · Enter 切换 · 输入筛选 · Ctrl+R 刷新目录 · Esc 关闭</Text>
       {commands.map((spec) => (
         <Text key={spec.name}>
           {spec.usage} — {spec.summary}

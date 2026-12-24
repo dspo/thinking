@@ -6,6 +6,7 @@ import {
   type LoginBackendEvent,
   type LoginViewState,
 } from "../../extensions/providers/opencode/login_ui.ts";
+import { asModels, type ModelItem } from "./models.ts";
 
 export interface ViewEntry {
   id: string;
@@ -85,7 +86,11 @@ export interface TuiState {
   events: HostEvent[];
   pane: TuiPane;
   login: LoginViewState;
-  models: Record<string, unknown>[];
+  models: ModelItem[];
+  modelsLoaded: boolean;
+  modelsPending: boolean;
+  modelsOk: boolean;
+  modelsError: string;
   lastUsage: unknown | null;
   subagent: SubagentTab | null;
 }
@@ -110,6 +115,10 @@ export function createInitialState(): TuiState {
     pane: "transcript",
     login: emptyLoginState(),
     models: [],
+    modelsLoaded: false,
+    modelsPending: false,
+    modelsOk: false,
+    modelsError: "",
     lastUsage: null,
     subagent: null,
   };
@@ -263,6 +272,11 @@ export function applyOpenView(
     lastError: null,
     pane: "transcript",
     subagent: null,
+    models: [],
+    modelsLoaded: false,
+    modelsPending: false,
+    modelsOk: false,
+    modelsError: "",
   };
 }
 
@@ -392,10 +406,18 @@ export function applyEvent(state: TuiState, event: HostEvent): TuiState {
       }
     }
     if (name === "models" && isRecord(event.payload)) {
-      const items = Array.isArray(event.payload.items)
-        ? event.payload.items.filter(isRecord)
-        : [];
-      return { ...state, events, models: items };
+      const items = asModels(event.payload.items);
+      const ok = event.payload.ok !== false;
+      const error = typeof event.payload.error === "string" ? event.payload.error : "";
+      return {
+        ...state,
+        events,
+        models: items,
+        modelsLoaded: true,
+        modelsPending: false,
+        modelsOk: ok,
+        modelsError: error,
+      };
     }
     if (name === "opencode_usage") {
       return { ...state, events, lastUsage: event.payload ?? null };
@@ -450,6 +472,9 @@ export function applyResponse(
       return applySubagentOpen(state, result, sessionId);
     }
     return applyOpenView(state, result, sessionId, args.readOnly === true);
+  }
+  if (command === "invoke" && args.command === "catalog") {
+    return { ...state, modelsPending: true, lastError: null };
   }
   if (command === "loadEarlier" && Array.isArray(result.items)) {
     const items = asEntries(result.items);
@@ -534,6 +559,12 @@ export function sessionTitle(state: TuiState): string {
   if (isRecord(meta) && typeof meta.title === "string") return meta.title;
   const active = state.sessions.find((item) => item.sessionId === state.activeSessionId);
   return active?.title ?? "Thinking";
+}
+
+export function activeModelKey(state: TuiState): string {
+  const agent = state.docs.agent;
+  if (!isRecord(agent)) return "";
+  return typeof agent.model === "string" ? agent.model : "";
 }
 
 export function modelLabel(state: TuiState): string {

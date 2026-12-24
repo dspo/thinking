@@ -39,7 +39,7 @@
 
 - 输入：多行文本（Enter 发送；Shift+Enter 换行； Esc 取消/失焦；Ctrl+C 空输入退出、运行中发 `abort`）。输入用 Ink `useInput` + 自绘 buffer（支持中文/粘贴；光标移动 Home/End/←/→；历史 ↑/↓）。
 - 发送模式：默认 `prompt`；busy（`live.status=="running"` 或 `wake.active`）时发送按钮变为模式选择：`Enter`=queue(follow_up? 约定：busy 时 Enter = steer? 参照旧 pitch：Enter 排队（follow_up）、Ctrl+Enter 引导（steer）、Esc/Ctrl+C 打断（abort）)。固定为：busy 时 `Enter`=follow_up，`Ctrl+G`=steer，`Ctrl+C`=abort；空闲时 `Enter`=prompt。
-- Slash 命令（输入以 `/` 开头且尚未有空格时弹出补全）：`/model [name]`（`setModel`）、`/effort <off|low|medium|high|max>`、`/compact [instructions]`、`/access <full|sandbox>` / `/approval <auto|ask>`、`/fork [entryId]`、`/rename <title>`、`/export [md|jsonl]`、`/login`（登录卡）、`/new`、`/sessions`、`/inspect`、`/quit`、`/help`。
+- Slash 命令（输入以 `/` 开头且尚未有空格时弹出补全）：`/model [name]`（无参数打开模型选择面板：目录来自 `event:models`，支持输入筛选、↑/↓ 选择、Enter 切换、Ctrl+R 刷新；已加载目录时 `/model <routeKey|唯一 id/name>` 直接切换，多匹配则预填筛选打开面板）、`/effort <off|low|medium|high|max>`、`/compact [instructions]`、`/access <full|sandbox>` / `/approval <auto|ask>`、`/fork [entryId]`、`/rename <title>`、`/export [md|jsonl]`、`/login`（登录卡）、`/new`、`/sessions`、`/inspect`、`/quit`、`/help`。
 - 快捷键：Tab/Shift+Tab 切 pane；? 帮助覆盖层；Esc 关闭弹层；Ctrl+L 清屏重绘。
 
 ## 5. 审批 / 提问 / effect_uncertain 交互

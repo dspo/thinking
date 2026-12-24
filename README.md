@@ -71,7 +71,7 @@ bun tui/src/main.ts --sessions-root "$SESSIONS" --cwd "$PWD" --model <model> --p
 # 或指定共享库：THINKING_LIB=./build/libthinking_c.dylib bun tui/src/main.ts ...
 ```
 
-TUI 直接经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`；支持会话列表、流式 Markdown、工具卡/审批卡/uncertain 卡、队列、登录卡（OpenCode device flow/API Key）、检查面板（Tab 或 `/inspect`）、子代理只读页签、`/model /effort /compact /access /approval /fork /rename /export /login /new /sessions /inspect /help /quit`、`?` 帮助、OSC52/OSC8。
+TUI 直接经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`；支持会话列表、流式 Markdown、工具卡/审批卡/uncertain 卡、队列、登录卡（OpenCode device flow/API Key）、模型选择面板（目录/筛选/刷新）、检查面板（Tab 或 `/inspect`）、子代理只读页签、`/model /effort /compact /access /approval /fork /rename /export /login /new /sessions /inspect /help /quit`、`?` 帮助、OSC52/OSC8。
 
 ### 作为 C++ 库消费（find_package / FetchContent）
 

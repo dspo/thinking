@@ -6,7 +6,7 @@ export interface SlashCommandSpec {
 }
 
 export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
-  { name: "model", usage: "/model <name>", summary: "设置模型" },
+  { name: "model", usage: "/model [name]", summary: "选择模型（列表面板）或按名称设置" },
   { name: "effort", usage: "/effort off|low|medium|high|max", summary: "设置推理强度" },
   { name: "compact", usage: "/compact [instructions]", summary: "压缩上下文" },
   { name: "access", usage: "/access full|sandbox", summary: "设置访问围栏" },
