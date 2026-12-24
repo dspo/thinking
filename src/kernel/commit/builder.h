@@ -30,12 +30,14 @@ public:
 
     [[nodiscard]] const SessionState &state() const { return m_state; }
     [[nodiscard]] SessionState &mutableState() { return m_state; }
+    [[nodiscard]] const LogCommit &lastCommit() const { return m_lastCommit; }
 
 private:
     LogWriter &m_writer;
     SessionState m_state;
     ClockFn m_clock;
     std::mutex m_mutex;
+    LogCommit m_lastCommit;
 };
 
 [[nodiscard]] std::int64_t systemNowMs();

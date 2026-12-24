@@ -2,6 +2,12 @@
 
 ## Unreleased — 2026-12-24
 
+- **修复大状态会话启动慢与发送后反应延迟**：
+  - Host runtime 线程不再空闲每 10ms 全量泵（此前反复解码数 MB 日志/快照并占用命令锁）；改为提交唤醒 + 最近 `sleeping.until` 定时 + 50ms 低频指纹兜底，外部直接写入仍可被发现。
+  - `SessionStore` 增加以文件 fingerprint（日志段/快照/header 的 size+mtime）校验的会话缓存：只读/重复打开（启动 `listSessions`+`openView`、pump peek、invoke 等）命中缓存时共享已加载状态；可写会话在提交后发布新状态；每次只读打开用前后指纹一致才入缓存，避免并发写入时旧状态绑定新指纹。可写打开命中缓存时复用已有提交/状态并跳过 10MB 日志重解析与 6MB 快照重解码。
+  - 修复超过 8MiB 日志后 `bytesThreshold` 每次尾部提交都重写整份快照的问题：阈值仅用于无有效快照时建底，后续由间隔提交刷新。
+  - `composeEffectiveState` 无父链时返回 `nullopt` 复用自身状态（原按值返回整份 5MB effects 状态拷贝）；`jsonToJs` 直接递归构造 QuickJS 值，跳过 canonical 文本序列化 + `JS_ParseJSON`；`parseString` 批量拷贝普通字符段；`CommitBuilder` 暴露最后提交以维护缓存提交列表；`LogWriter` 共享提交列表避免整段 ops 复制。
+  - 新增 `kernel_snapshot_test` 的 bytes 阈值不重写回归与 `SessionStore` 缓存一致性（外部写入失效、可写命中发布、再次外部写入）回归。
 - **制品拆分与宿主提供 QuickJS-ng（v0.1.x 消费面调整）**：
   - 三块制品：`thinking-kernel`（仅 xxHash，`src/export/*` 编入内核；`find_package(thinking-kernel CONFIG)`）、`thinking-runtime`（`find_package(thinking-runtime CONFIG)`，目标 `thinking::runtime`/`thinking::textfile`/`thinking::c`）、`thinking-extensions`（`share/thinking/extensions` 预构建 `manifest.json` + 每扩展一个 JS 文件；消费方零 Bun）。安装/导出拆为 `thinking-kernel` / `thinking-runtime` / `thinking-extensions` 组件，`THINKING_INSTALL` 顶层默认 ON、被消费默认 OFF。
   - QuickJS-ng 改为**宿主提供唯一一份**：runtime 接受 `QuickJS::qjs`（或 `qjs`、`THINKING_QUICKJS_TARGET`）target，不在被消费时 FetchContent；顶层独立构建（CLI/demo/测试）默认 `THINKING_QUICKJS_BOOTSTRAP=ON` 固定 URL+SHA256 自举 v0.18.0。安装树不再打包 `libqjs`/`thinking_qjs`；`thinking-runtimeConfig` 检查宿主 target。

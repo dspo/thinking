@@ -18,6 +18,7 @@
 
 #include "kernel/common/hash.h"
 #include "kernel/signal/sha256.h"
+#include "runtime/js/json_convert.h"
 #include "runtime/js/modules/modules.h"
 #include "runtime/textfile/hashline.h"
 #include "thinking_embedded_prelude.h"
@@ -192,10 +193,7 @@ std::string argString(JSContext *ctx, int argc, JSValueConst *argv, int index) {
     return result;
 }
 
-JSValue jsonToJs(JSContext *ctx, const kernel::Json &json) {
-    const std::string text = kernel::canonical(json);
-    return JS_ParseJSON(ctx, text.c_str(), text.size(), "<json>");
-}
+JSValue jsonToJs(JSContext *ctx, const kernel::Json &json) { return jsonToJsValue(ctx, json); }
 
 JSValue makeResolvedPromise(JSContext *ctx, JSValue ownedValue) {
     JSValue funcs[2] = {JS_UNDEFINED, JS_UNDEFINED};

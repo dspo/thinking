@@ -41,7 +41,8 @@ void emitAfterCommit(HostCommandContext &context, const std::string &sessionId,
             if (ownerSession == sessionId) viewIds.push_back(viewId);
         }
         auto effective = kernel::composeEffectiveState(*context.store, sessionId, state);
-        const kernel::SessionState &viewState = effective ? *effective : state;
+        const kernel::SessionState &viewState =
+            effective && effective->has_value() ? (*effective).value() : state;
         for (const auto &viewId : viewIds) {
             auto event = managerIt->second.commitEvent(viewId, viewState);
             if (event) {

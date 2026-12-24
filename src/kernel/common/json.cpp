@@ -167,14 +167,19 @@ private:
         if (!consume('"')) return std::unexpected(Error{"invalid_json", "expected string"});
         std::string out;
         while (m_pos < m_text.size()) {
+            // 批量拷贝普通字符段，避免对长字符串逐字符 push_back。
+            const std::size_t runStart = m_pos;
+            while (m_pos < m_text.size()) {
+                const char c = m_text[m_pos];
+                if (c == '"' || c == '\\' || static_cast<unsigned char>(c) < 0x20U) break;
+                ++m_pos;
+            }
+            if (m_pos > runStart) out.append(m_text.substr(runStart, m_pos - runStart));
+            if (m_pos >= m_text.size()) break;
             const char c = m_text[m_pos++];
             if (c == '"') return out;
             if (static_cast<unsigned char>(c) < 0x20U) {
                 return std::unexpected(Error{"invalid_json", "raw control char in string"});
-            }
-            if (c != '\\') {
-                out.push_back(c);
-                continue;
             }
             if (m_pos >= m_text.size())
                 return std::unexpected(Error{"invalid_json", "short escape"});

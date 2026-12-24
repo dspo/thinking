@@ -1,16 +1,55 @@
 #include "kernel/log/open.h"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "kernel/common/io.h"
+#include "kernel/log/lock.h"
 #include "kernel/log/migrator.h"
 #include "kernel/log/reader.h"
 #include "kernel/state/fold.h"
 
 namespace thinking::kernel {
+
+struct SessionFingerprint {
+    struct Stamp {
+        std::string name;
+        std::uint64_t size = 0;
+        std::int64_t mtime = 0;
+        [[nodiscard]] bool operator==(const Stamp &other) const {
+            return name == other.name && size == other.size && mtime == other.mtime;
+        }
+    };
+    std::vector<Stamp> files;
+    [[nodiscard]] bool operator==(const SessionFingerprint &other) const {
+        return files == other.files;
+    }
+};
+
+struct SessionStoreCache {
+    struct Entry {
+        SessionFingerprint fingerprint;
+        LogHeader header;
+        std::shared_ptr<SessionState> state;
+        std::shared_ptr<std::vector<LogCommit>> commits;
+        bool usedSnapshot = false;
+        std::optional<std::uint64_t> snapshotSeq;
+        std::uint64_t latestValidSnapshotSeq = 0;
+        bool validSnapshotAtStateSeq = false;
+        bool truncated = false;
+    };
+    std::mutex mutex;
+    std::map<std::string, Entry> entries;
+};
 
 namespace {
 
@@ -62,26 +101,31 @@ std::uint64_t totalLogBytes(std::string_view sessionDir) {
     return total;
 }
 
-std::expected<void, Error> maybeWriteSnapshot(std::string_view sessionDir, const LogHeader &header,
-                                              const LoadedState &loaded,
+std::expected<bool, Error> maybeWriteSnapshot(std::string_view sessionDir, const LogHeader &header,
+                                              const SessionState &state,
+                                              std::uint64_t latestValidSnapshotSeq,
+                                              bool validSnapshotAtStateSeq,
                                               const SnapshotConfig &config) {
-    if (loaded.state.seq == 0 || loaded.validSnapshotAtStateSeq) {
+    if (state.seq == 0 || validSnapshotAtStateSeq) {
         cleanupSnapshots(sessionDir, config.keep);
-        return {};
+        return false;
     }
-    const bool intervalDue =
-        config.intervalCommits > 0 &&
-        (loaded.latestValidSnapshotSeq == 0
-             ? loaded.state.seq >= config.intervalCommits
-             : loaded.state.seq >= loaded.latestValidSnapshotSeq + config.intervalCommits);
-    const bool bytesDue =
-        config.bytesThreshold > 0 && totalLogBytes(sessionDir) >= config.bytesThreshold;
+    const bool intervalDue = config.intervalCommits > 0 &&
+                             (latestValidSnapshotSeq == 0
+                                  ? state.seq >= config.intervalCommits
+                                  : state.seq >= latestValidSnapshotSeq + config.intervalCommits);
+    // bytesThreshold 用于没有有效快照时的首次建底；已有快照后由 intervalCommits
+    // 控制刷新，避免大日志在每次 openWritable 都重写整份快照。
+    const bool bytesDue = config.bytesThreshold > 0 && latestValidSnapshotSeq == 0 &&
+                          totalLogBytes(sessionDir) >= config.bytesThreshold;
+    bool written = false;
     if (intervalDue || bytesDue) {
-        auto written = writeSnapshotFile(sessionDir, header, loaded.state);
-        if (!written) return written;
+        auto write = writeSnapshotFile(sessionDir, header, state);
+        if (!write) return std::unexpected(write.error());
+        written = true;
     }
     cleanupSnapshots(sessionDir, config.keep);
-    return {};
+    return written;
 }
 
 bool validSessionId(std::string_view sessionId) {
@@ -89,23 +133,101 @@ bool validSessionId(std::string_view sessionId) {
     return std::ranges::none_of(sessionId, [](char c) { return c == '/' || c == '\\'; });
 }
 
+std::optional<SessionFingerprint> fingerprintSessionDir(std::string_view sessionDir) {
+    std::error_code ec;
+    SessionFingerprint result;
+    const std::filesystem::path dir(sessionDir);
+    std::filesystem::directory_iterator it(dir, ec);
+    if (ec) return std::nullopt;
+    for (const auto &entry : it) {
+        const std::string name = entry.path().filename().string();
+        const bool relevant = name == "header.json" ||
+                              (name.starts_with("log-") && name.ends_with(".seg")) ||
+                              (name.starts_with("snap-") && name.ends_with(".snap"));
+        if (!relevant) continue;
+        std::error_code statEc;
+        const auto size = entry.file_size(statEc);
+        if (statEc) return std::nullopt;
+        const auto mtime = entry.last_write_time(statEc);
+        if (statEc) return std::nullopt;
+        result.files.push_back(
+            SessionFingerprint::Stamp{name, static_cast<std::uint64_t>(size),
+                                      static_cast<std::int64_t>(mtime.time_since_epoch().count())});
+    }
+    if (ec) return std::nullopt;
+    std::ranges::sort(result.files, [](const auto &a, const auto &b) { return a.name < b.name; });
+    return result;
+}
+
+std::uint64_t maxLogSegment(const SessionFingerprint &fingerprint) {
+    std::uint64_t maxIndex = 0;
+    for (const auto &stamp : fingerprint.files) {
+        if (!stamp.name.starts_with("log-") || !stamp.name.ends_with(".seg")) continue;
+        const std::string_view digits(stamp.name.data() + 4, stamp.name.size() - 8);
+        std::uint64_t index = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), index);
+        if (parsed.ec == std::errc{} && parsed.ptr == digits.data() + digits.size()) {
+            maxIndex = std::max(maxIndex, index);
+        }
+    }
+    return maxIndex;
+}
+
+void rememberCacheEntry(const std::shared_ptr<SessionStoreCache> &cache, const std::string &key,
+                        SessionStoreCache::Entry entry) {
+    if (!cache) return;
+    std::scoped_lock lock(cache->mutex);
+    constexpr std::size_t kMaxEntries = 16;
+    if (cache->entries.size() >= kMaxEntries && !cache->entries.contains(key)) {
+        cache->entries.erase(cache->entries.begin());
+    }
+    cache->entries.insert_or_assign(key, std::move(entry));
+}
+
 }  // namespace
+
+Session::~Session() {
+    if (m_readOnly || !m_builder || m_sessionDir.empty()) return;
+    auto cache = m_cache.lock();
+    if (!cache) return;
+    // 发布期间仍持有 write.lock；mtime/size 在 appendCommit 的 fsync 后已可见，
+    // 先 publish 再随成员析构释放锁，避免关闭句柄后到发布前被外部写入插入。
+    auto fingerprint = fingerprintSessionDir(m_sessionDir);
+    if (!fingerprint) return;
+    SessionStoreCache::Entry entry;
+    entry.fingerprint = std::move(*fingerprint);
+    entry.header = m_header;
+    entry.state = std::make_shared<SessionState>(m_builder->state());
+    entry.commits = m_commits ? m_commits : std::make_shared<std::vector<LogCommit>>();
+    entry.usedSnapshot = m_usedSnapshot;
+    entry.snapshotSeq = m_snapshotSeq;
+    entry.latestValidSnapshotSeq = m_latestValidSnapshotSeq;
+    entry.validSnapshotAtStateSeq = m_validSnapshotAtStateSeq;
+    entry.truncated = m_truncated;
+    rememberCacheEntry(cache, m_sessionDir, std::move(entry));
+}
+
+Session::Session(Session &&) noexcept = default;
+Session &Session::operator=(Session &&) noexcept = default;
 
 const SessionState &Session::state() const {
     if (m_builder) return m_builder->state();
-    return m_readState;
+    return *m_readState;
 }
 
 SessionState &Session::mutableState() {
     if (m_builder) return m_builder->mutableState();
-    return m_readState;
+    return *m_readState;
 }
 
 std::expected<CommitInfo, Error> Session::commit(std::vector<Op> ops, CommitOptions opts) {
     if (m_readOnly || !m_builder) {
         return std::unexpected(Error{"read_only", "session opened read-only"});
     }
-    return m_builder->commit(std::move(ops), opts);
+    auto result = m_builder->commit(std::move(ops), opts);
+    if (!result) return std::unexpected(result.error());
+    if (m_commits) m_commits->push_back(m_builder->lastCommit());
+    return result;
 }
 
 std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir, LogConfig config) {
@@ -118,12 +240,14 @@ std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir,
     Session session;
     session.m_sessionDir = std::string(sessionDir);
     session.m_header = migrated->header;
-    session.m_commits = std::move(migrated->commits);
+    session.m_commits = std::make_shared<std::vector<LogCommit>>(std::move(migrated->commits));
     session.m_usedSnapshot = loaded->usedSnapshot;
     session.m_snapshotSeq = loaded->snapshotSeq;
+    session.m_latestValidSnapshotSeq = loaded->latestValidSnapshotSeq;
+    session.m_validSnapshotAtStateSeq = loaded->validSnapshotAtStateSeq;
     session.m_truncated = reader->truncated();
     session.m_readOnly = true;
-    session.m_readState = std::move(loaded->state);
+    session.m_readState = std::make_shared<SessionState>(std::move(loaded->state));
     return session;
 }
 
@@ -137,15 +261,22 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
     const LogHeader header = migrated->header;
     auto loaded = loadState(sessionDir, header, migrated->commits);
     if (!loaded) return std::unexpected(loaded.error());
-    auto snap = maybeWriteSnapshot(sessionDir, header, *loaded, snapshotConfig);
+    const std::uint64_t stateSeq = loaded->state.seq;
+    auto snap =
+        maybeWriteSnapshot(sessionDir, header, loaded->state, loaded->latestValidSnapshotSeq,
+                           loaded->validSnapshotAtStateSeq, snapshotConfig);
     if (!snap) return std::unexpected(snap.error());
+    const bool wroteSnapshot = *snap;
 
     Session session;
     session.m_sessionDir = std::string(sessionDir);
     session.m_header = header;
-    session.m_commits = std::move(migrated->commits);
-    session.m_usedSnapshot = loaded->usedSnapshot;
-    session.m_snapshotSeq = loaded->snapshotSeq;
+    session.m_commits = std::make_shared<std::vector<LogCommit>>(std::move(migrated->commits));
+    session.m_usedSnapshot = loaded->usedSnapshot || wroteSnapshot;
+    session.m_snapshotSeq =
+        wroteSnapshot ? std::optional<std::uint64_t>(stateSeq) : loaded->snapshotSeq;
+    session.m_latestValidSnapshotSeq = wroteSnapshot ? stateSeq : loaded->latestValidSnapshotSeq;
+    session.m_validSnapshotAtStateSeq = wroteSnapshot || loaded->validSnapshotAtStateSeq;
     session.m_truncated = (*writer)->wasTruncated();
     session.m_readOnly = false;
     session.m_writer = std::move(*writer);
@@ -154,7 +285,8 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
     return session;
 }
 
-SessionStore::SessionStore(std::string sessionsRoot) : m_root(std::move(sessionsRoot)) {}
+SessionStore::SessionStore(std::string sessionsRoot)
+    : m_root(std::move(sessionsRoot)), m_cache(std::make_shared<SessionStoreCache>()) {}
 
 std::string SessionStore::sessionPath(std::string_view sessionId) const {
     return (std::filesystem::path(m_root) / sessionId).string();
@@ -199,7 +331,47 @@ std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessio
     if (!validSessionId(sessionId)) {
         return std::unexpected(Error{"invalid_session_id", "invalid session id"});
     }
-    return Session::openReadOnly(sessionPath(sessionId), config);
+    const std::string dir = sessionPath(sessionId);
+    const auto beforeFingerprint = fingerprintSessionDir(dir);
+    if (beforeFingerprint) {
+        std::scoped_lock lock(m_cache->mutex);
+        const auto it = m_cache->entries.find(dir);
+        if (it != m_cache->entries.end() && it->second.fingerprint == *beforeFingerprint &&
+            it->second.state && it->second.commits) {
+            Session session;
+            session.m_sessionDir = dir;
+            session.m_header = it->second.header;
+            session.m_commits = it->second.commits;
+            session.m_usedSnapshot = it->second.usedSnapshot;
+            session.m_snapshotSeq = it->second.snapshotSeq;
+            session.m_latestValidSnapshotSeq = it->second.latestValidSnapshotSeq;
+            session.m_validSnapshotAtStateSeq = it->second.validSnapshotAtStateSeq;
+            session.m_truncated = it->second.truncated;
+            session.m_readOnly = true;
+            session.m_readState = it->second.state;
+            session.m_cache = m_cache;
+            return session;
+        }
+    }
+    auto loaded = Session::openReadOnly(dir, config);
+    if (!loaded) return std::unexpected(loaded.error());
+    loaded->m_cache = m_cache;
+    // 仅当整个读取期间文件指纹未变化才入缓存；否则可能把旧状态绑定到新指纹上。
+    const auto afterFingerprint = fingerprintSessionDir(dir);
+    if (beforeFingerprint && afterFingerprint && *beforeFingerprint == *afterFingerprint) {
+        SessionStoreCache::Entry entry;
+        entry.fingerprint = *afterFingerprint;
+        entry.header = loaded->m_header;
+        entry.state = loaded->m_readState;
+        entry.commits = loaded->m_commits;
+        entry.usedSnapshot = loaded->m_usedSnapshot;
+        entry.snapshotSeq = loaded->m_snapshotSeq;
+        entry.latestValidSnapshotSeq = loaded->m_latestValidSnapshotSeq;
+        entry.validSnapshotAtStateSeq = loaded->m_validSnapshotAtStateSeq;
+        entry.truncated = loaded->m_truncated;
+        rememberCacheEntry(m_cache, dir, std::move(entry));
+    }
+    return loaded;
 }
 
 std::expected<Session, Error> SessionStore::openWritable(std::string_view sessionId,
@@ -208,7 +380,69 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
     if (!validSessionId(sessionId)) {
         return std::unexpected(Error{"invalid_session_id", "invalid session id"});
     }
-    return Session::openWritable(sessionPath(sessionId), config, snapshotConfig);
+    const std::string dir = sessionPath(sessionId);
+    auto diskHeader = readHeader(dir);
+    if (diskHeader && diskHeader->format == MigratorRegistry::kCurrentFormat) {
+        auto lock = WriteLock::acquire(dir);
+        if (!lock) return std::unexpected(lock.error());
+        auto fingerprint = fingerprintSessionDir(dir);
+        if (fingerprint) {
+            std::optional<SessionStoreCache::Entry> cached;
+            {
+                std::scoped_lock cacheLock(m_cache->mutex);
+                const auto it = m_cache->entries.find(dir);
+                if (it != m_cache->entries.end() && it->second.fingerprint == *fingerprint &&
+                    it->second.state && it->second.commits) {
+                    cached = it->second;
+                }
+            }
+            if (cached) {
+                const std::uint64_t stateSeq = cached->state->seq;
+                auto snap = maybeWriteSnapshot(dir, *diskHeader, *cached->state,
+                                               cached->latestValidSnapshotSeq,
+                                               cached->validSnapshotAtStateSeq, snapshotConfig);
+                if (!snap) return std::unexpected(snap.error());
+                const bool wroteSnapshot = *snap;
+                const std::uint64_t segmentIndex = maxLogSegment(*fingerprint);
+
+                auto writer = std::make_unique<LogWriter>();
+                writer->m_config = config;
+                writer->m_sessionDir = dir;
+                writer->m_header = *diskHeader;
+                writer->m_existing = cached->commits;
+                writer->m_lock = std::move(*lock);
+                writer->m_segmentIndex = segmentIndex == 0 ? 1 : segmentIndex;
+                writer->m_truncated = cached->truncated;
+                auto segment = writer->openSegment(writer->m_segmentIndex);
+                if (!segment) return std::unexpected(segment.error());
+
+                Session session;
+                session.m_sessionDir = dir;
+                session.m_header = *diskHeader;
+                session.m_commits = cached->commits;
+                session.m_usedSnapshot = cached->usedSnapshot || wroteSnapshot;
+                session.m_snapshotSeq =
+                    wroteSnapshot ? std::optional<std::uint64_t>(stateSeq) : cached->snapshotSeq;
+                session.m_latestValidSnapshotSeq =
+                    wroteSnapshot ? stateSeq : cached->latestValidSnapshotSeq;
+                session.m_validSnapshotAtStateSeq =
+                    wroteSnapshot || cached->validSnapshotAtStateSeq;
+                session.m_truncated = cached->truncated;
+                session.m_readOnly = false;
+                session.m_writer = std::move(writer);
+                session.m_builder =
+                    std::make_unique<CommitBuilder>(*session.m_writer, *cached->state);
+                session.m_cache = m_cache;
+                return session;
+            }
+        }
+        // 未命中缓存：释放临时锁，走完整校验/加载路径。
+        lock->reset();
+    }
+    auto loaded = Session::openWritable(dir, config, snapshotConfig);
+    if (!loaded) return std::unexpected(loaded.error());
+    loaded->m_cache = m_cache;
+    return loaded;
 }
 
 }  // namespace thinking::kernel

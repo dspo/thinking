@@ -36,12 +36,14 @@ public:
     void close();
 
     [[nodiscard]] const LogHeader &header() const { return m_header; }
-    [[nodiscard]] const std::vector<LogCommit> &existingCommits() const { return m_existing; }
+    [[nodiscard]] const std::vector<LogCommit> &existingCommits() const { return *m_existing; }
     [[nodiscard]] std::uint64_t lastSeq() const;
     [[nodiscard]] std::uint64_t currentSegmentIndex() const { return m_segmentIndex; }
     [[nodiscard]] bool wasTruncated() const { return m_truncated; }
 
 private:
+    friend class SessionStore;
+
     struct Request {
         std::string line;
         std::expected<void, Error> result;
@@ -58,7 +60,7 @@ private:
     LogConfig m_config;
     std::string m_sessionDir;
     LogHeader m_header;
-    std::vector<LogCommit> m_existing;
+    std::shared_ptr<std::vector<LogCommit>> m_existing = std::make_shared<std::vector<LogCommit>>();
     std::unique_ptr<WriteLock> m_lock;
     std::uint64_t m_segmentIndex = 0;
     std::uint64_t m_currentSize = 0;

@@ -137,7 +137,7 @@ class SessionWriter {                                 // 单写者；线程安�
 
 - `state` 含：`seq`、`entries`（id→entry + 插入序）、`head`、`docs`(name→{v,value})、`tasks`(id→TaskRecord)、`effects`(key→EffectRecord)、`signals`(key→SignalRecord)、`recipes`(id→Recipe)、`counters`。
 - `seq` 为最后一个包含的提交；`stateHash = xxh3_64(canonical(state))`。
-- 写快照时机（D12 实现自定，起步策略）：每 256 个提交或日志累计 ≥8 MiB 时写一次；写后保留最新 2 份，旧的在**可写打开**时清理；只读打开绝不删除/写入。
+- 写快照时机（D12 实现自定，起步策略）：每 256 个提交写一次；无有效快照且日志累计 ≥8 MiB 时先建底一次（已有快照后不再按日志总字节重复重写，避免大日志下每个新提交都会重写数 MiB 快照）；写后保留最新 2 份，旧的在**可写打开**时清理；只读打开绝不删除/写入。
 - 打开算法：列 `snap-*.snap`，按 seq 降序找第一个校验（JSON、`stateHash`、`seq` ≤ 日志尾 seq）通过的；从该快照起折叠其后的 commit 行；若无有效快照则从头折叠全部段。日志尾 seq < 快照 seq 时忽略该快照。
 
 ## 6. 打开模式与迁移

@@ -301,6 +301,33 @@ static void testSnapshotTriggerAndCleanup() {
         check(rw.has_value(), "snap.bytes.open_writable");
         check(listSnapshotSeqs(dir) == std::vector<std::uint64_t>({2}),
               "snap.bytes.threshold_triggers_snapshot");
+        if (rw) {
+            check(rw->commit({entryOp("after-snapshot")}).has_value(),
+                  "snap.bytes.commit_after_snapshot");
+        }
+    }
+    {
+        const std::string dir = newSession("bytes-no-churn", 2);
+        {
+            auto rw = Session::openWritable(dir, LogConfig{1U << 20U, false},
+                                            SnapshotConfig{1000000, 1, 2});
+            check(rw.has_value(), "snap.bytes.no_churn_first_open");
+            if (rw) {
+                check(rw->commit({entryOp("after-snapshot")}).has_value(),
+                      "snap.bytes.no_churn_commit");
+            }
+        }
+        // 已有有效快照后，尾部提交不应因日志总字节数再次触发整份快照重写；
+        // 否则每个新提交后的 openWritable 都会重写一份数 MB 快照。
+        auto rw2 =
+            Session::openWritable(dir, LogConfig{1U << 20U, false}, SnapshotConfig{1000000, 1, 2});
+        check(rw2.has_value(), "snap.bytes.no_churn_reopen");
+        check(listSnapshotSeqs(dir) == std::vector<std::uint64_t>({2}),
+              "snap.bytes.no_churn_no_rewrite");
+        auto ro = Session::openReadOnly(dir);
+        check(ro.has_value() && ro->usedSnapshot() && ro->snapshotSeq() == 2 &&
+                  ro->state().seq == 3 && ro->state().entries.size() == 3,
+              "snap.bytes.no_churn_reopen_state");
     }
 }
 
@@ -346,11 +373,60 @@ static void testSessionStore() {
     }
 }
 
+static void testStoreCacheCoherence() {
+    const std::string root = tempDir("store-cache");
+    SessionStore store(root);
+    const std::string id = "0190f0e0-0000-7000-8000-000000000011";
+    check(store.createSession(id, 1700000000000).has_value(), "snap.cache.create");
+    {
+        auto ro0 = store.openReadOnly(id);
+        check(ro0.has_value() && ro0->state().seq == 0, "snap.cache.initial_read");
+    }
+
+    // 绕过 store 的外部写入应通过指纹变化被检测到。
+    {
+        auto direct = Session::openWritable(store.sessionPath(id));
+        check(direct.has_value() && direct->commit({entryOp("external-1")}).has_value(),
+              "snap.cache.external_commit");
+    }
+    {
+        auto ro1 = store.openReadOnly(id);
+        check(ro1.has_value() && ro1->state().seq == 1 && ro1->commits().size() == 1,
+              "snap.cache.external_change_detected");
+    }
+
+    // store 自己的可写打开命中缓存后提交；随后只读命中应看到更新后的状态/提交数。
+    {
+        auto rw = store.openWritable(id);
+        check(rw.has_value() && rw->state().seq == 1, "snap.cache.writable_hit");
+        if (rw) {
+            check(rw->commit({entryOp("store-2")}).has_value(), "snap.cache.commit_2");
+        }
+    }
+    {
+        auto ro2 = store.openReadOnly(id);
+        check(ro2.has_value() && ro2->state().seq == 2 && ro2->commits().size() == 2,
+              "snap.cache.published_write_visible");
+    }
+
+    {
+        auto direct = Session::openWritable(store.sessionPath(id));
+        check(direct.has_value() && direct->commit({entryOp("external-3")}).has_value(),
+              "snap.cache.external_commit_3");
+    }
+    {
+        auto ro3 = store.openReadOnly(id);
+        check(ro3.has_value() && ro3->state().seq == 3 && ro3->commits().size() == 3,
+              "snap.cache.external_change_after_publish");
+    }
+}
+
 int main() {
     testSnapshotEncodeAndValidate();
     testOpenUsesSnapshotAndFallback();
     testReadonlyPurityAndCleanup();
     testSnapshotTriggerAndCleanup();
     testSessionStore();
+    testStoreCacheCoherence();
     return g_fail == 0 ? 0 : 1;
 }

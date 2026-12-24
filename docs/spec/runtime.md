@@ -30,7 +30,7 @@ CMake 选项：`THINKING_BUILD_RUNTIME`（runtime/Host/C ABI；OFF 时仅内核�
 - **Host 不自占进程主线程**：Host 内部创建一个运行时线程（`runtime-loop`，运行 libuv `uv_loop_t` 与调度泵）和一个（可选）worker 线程池（QuickJS step 执行；默认并入 runtime-loop 也可，受 `runtimeThreads` 控制）。C 调用（线程安全，内部 mutex 串行）把命令投进输入队列并唤醒 loop；`poll()` 从输出队列取事件（阻塞至多 `timeout_ms`，无事件返回空数组）。
 - **绝不从非调用线程回调外部代码**：事件只进输出队列，由调用方 `poll()` 拉取。
 - 调度循环（runtime-loop）：`advanceClock(now)` → kernel `Scheduler::pump` → 若产生 StepRequest：租一个 QuickJS 上下文并异步执行 step（Promise 完成回调回 runtime-loop）→ step 内的 effect 请求经 kernel journal 流程 → effect provider 完成 → kernel commit → 推送事件到输出队列。
-- 定时：libuv timer 到最近的 `sleeping.until` 或 live 合帧 flush（50ms）；`SHUTDOWN` 停止泵、取消在跑 step（2s 宽限），不写 fail。
+- 定时：runtime 线程按提交/事件唤醒并调度到最近的 `sleeping.until`；空闲时仅保留 50ms 低频兜底扫描（通过会话文件指纹检测外部写入，未变化时命中缓存，不重复解码日志/快照）；`SHUTDOWN` 停止泵、取消在跑 step（2s 宽限），不写 fail。
 - 无 socket/HTTP/WS：进程内调用或 stdio JSON 行（CLI `host` 子命令）两种传输，消息同形（§4）。
 
 ## 3. C ABI（`include/thinking/c_api.h`）

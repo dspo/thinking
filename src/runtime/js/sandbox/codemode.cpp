@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "kernel/signal/sha256.h"
+#include "runtime/js/json_convert.h"
 #include "runtime/js/limits.h"
 #include "thinking_embedded_sandbox_prelude.h"
 
@@ -180,8 +181,7 @@ Json argJson(JSContext *ctx, int argc, JSValueConst *argv, int index, Json fallb
 }
 
 JSValue jsonToJs(JSContext *ctx, const Json &json) {
-    const std::string text = kernel::canonical(json);
-    return JS_ParseJSON(ctx, text.c_str(), text.size(), "<json>");
+    return thinking::runtime::js::jsonToJsValue(ctx, json);
 }
 
 void defineFunction(JSContext *ctx, JSValueConst obj, const char *name, JSCFunction *fn,

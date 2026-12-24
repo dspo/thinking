@@ -25,6 +25,7 @@ public:
 
     [[nodiscard]] const LogHeader &header() const { return m_header; }
     [[nodiscard]] const std::vector<LogCommit> &commits() const { return m_commits; }
+    std::vector<LogCommit> takeCommits() { return std::move(m_commits); }
     [[nodiscard]] std::uint64_t tailSeq() const {
         return m_commits.empty() ? 0 : m_commits.back().seq;
     }

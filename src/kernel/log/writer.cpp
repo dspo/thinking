@@ -68,7 +68,7 @@ std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::openInternal(
     writer->m_config = config;
     writer->m_sessionDir = std::string(sessionDir);
     writer->m_header = reader->header();
-    writer->m_existing = reader->commits();
+    writer->m_existing = std::make_shared<std::vector<LogCommit>>(reader->takeCommits());
     writer->m_truncated = reader->truncated();
     writer->m_lock = reader->releaseLock();
 
@@ -247,6 +247,8 @@ void LogWriter::close() {
     m_lock.reset();
 }
 
-std::uint64_t LogWriter::lastSeq() const { return m_existing.empty() ? 0 : m_existing.back().seq; }
+std::uint64_t LogWriter::lastSeq() const {
+    return !m_existing || m_existing->empty() ? 0 : m_existing->back().seq;
+}
 
 }  // namespace thinking::kernel
