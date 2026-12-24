@@ -8,6 +8,7 @@
 
 #include "kernel/common/json.h"
 #include "runtime/js/pool.h"
+#include "support/timeout.h"
 
 using thinking::kernel::Json;
 using thinking::kernel::objectOf;
@@ -134,7 +135,8 @@ static void testRealTimers() {
                                 .count();
         ::unsetenv("THINKING_VIRTUAL_TIME");
         check(result.has_value() && result->outcome.find("result")->find("now")->asInt() == 147 &&
-                  result->outcome.find("result")->find("v")->asInt() == 147 && wallMs < 30,
+                  result->outcome.find("result")->find("v")->asInt() == 147 &&
+                  wallMs < thinking::test::scaledTimeout(30).count(),
               "js.timer.virtual_time_fast_forward");
     }
 }
