@@ -93,9 +93,9 @@ struct Host::Impl {
             runtimeThread = std::thread([this] { runtimeLoop(); });
             return;
         }
-        // QuickJS 的 JS_SetMaxStackSize 为 1MiB；宿主工作线程需要足够原生栈，
-        // 避免 ASan/深层 async 在触达 JS 限制前撞上默认小线程栈（macOS 512KiB）。
-        (void)pthread_attr_setstacksize(&attr, 8U << 20U);
+        // QuickJS 的 JS_SetMaxStackSize 在 sanitizer 下按 16x 放宽；宿主工作线程需要足够
+        // 原生栈，避免 ASan/UBSan/深层 async 在触达 JS 限制前撞上默认小栈（macOS 512KiB）。
+        (void)pthread_attr_setstacksize(&attr, 64U << 20U);
         pthreadThreadActive = pthread_create(
                                   &pthreadThread, &attr,
                                   [](void *arg) -> void * {

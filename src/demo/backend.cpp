@@ -239,9 +239,9 @@ struct TuiBackend::Impl {
 #else
         pthread_attr_t attr;
         if (pthread_attr_init(&attr) == 0) {
-            // worker 线程同步执行 invoke 的 QuickJS step；ASan 下原生栈需求高于
-            // macOS 默认的 512KiB，与 Host runtime 线程同档放宽到 16MiB。
-            (void)pthread_attr_setstacksize(&attr, 16U << 20U);
+            // worker 线程同步执行 invoke 的 QuickJS step；sanitizer 下原生栈需求高于
+            // macOS 默认的 512KiB，与 Host runtime 线程同档放宽到 64MiB。
+            (void)pthread_attr_setstacksize(&attr, 64U << 20U);
             worker_pthread_active = pthread_create(
                                         &worker_pthread, &attr,
                                         [](void *arg) -> void * {

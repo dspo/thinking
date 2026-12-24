@@ -759,11 +759,25 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
             JsVal reason(guard.ctx, JS_PromiseResult(guard.ctx, promise.get()));
             const auto reasonJson = valueToJson(guard.ctx, reason.get());
             std::string message = "promise rejected";
-            if (reasonJson && reasonJson->isString()) {
-                message = reasonJson->asString();
-            } else if (reasonJson && reasonJson->isObject()) {
-                const kernel::Json *msg = reasonJson->find("message");
-                if (msg && msg->isString()) message = msg->asString();
+            const JSValue errMessage = JS_IsObject(reason.get())
+                                           ? JS_GetPropertyStr(guard.ctx, reason.get(), "message")
+                                           : JS_UNDEFINED;
+            if (!JS_IsException(errMessage) && !JS_IsUndefined(errMessage) &&
+                !JS_IsNull(errMessage)) {
+                const char *text = JS_ToCString(guard.ctx, errMessage);
+                if (text != nullptr) {
+                    message = text;
+                    JS_FreeCString(guard.ctx, text);
+                }
+            }
+            JS_FreeValue(guard.ctx, errMessage);
+            if (message == "promise rejected" && reasonJson) {
+                if (reasonJson->isString()) {
+                    message = reasonJson->asString();
+                } else if (reasonJson->isObject()) {
+                    const kernel::Json *msg = reasonJson->find("message");
+                    if (msg && msg->isString()) message = msg->asString();
+                }
             }
             return std::unexpected(kernel::Error{"js_error", message});
         }
