@@ -951,7 +951,11 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     const nextLive: Record<string, unknown> = { ...live, status: "running" };
     delete nextLive.runFailure;
     ctx.setDoc("live", 1, nextLive);
-    return { kind: "yield", nextPhase: "tools" };
+    return {
+      kind: "yield",
+      nextPhase: "tools",
+      checkpoint: { effectBase: ctx.nextEffectOrdinal("tools") },
+    };
   }
   const text = blocks
     .filter(
@@ -986,7 +990,11 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     const nextLive: Record<string, unknown> = { ...live, status: "running" };
     delete nextLive.runFailure;
     ctx.setDoc("live", 1, nextLive);
-    return { kind: "yield", nextPhase: "prepare" };
+    return {
+      kind: "yield",
+      nextPhase: "prepare",
+      checkpoint: { effectBase: ctx.nextEffectOrdinal("prepare") },
+    };
   }
   if (cfg.routeCredential === "opencode-go") {
     await maybeRefreshGoUsageAfterRun(cfg.routeCredential, cfg.model);
@@ -1020,7 +1028,13 @@ async function tools(ctx: StepCtx): Promise<Outcome> {
       pending.push({ id: block.id, name: block.name, input: block.input ?? {} });
     }
   }
-  if (pending.length === 0) return { kind: "yield", nextPhase: "prepare" };
+  if (pending.length === 0) {
+    return {
+      kind: "yield",
+      nextPhase: "prepare",
+      checkpoint: { effectBase: ctx.nextEffectOrdinal("prepare") },
+    };
+  }
   const nextSeq = nextSeqOf(ctx);
   const waitingOn: string[] = [];
   pending.forEach((call, index) => {

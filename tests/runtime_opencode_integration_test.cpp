@@ -64,6 +64,44 @@ static std::string anthropicStream(const std::string &text) {
            sseEvent("message_stop", R"({"type":"message_stop"})");
 }
 
+static std::string anthropicToolUseStream(const std::string &callId, const std::string &name,
+                                          const std::string &inputJson) {
+    const std::size_t split = inputJson.size() / 2;
+    const std::string first = inputJson.substr(0, split);
+    const std::string second = inputJson.substr(split);
+    auto escape = [](const std::string &text) {
+        std::string out;
+        for (const char c : text) {
+            if (c == '\\' || c == '"') out.push_back('\\');
+            out.push_back(c);
+        }
+        return out;
+    };
+    return sseEvent(
+               "message_start",
+               R"({"type":"message_start","message":{"id":"msg_tool","model":"glm-5.2","usage":{"input_tokens":8,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})") +
+           sseEvent(
+               "content_block_start",
+               std::string(
+                   R"({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":")") +
+                   callId + R"(","name":")" + name + R"(","input":{}}})") +
+           sseEvent(
+               "content_block_delta",
+               std::string(
+                   R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":")") +
+                   escape(first) + R"("}})") +
+           sseEvent(
+               "content_block_delta",
+               std::string(
+                   R"({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":")") +
+                   escape(second) + R"("}})") +
+           sseEvent("content_block_stop", R"({"type":"content_block_stop","index":0})") +
+           sseEvent(
+               "message_delta",
+               R"({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}})") +
+           sseEvent("message_stop", R"({"type":"message_stop"})");
+}
+
 struct RecordedRequest {
     std::string method;
     std::string path;
@@ -306,7 +344,17 @@ private:
             sendAll(
                 fd,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
-            const std::string stream = anthropicStream("opencode says hi");
+            int toolResults = 0;
+            for (std::size_t pos = body.find("tool_result"); pos != std::string::npos;
+                 pos = body.find("tool_result", pos + 11)) {
+                ++toolResults;
+            }
+            const bool toolLoopPending = body.contains("TOOL_LOOP_MARKER") && toolResults < 2;
+            const std::string stream =
+                toolLoopPending
+                    ? anthropicToolUseStream(toolResults == 0 ? "call_ls_1" : "call_ls_2", "Ls",
+                                             R"({"path":"."})")
+                    : anthropicStream("opencode says hi");
             for (std::size_t pos = 0; pos < stream.size(); pos += 41) {
                 sendAll(fd, stream.substr(pos, 41));
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -761,6 +809,63 @@ int main() {
         auto cancel = invoke(*host, 4, keySession, "login_cancel", Json::object());
         check(cancel.isObject() && cancel.find("ok") != nullptr && cancel.find("ok")->asBool(),
               "opencode.invoke_login_cancel_ok");
+    }
+
+    // 5) 路由模型 + 工具轮次后继续 prepare/request：不得因 effectBase 回退复用旧
+    //    prepare journal（例如把 AGENTS 文本当作 catalog 读取）而误报 no_model。
+    server.setAlwaysUnauthorized(false);
+    server.setExpectedAuth("manual-key");
+    server.reset();
+    {
+        const std::string markerPath = work + "/tool-loop-marker.txt";
+        const auto markerWritten = thinking::kernel::writeAtomicFile(markerPath, "marker\n");
+        check(markerWritten.has_value(), "opencode.toolloop.marker_written");
+    }
+    const std::string toolSession = createSession(*host, work, "opencode-go/glm-5.2");
+    if (!toolSession.empty()) {
+        configureProviders(root, toolSession, server.baseUrl());
+        auto toolCatalog = invoke(*host, 2, toolSession, "catalog", Json::object());
+        check(toolCatalog.isObject() && toolCatalog.find("ok") != nullptr &&
+                  toolCatalog.find("ok")->asBool(),
+              "opencode.toolloop.catalog_cache");
+        check(
+            host->submit(CommandEnvelope{3, "openView", objectOf({{"session", Json(toolSession)}})})
+                .has_value(),
+            "opencode.toolloop.open_view");
+        auto toolInput = host->submit(CommandEnvelope{4, "sendInput",
+                                                      objectOf({{"session", Json(toolSession)},
+                                                                {"text", Json("TOOL_LOOP_MARKER")},
+                                                                {"mode", Json("prompt")}})});
+        check(
+            toolInput.has_value() && pollIdle(*host, toolSession, std::chrono::milliseconds(8000)),
+            "opencode.toolloop.idle");
+        check(server.requestsFor("/anthropic/v1/messages").size() == 3,
+              "opencode.toolloop.three_requests");
+        SessionStore toolStore(root);
+        auto ro = toolStore.openReadOnly(toolSession);
+        if (ro) {
+            const auto &state = ro->state();
+            const Json live = docOf(state, "live");
+            check(live.isObject() && live.find("status") != nullptr &&
+                      live.find("status")->asString() == "idle" &&
+                      (live.find("runFailure") == nullptr || live.find("runFailure")->isNull()),
+                  "opencode.toolloop.no_run_failure");
+            int toolResultCount = 0;
+            for (const auto &id : state.entryOrder) {
+                const auto it = state.entries.find(id);
+                if (it == state.entries.end() || it->second.kind != "tool_result") continue;
+                const Json *name = it->second.body.find("name");
+                const Json *content = it->second.body.find("content");
+                if (name != nullptr && name->isString() && name->asString() == "Ls" &&
+                    content != nullptr && content->isString() &&
+                    content->asString().contains("tool-loop-marker.txt")) {
+                    ++toolResultCount;
+                }
+            }
+            check(toolResultCount == 2, "opencode.toolloop.two_tool_results");
+            check(lastAssistantText(state) == "opencode says hi",
+                  "opencode.toolloop.second_assistant_text");
+        }
     }
 
     check(host->shutdown().has_value(), "opencode.shutdown");

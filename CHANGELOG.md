@@ -2,6 +2,7 @@
 
 ## Unreleased — 2026-12-24
 
+- **修复 generation 多轮工具后误报 `no_model`**：`request -> tools`、`tools -> prepare`（无待执行工具）以及队列 `follow_up -> prepare` 的 yield 均补写目标 phase 的 `checkpoint.effectBase = ctx.nextEffectOrdinal(target)`。此前这些转换保留上一 phase 的 effectBase，第二轮工具后的 `prepare` 会复用首轮 `prepare` 的 journal 键（如 `prepare:4` 原为 AGENTS 文本读取结果被当作 catalog 内容读取），路由解析失败得到空 `url`，触发 `runFailure:no_model`。新增 `runtime_opencode_integration_test` 的 `opencode.toolloop.*` 回归（opencode-go 路由 + 两轮 Ls 工具 + 第三轮正常文本，验证三请求/no_run_failure/两 tool_result）。
 - **TUI 正式接线 Host/视图协议**（`src/tui/`，ADR 0024 后续）：
   - `thinking_tui` 默认链接 `thinking_runtime`：`TuiBackend` 持有 `thinking::Host` + sessions-root OS 建议锁（`flock`/`LockFileEx`，锁文件记录真实 PID）；启动选择最近会话或 `createSession` + `openView`，UI 线程经 `PostDelayedTask` 每 33ms 轮询 `Host::poll` 并归约 `view.commit/live.patch/live.close/wake/task.changed/event/error`（`live` 文档离开 running/waiting 才清 partial；approval gate 映射 `waiting`）。
   - 真实命令接线：`sendInput`（prompt/steer/follow_up）、`approval`、`abort`、`setModel/setEffort/setAccess`、`rename`、`compact`、`fork`、`export`（写会话 cwd 文件）、`openView/loadEarlier/closeView`、`listSessions/createSession`、`invoke login*/catalog`；slash 命令与弹层全部走真实 Host。`event:login` 驱动六态登录卡，`event:models` 填充模型目录，`usage`/`live.contextTokens` 更新状态栏。
