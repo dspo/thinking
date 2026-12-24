@@ -11,7 +11,7 @@
 | `thinking_runtime`（`thinking::runtime`） | runtime + 全部 effect providers | kernel、textfile、quickjs-ng(v0.18.0 FetchContent)、libuv、simdjson、xxhash、libcurl、sqlite3 |
 | `thinking_c`（共享库 `libthinking_c.{dylib,so,dll}`） | 导出 C ABI（§3），供外部 FFI / 任意语言嵌入 | runtime（静态链入） |
 | `thinking_cli` | 命令行（§8） | runtime |
-| `thinking_tui`（可选，C++23 + RTXUI 单进程；原型先行） | 见 `tui.md` | 原型期 `rtxui`；接线后 `thinking_runtime` |
+| `thinking_tui`（可选，C++23 + RTXUI 单进程） | 默认真实模式连接 Host/视图协议（`--demo` 为 mock UI 快照） | `rtxui` + `thinking_runtime` |
 
 CMake 选项：`THINKING_BUILD_TESTS`、`THINKING_BUILD_CLI`、`THINKING_BUILD_EXTENSIONS`（TS 内建扩展构建，默认顶层 ON）、`THINKING_BUILD_TUI`（默认顶层 ON）、sanitizer 变量 `THINKING_SANITIZERS=OFF|asan|ubsan|tsan`。顶层 `CMAKE_EXPORT_COMPILE_COMMANDS ON`、`thinking_enable_strict_warnings` 施加到所有自有目标；第三方头一律 `SYSTEM`。
 
@@ -58,7 +58,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 ```
 
 - 线程：调用方任意线程串行调用；库内部自己加锁。所有返回 char* 由 `thinking_free` 释放。
-- C++ TUI（`src/tui/`，ADR 0024）直接链接 `thinking_runtime`（原型期仅链接 RTXUI），由后台线程/定时器拉 `Host::poll` 并用 `rtxui::PostTask` 把事件交给 UI 线程；C ABI 仍保留供外部 FFI 使用（`THINKING_LIB`/`dlopen` 不再属于 TUI 启动参数）。
+- C++ TUI（`src/tui/`，ADR 0024）直接链接 `thinking_runtime`：UI 线程以 `PostDelayedTask` 轮询 `Host::poll` 并归约事件（只有 UI 线程改组件），慢 `invoke`（目录/登录设备流）在后台 FIFO 工作线程 `Host::submit`，取消在飞 invoke 时用控制线程提交 `abort` 置 abort-cancel 标志；C ABI 仍保留供外部 FFI 使用（`THINKING_LIB`/`dlopen` 不再属于 TUI 启动参数）。
 
 ## 4. 宿主 JSON 消息
 
@@ -78,7 +78,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 | `setModel` / `setEffort` | `{session, model?, provider?, effort?}` | `{ok:true}` |
 | `setAccess` | `{session, accessMode?, approvalMode?, writableRoots?}` | `{ok:true}` |
 | `compact` | `{session, instructions?}` | `{taskId}`（创建 `compact@1` 任务） |
-| `invoke` | `{session, command:"login_select"\|"login"\|"login_api_key"\|"login_cancel"\|…, args:{...}}` | `{ok:true}`（分派给扩展 command handler；未知命令 `unknown_command`） |
+| `invoke` | `{session, command:"login_select"\|"login"\|"login_api_key"\|"login_cancel"\|…, args:{...}}` | `{ok:true, result?}`（分派给扩展 command handler；未知命令 `unknown_command`；handler 同步执行，slow handler 的 `ctx.emit` 会在提交前即时进入事件队列） |
 | `fork` | `{session, atEntryId?}` | `{sessionId}` |
 | `export` | `{session, format:"markdown"\|"jsonl"}` | `{content}` |
 | `rename` | `{session, title}` | `{ok:true}` |
@@ -86,6 +86,8 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 | `applyRegistry` | `{extensionsDir?, builtinsBundlePath?}` | `{registryHash}` |
 | `wakeState` | `{session}` | `{active,at}` |
 | `shutdown` | `{}` | `{ok:true}` |
+
+**invoke 即时事件**：`invoke` 的 JS step 内 `ctx.emit(type,payload)` 除写入 draftOps（提交为 `custom` entry）外，还通过 `JsStepCallbacks::onEvent` 立即向 Host 事件队列推一条 `{type:"event", session, name:type, payload}`；step 完成后提交 draftOps 时推进 `eventScanSeq`，避免提交扫描重复发射。普通任务 step 的 `ctx.emit` 仍在提交后经 `emitAfterCommit` 发出。`Host::submit` 是线程安全的，但同步持有命令串行锁：客户端可把可能阻塞的 `invoke` 放在工作线程，并可并发 `submit({cmd:"abort", session})`（abort 在等待锁前先置 abort-cancel 标志，使在跑 JS step 在定时器/网络等待中快速退出）。
 
 ### 4.2 事件（`thinking_host_poll` 返回数组元素）
 
@@ -95,7 +97,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 - `live.patch` / `live.close`（kernel.md §7；D10）
 - `wake`：`{type:"wake", session, active, at}`
 - `task.changed`：`{type:"task.changed", session, task:TaskRecord}`（可选调试/检查面板）
-- `event`：扩展 `ctx.emit(type, payload)` 的透传（已作为 custom entry 提交）：`{type:"event", session, name:<type>, payload}`
+- `event`：扩展 `ctx.emit(type, payload)` 的透传（已作为 custom entry 提交）：`{type:"event", session, name:<type>, payload}`；普通 step 提交后发出，`invoke` 的 handler 执行期间即时发出（提交后不重复，见 §4.1 末注）
 - `error`：`{type:"error", session?, code, message}`（延迟命令 dispatch 失败时附 `command` 与 `commandId`）
 
 ### 4.3 只读会话

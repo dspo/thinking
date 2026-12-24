@@ -83,6 +83,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - [x] `spill_test`、`todo`（含在 `coding_test` 的 todo_read/todo_write 用例）、`mcp_test`（stdio mock server 基本 tools/list+call）、`opencode_integration_test`（命令 login/login_select/login_api_key/login_cancel、401 强刷重试不降级、目录缓存、用量事件；mock console）。
 - [x] `recipe_bytes_test`（I4 全场景回归）。
 - [x] 端到端：mock SSE 多轮工具循环 + 审批 + compaction + resume/fork + 重启混沌（`tests/e2e/{mock_wire.ts,e2e_agent_test.cpp,chaos_restart_test.cpp}`；fork 本体在 T5.2 补）。
+- [x] `tui_host_test`：真实 Host/视图协议接线（OS 单实例锁/PID、slash `/rename /effort /access /approval /fork /new /sessions /inspect /model /export`、`loadEarlier` 窗口回补、真实条目渲染、模型目录/setModel 落盘、API Key 登录、登录 `code` 即时事件/success 不翻回/取消慢流程 shutdown 不阻塞、builtins + mock SSE 流式纯文本→工具审批 gate→允许→tool_result→最终答复）；`tui_prototype` 保留 `--demo` UI 键鼠/弹层回归。
 - 退出：以上全绿；TUI 完整功能手测（登录卡、子代理页签、检查面板、/命令）。
 
 ### S5（导出 · 收尾 · 发布 v0.1）
@@ -102,7 +103,8 @@ tests/
   fixtures/{sessions,logfmt,mock}/
   support/engine/*.ts          # Bun 垫片（已存在）
   opencode/*.test.ts           # Bun 单测（已存在）
-  tui_prototype_test.cpp       # TUI 原型（RTXUI TimelineScreen 键盘/鼠标/流式/审批/弹层）
+  tui_prototype_test.cpp       # TUI --demo UI（RTXUI TimelineScreen 键盘/鼠标/流式/审批/弹层）
+  tui_host_test.cpp            # TUI 真实 Host（锁/PID、slash/视图文档、条目渲染、登录即时事件/取消、builtins+mock SSE 流式/审批）
 src/tui/…                     # C++23 + RTXUI TUI 源码
 extensions/…                   # 扩展 TS 源码 + dist/
 ```

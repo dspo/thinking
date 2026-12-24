@@ -9,7 +9,7 @@
 ## 2. 分层
 
 ```
-Surfaces: thinking_cli（C++） · src/tui/（C++23 + RTXUI 单进程；原型先行，批准后接线 thinking_runtime） · 宿主 C++ API / C ABI
+Surfaces: thinking_cli（C++） · src/tui/（C++23 + RTXUI 单进程；已接线 thinking_runtime Host/视图协议；--demo 保留 mock 冒烟） · 宿主 C++ API / C ABI
 Extensions: TS → esbuild bundle（extensions/dist/*.js + manifest.json），defineExtension 声明任务/工具/命令/sections/wraps/signals
 Runtime:  Host（命令/事件/线程）· QuickJS step 池 · llm-stream（Anthropic/OpenAI 两 wire）· effect providers
           （fs/process/net/crypto/granted/mcp）· ExecutionWorld 围栏 · MCP 动态工具 · session 配置注入
@@ -19,7 +19,7 @@ Kernel:   log（段/提交/fsync/快照/只读游标/迁移）· fold/SessionSta
 
 - **内核 C++23，零 QuickJS/libuv 依赖**（`thinking_kernel` 仅链接 xxHash）。
 - **运行时 C++23 + QuickJS-ng v0.18.0 + libcurl + SQLite3**（libuv/simdjson 列入 vcpkg 清单，v0.1 采用 std::thread/poll 与自有 JSON 实现；接口保持可替换）。
-- **TUI 单进程**：C++23 + RTXUI `thinking_tui`（ADR 0024；旧 Bun+Ink 已删除）；接线后同进程链接 `thinking_runtime`，经 Host 命令/事件通道（`submit`/`poll` + `rtxui::PostTask`）消费视图协议；不监听端口/不用 WebSocket。
+- **TUI 单进程**：C++23 + RTXUI `thinking_tui`（ADR 0024；旧 Bun+Ink 已删除）；同进程链接 `thinking_runtime`，UI 线程定时 `Host::poll` 并归约 `view.commit/live.patch/wake/event/error`，慢 `invoke` 在后台工作线程 `Host::submit` 以免冻结渲染；OS 建议锁保证同一 sessions-root 单实例；不监听端口/不用 WebSocket。
 - **导出/消费**：`src/export/` 纯函数导出 Markdown/JSONL；`find_package(thinking CONFIG)` 导出 `thinking::kernel` / `thinking::runtime` / `thinking::textfile` / `thinking::c`；详见 `docs/consumption.md`。
 
 ## 3. 数据与不变量
@@ -54,7 +54,7 @@ Kernel:   log（段/提交/fsync/快照/只读游标/迁移）· fold/SessionSta
 | 路径 | 职责 |
 |---|---|
 | `boundary/` | FFI/边界收口（C 字符串复制/释放） |
-| `host/` | Host 线程泵、命令分派（含 `invoke`/`export`/`fork`/`archive`）、事件扫描（event/view.commit/wake）、执行引擎（JS step、tool 桥、codemode、subagent） |
+| `host/` | Host 线程泵、命令分派（含 `invoke`/`export`/`fork`/`archive`）、事件扫描（event/view.commit/wake；invoke 的 `ctx.emit` 即时事件钩子）、执行引擎（JS step、tool 桥、codemode、subagent） |
 | `js/` | QuickJS 池/step 上下文、确定性 prelude（虚拟时钟/种子随机）、bundle 加载与注册表、模块桥 `engine:*`、codemode 沙箱 |
 | `effect/` | Provider 接口/ExecutionWorld 围栏、fs/process/net/crypto/granted providers |
 | `llm/` | curl multi 传输、SSE 解析、Anthropic Messages / OpenAI Chat Completions / Responses 三 wire 与错误分类 |
@@ -74,7 +74,7 @@ Kernel:   log（段/提交/fsync/快照/只读游标/迁移）· fold/SessionSta
 - **事件**：`view.commit`（含 session）、`live.patch`/`live.close`、`wake`、`task.changed`、`event`（扩展 emit 透传）、`error`。
 - **C ABI**：`thinking_version/thinking_free/thinking_host_new/thinking_host_free/thinking_host_submit/thinking_host_poll/thinking_host_query`。
 - **CLI**：`thinking_cli [--sessions-root DIR] new|list|show|fold|view|prompt|watch|export [--out]|fork|rename|archive|host|version`。
-- **TUI**：`thinking_tui [--sessions-root DIR] [--cwd DIR] [--model M] [--provider P] [--demo STATE]`（当前为可交互原型 mock 数据；接线后同进程 Host；详见 `docs/spec/tui.md`、`docs/tui-prototype.md`）。
+- **TUI**：`thinking_tui [--sessions-root DIR] [--cwd DIR] [--model M] [--provider P] [--extensions-dir DIR] [--builtins-manifest PATH] [--demo STATE]`（默认真实 Host/视图协议；`--demo` 为 mock UI 快照；详见 `docs/spec/tui.md`、`docs/tui-prototype.md`）。
 
 ## 8. 文档索引
 

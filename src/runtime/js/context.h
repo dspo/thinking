@@ -27,6 +27,8 @@ struct EvalHooks {
     std::function<bool()> cancelled;
     std::function<std::int64_t()> sessionSeq;
     std::function<std::int64_t(const std::string &phase)> nextEffectOrdinal;
+    // 可选即时事件钩子（invoke 命令的 ctx.emit）：在 step 尚未提交时即把事件交给宿主队列。
+    std::function<void(const std::string &type, const kernel::Json &payload)> onEvent;
     std::vector<kernel::Op> *draftOps = nullptr;
     std::vector<kernel::Json> *logs = nullptr;
 };

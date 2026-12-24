@@ -22,6 +22,7 @@ struct ChatRow {
     bool expandable = false;
     bool expanded = false;
     bool show_body = true;
+    bool show_who = true;
     bool pending_gate = false;
 };
 
@@ -37,6 +38,9 @@ inline void Fields(const ChatRow &row, rtxui::FieldSink &out) {
     out("expandable", row.expandable);
     out("expanded", row.expanded);
     out("show_body", row.show_body);
+    out("show_who", row.show_who);
+    out("has_head", (row.show_who && !row.who.empty()) || !row.badge.empty() || !row.meta.empty() ||
+                        row.expandable);
     out("has_badge", !row.badge.empty());
     out("has_meta", !row.meta.empty());
     out("has_detail", !row.detail.empty());
@@ -89,6 +93,7 @@ struct ModelItem {
     bool free = false;
     bool has_key = true;
     bool current = false;
+    std::int64_t context_window = 0;
 };
 
 inline void Fields(const ModelItem &item, rtxui::FieldSink &out) {

@@ -2,7 +2,7 @@
 
 > 本文件是从 `dspo/Steer.app` 的 `AGENTS.instructions.md` 裁剪而来的 C++ 规约事实源（去除 Qt/QML 部分）。
 > 所有 agent 编码、评审与提交前必须先遵守本文件；编码前先读 `.agents/skills/modern-cpp/SKILL.md`。
-> 第三方/外部依赖（FetchContent、vcpkg、QuickJS、RTXUI 等）不受本规约约束（经 SYSTEM include 隔离警告）。TUI 为 C++23 + RTXUI（见 §3，原型先行）。
+> 第三方/外部依赖（FetchContent、vcpkg、QuickJS、RTXUI 等）不受本规约约束（经 SYSTEM include 隔离警告）。TUI 为 C++23 + RTXUI（见 §3，已接线真实 Host；`--demo` 保留 mock UI 回归）。
 
 ---
 
@@ -82,11 +82,11 @@
 
 ## 3. TUI（C++23 + RTXUI）
 
-- TUI 位于 `src/tui/`，是 **C++23 + RTXUI** 的单进程应用（`thinking_tui`，目标依赖 `thinking_runtime`；RTXUI v0.1.5 经 FetchContent 引入，MIT，HTML/CSS 模板 + `rtxui::Screen`）。当前为**可交互原型**（mock 数据/本地定时器，用户批准后再接线 Host/视图协议；旧 `tui/` Bun+Ink 已删除，ADR 0024）。
-- 业务/状态机在后端：`extensions/`（TS，运行在 QuickJS runtime 或测试垫片）与 C++ 内核/运行时；TUI 只做「渲染视图协议 + 发送 Host 命令」，不与内核共享状态；同一 OS 进程内 runtime 线程与 UI 线程通过 `Host::submit`/`Host::poll` + `rtxui::PostTask` 传递，只有 UI 线程修改 RTXUI 组件状态。
+- TUI 位于 `src/tui/`，是 **C++23 + RTXUI** 的单进程应用（`thinking_tui`，链接 `thinking_runtime`；RTXUI v0.1.5 经 FetchContent 引入，MIT，HTML/CSS 模板 + `rtxui::Screen`）。默认连接真实 `thinking::Host`（`TuiBackend` + OS 建议锁单实例；慢 invoke 在工作线程，事件经 `poll` 归约）；`--demo` 仅保留 mock UI 冒烟/快照；旧 `tui/` Bun+Ink 已删除（ADR 0024）。
+- 业务/状态机在后端：`extensions/`（TS，运行在 QuickJS runtime 或测试垫片）与 C++ 内核/运行时；TUI 只做「渲染视图协议 + 发送 Host 命令」，不与内核共享状态；UI 线程经 `rtxui::PostDelayedTask` 轮询 `Host::poll` 并归约事件，慢 `invoke` 由后台工作线程 `Host::submit`，只有 UI 线程修改 RTXUI 组件状态。
 - 输出暂按纯文本流式展示（`white-space: pre-wrap`，保留换行/缩进），**不要求 stream Markdown**；后续可作为增强使用 RTXUI `<markdown>` 或自绘。
 - 交互参考 opencode TUI：顶部状态栏、可滚动转录（工具卡/thinking 折叠、审批卡、uncertain 卡、compaction）、队列面板、composer、右侧栏（会话信息/Todo/Tasks/子代理链接）、弹层（模型选择/会话列表/命令面板/帮助/检查面板/子代理只读/登录卡）、toast。
-- RTXUI 组件代码遵守本文件 C++23 Minus 规约与 `thinking_enable_strict_warnings`（第三方 RTXUI 头经 SYSTEM 隔离）；`RTXUI_STRICT=1 RTXUI_HEADLESS=WxH` 冒烟与 `tui_prototype` ctest 必绿；新增依赖须 MIT/BSD/Apache 免费商用许可。
+- RTXUI 组件代码遵守本文件 C++23 Minus 规约与 `thinking_enable_strict_warnings`（第三方 RTXUI 头经 SYSTEM 隔离）；`RTXUI_STRICT=1 RTXUI_HEADLESS=WxH` 冒烟、`tui_prototype`（mock `--demo` UI）与 `tui_host`（真实 Host/视图/SSE/登录即时事件）ctest 必绿；新增依赖须 MIT/BSD/Apache 免费商用许可。
 
 ## 4. Agent 执行清单
 
@@ -94,5 +94,5 @@
 2. 可恢复错误是否用 `std::expected` / `std::optional` 处理，而非业务层 `try/catch`？
 3. 是否避免协程、`deducing this`、Modules、多重实现继承、非 const 引用参数、自定义运算符、宏常量？
 4. 例外是否收口在 §2.4 的隔离边界并在守卫脚本登记？
-5. 是否通过 `cmake --build build -j 8`、`ctest --output-on-failure`（C++，含 `tui_prototype`）与 `bun test`、`bun run typecheck`（TS 扩展）、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh`？
+5. 是否通过 `cmake --build build -j 8`、`ctest --output-on-failure`（C++，含 `tui_prototype`/`tui_host`）与 `bun test`、`bun run typecheck`（TS 扩展）、`python3 script/check-cpp-boundaries.py`、`script/lint-cpp.sh`？
 6. 新增命名是否遵守 `.clang-tidy` 的目标风格（类/结构 `CamelCase`、函数/变量 `camelBack`、成员 `m_`、常量 `kCamelCase`）？

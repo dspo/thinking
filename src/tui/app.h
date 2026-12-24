@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <rtxui/rtxui.hpp>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "backend.h"
 #include "model.h"
 
 namespace thinking::tui {
@@ -14,9 +18,16 @@ namespace thinking::tui {
 class TuiApp : public rtxui::Component<TuiApp> {
 public:
     TuiApp();
+    ~TuiApp() override;
+    TuiApp(const TuiApp &) = delete;
+    TuiApp &operator=(const TuiApp &) = delete;
 
     std::string_view view;
     std::function<void()> on_quit;
+
+    // 正式模式：持有 sessionsRoot 单实例锁并连接 thinking::Host。
+    [[nodiscard]] bool start(const TuiLaunchOptions &options, std::string *error);
+    void shutdown();
 
     // ---- 顶部状态栏 ----
     std::string session_title;
@@ -151,9 +162,10 @@ public:
     void LoginCancelApiKey();
     void LoginCopyCode();
     void LoginOpenUri();
-    void LoginCompleteMock();
     void LoginCancel();
     void LoginRetry();
+    void LoadEarlier();
+    void ToggleSubagentRow(int index);
 
     // ---- 计算属性（模板直接引用）----
     [[nodiscard]] bool liveVisible() const;
@@ -171,6 +183,9 @@ public:
     [[nodiscard]] std::string gatePanelClass() const;
     [[nodiscard]] std::string slashPanelClass() const;
     [[nodiscard]] std::string modelCountLabel() const;
+    [[nodiscard]] std::string modelStatusText() const;
+    [[nodiscard]] std::string sidebarFooterText() const;
+    [[nodiscard]] std::string loadEarlierClass() const;
     [[nodiscard]] std::string inspectTabTasksClass() const;
     [[nodiscard]] std::string inspectTabDocsClass() const;
     [[nodiscard]] std::string inspectTabRecipeClass() const;
@@ -199,6 +214,27 @@ public:
     void applyDemoState(const std::string &name);
 
 private:
+    [[nodiscard]] bool isReal() const;
+    bool submitHost(const std::string &command, Json args, Json *result = nullptr,
+                    std::string *error = nullptr);
+    bool submitHostAsync(const std::string &command, Json args);
+    bool invokeAsync(const std::string &commandName, Json args = Json::object());
+    void schedulePoll();
+    void pollHost();
+    void handleHostEvent(const Json &event);
+    void refreshRealState();
+    std::vector<ChatRow> buildRowsFromEntries(const std::vector<Json> &entries,
+                                              const std::set<std::string> &expanded);
+    void rebuildSubagentRows();
+    void rebuildInspect();
+    void openSessionById(const std::string &sessionId, std::string *error);
+    void executeSlashReal(const std::string &name, const std::string &arg);
+    void loadModelsFromEvent(const Json &payload);
+    void applyLoginEvent(const Json &payload);
+    void refreshLoginFormState();
+    std::string findSubagentSession() const;
+    void requestCatalog();
+
     void bindAll();
     void seedMockData();
     void rebuildDerived();
@@ -238,6 +274,16 @@ private:
     int queued_seq = 0;
     int row_seq = 0;
     bool pending_scroll_bottom = true;
+    std::unique_ptr<TuiBackend> backend_;
+    std::set<std::string> expanded_ids_;
+    std::set<std::string> expanded_subagent_ids_;
+    std::string launch_cwd_;
+    std::string launch_model_;
+    std::string launch_provider_;
+    int poll_generation = 0;
+    bool poll_scheduled = false;
+    bool model_catalog_loaded = false;
+    std::string model_catalog_error;
 };
 
 }  // namespace thinking::tui

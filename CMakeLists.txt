@@ -233,10 +233,15 @@ if(THINKING_BUILD_TUI)
 
     add_executable(thinking_tui
         src/tui/main.cpp
-        src/tui/app.cpp)
+        src/tui/app.cpp
+        src/tui/backend.cpp
+        src/tui/instance_lock.cpp)
     target_include_directories(thinking_tui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_features(thinking_tui PRIVATE cxx_std_23)
-    target_link_libraries(thinking_tui PRIVATE rtxui::rtxui)
+    target_link_libraries(thinking_tui PRIVATE rtxui::rtxui thinking_runtime)
+    if(TARGET thinking_extensions)
+        add_dependencies(thinking_tui thinking_extensions)
+    endif()
     thinking_enable_strict_warnings(thinking_tui)
 endif()
 
@@ -717,12 +722,33 @@ if(THINKING_BUILD_TESTS)
     endif()
 
     if(THINKING_BUILD_TUI)
-        add_executable(tui_prototype_test tests/tui_prototype_test.cpp src/tui/app.cpp)
+        add_executable(tui_prototype_test
+            tests/tui_prototype_test.cpp
+            src/tui/app.cpp
+            src/tui/backend.cpp
+            src/tui/instance_lock.cpp)
         target_include_directories(tui_prototype_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(tui_prototype_test PRIVATE cxx_std_23)
-        target_link_libraries(tui_prototype_test PRIVATE rtxui::rtxui)
+        target_link_libraries(tui_prototype_test PRIVATE rtxui::rtxui thinking_runtime)
+        if(TARGET thinking_extensions)
+            add_dependencies(tui_prototype_test thinking_extensions)
+        endif()
         thinking_enable_strict_warnings(tui_prototype_test)
         add_test(NAME tui_prototype COMMAND tui_prototype_test)
+
+        add_executable(tui_host_test
+            tests/tui_host_test.cpp
+            src/tui/app.cpp
+            src/tui/backend.cpp
+            src/tui/instance_lock.cpp)
+        target_include_directories(tui_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_features(tui_host_test PRIVATE cxx_std_23)
+        target_link_libraries(tui_host_test PRIVATE rtxui::rtxui thinking_runtime)
+        if(TARGET thinking_extensions)
+            add_dependencies(tui_host_test thinking_extensions)
+        endif()
+        thinking_enable_strict_warnings(tui_host_test)
+        add_test(NAME tui_host COMMAND tui_host_test)
     endif()
 
     add_executable(runtime_export_test tests/runtime_export_test.cpp)

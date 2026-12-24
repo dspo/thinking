@@ -10,3 +10,7 @@
   5. **Web 约束工作法**：原型按 RTXUI 组合式用法实现（模板只做绑定/条件/循环/事件，样式用 CSS；模板表达式不写运算；顶层 `<style>`；组件/元素状态通过绑定成员变化驱动 Render）。发现 RTXUI 的 DOM 路径恢复在 composer 前增删 `<if>` 节点时会干扰 textarea 双向绑定，采用稳定容器 + `.hidden{display:none}` 面板规避（记录于 `docs/spec/tui.md` §2/§3）。
   6. **单实例锁**：接线后启用 OS 建议锁（POSIX `flock` / Windows `LockFileEx`）替代旧 Bun 版本的 stale-lock `unlinkSync`，消除 TOCTOU（对应评审线程 th_NFS17E）。
 - 影响：TUI 栈与构建目标变更；核心库零 UI 依赖不变；C ABI 保留供其它嵌入方使用；C++ TUI 原型期不改变运行时/内核行为。`docs/plan.md` D8/§6、`docs/spec/tui.md`、`docs/architecture.md`、`README.md`、`NOTICE` 同步更新。
+
+## 后续（同日）
+
+- 用户批准原型后已完成正式接线：`thinking_tui` 默认链接 `thinking_runtime`，`TuiBackend` 持有 `thinking::Host` 与 OS 建议锁；UI 线程经 `PostDelayedTask` 轮询 `Host::poll`，慢 `invoke` 走工作线程，`cancelActiveInvoke` 经 Host abort-cancel 取消；runtime 增加 invoke `ctx.emit` 即时事件钩子以支持登录 code 在设备流等待期间实时显示。新增 `tests/tui_host_test.cpp`（ctest `tui_host`），`--demo` 仅保留 UI 冒烟快照；详见 `docs/spec/tui.md`。

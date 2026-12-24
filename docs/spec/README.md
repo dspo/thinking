@@ -13,9 +13,9 @@
 | `src/runtime/` | Host 线程泵/命令/事件、QuickJS 池/确定性 step、`engine:*` 模块、fs/textfile/process/net/crypto/granted/llm-stream(三 wire)/mcp 执行器、codemode 沙箱、C ABI |
 | `src/export/` + `include/thinking/` | Markdown/JSONL 导出、Host/session/export/C ABI 公开头 |
 | `extensions/` | 13 个内建 bundle（generation/tool/coding/codemode/spill/subagent/approvals/compaction/reminders/instructions/skills/mcp/providers-opencode/misc）与构建管线 |
-| `src/tui/` | C++23 + RTXUI 单进程 TUI（原型：mock 数据可交互布局/键位/弹层；批准后接线 `thinking_runtime` Host 命令/事件通道） |
+| `src/tui/` | C++23 + RTXUI 单进程 TUI（默认连接真实 `thinking_runtime` Host 命令/事件通道与视图协议；`--demo` 保留 mock 布局/键位/弹层快照） |
 | `cli/` | `thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version） |
-| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke + `tui_prototype`（ctest 76）+ 扩展 Bun 单测（47） |
+| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke + `tui_prototype`/`tui_host`（ctest 77）+ 扩展 Bun 单测（47） |
 | `cmake/thinkingConfig.cmake.in` + `docs/consumption.md` | 安装态 `find_package(thinking CONFIG)` / FetchContent / C ABI 消费 |
 
 完成态架构总览与索引见 `docs/architecture.md`；扩展指南见 `docs/extension-guide.md`；决策记录见 `docs/adr/README.md`。
@@ -52,7 +52,7 @@ bun run typecheck                      # tsc --noEmit
 | `docs/spec/kernel.md` | SessionState/fold、entry/doc 词汇、Task 状态机/调度/所有权/等待/信号、Effect journal、Recipe、View 协议、fork/子会话 |
 | `docs/spec/runtime.md` | 目标与公开 API（C++ 头 / C ABI）、Host 线程模型、QuickJS 池与确定性环境、engine:* 模块、效应 kind 表、providers（fs/process/net/llm-stream/mcp）、宿主 JSON 命令面、CLI |
 | `docs/spec/extensions.md` | 扩展模型/打包、内建扩展规格（generation/tool/coding/codemode/subagent/approvals/compaction/spill/reminders/project_context/todo/mcp/opencode…）、系统提示词九段全文、压缩摘要提示词、重试分类表 |
-| `docs/spec/tui.md` | C++23 + RTXUI TUI：原型状态、布局/键位（对齐 opencode）、弹层与命令、接线 Host 计划；原型截图 `docs/tui-prototype.md` |
+| `docs/spec/tui.md` | C++23 + RTXUI TUI：真实 Host 接线、布局/键位（对齐 opencode）、弹层与命令、异步 invoke/取消、测试与已修复问题；`--demo` 快照见 `docs/tui-prototype.md` |
 | `docs/spec/testing.md` | 七条不变量测法、混沌矩阵、fixture、各阶段验收清单 |
 | `docs/tasks/README.md` + `docs/tasks/S1..S5.md` | **可委托任务卡**（48 个任务：目标/依赖/范围/要点/验收）、状态表、委托模板 |
 

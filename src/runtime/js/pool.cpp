@@ -64,6 +64,7 @@ std::expected<JsStepOutput, kernel::Error> JsPool::runStep(const JsStepRequest &
     if (callbacks.cancelled) hooks.cancelled = callbacks.cancelled;
     if (callbacks.sessionSeq) hooks.sessionSeq = callbacks.sessionSeq;
     if (callbacks.nextEffectOrdinal) hooks.nextEffectOrdinal = callbacks.nextEffectOrdinal;
+    if (callbacks.onEvent) hooks.onEvent = callbacks.onEvent;
     std::vector<kernel::Op> drafts;
     std::vector<kernel::Json> logs;
     hooks.draftOps = &drafts;

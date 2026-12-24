@@ -3,8 +3,16 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,7 +31,7 @@ const char *const kView = R"html(
     <span class="sep">│</span>
     <span class="session-title">{session_title}</span>
     <span class="spacer"></span>
-    <span class="pill pill-model" onclick="OpenModels">{session_provider}/{session_model}</span>
+    <span class="pill pill-model" onclick="OpenModels">{modelStatusText}</span>
     <span class="pill">ctx {context_label}</span>
     <span class="{statusClass}">{run_status}</span>
     <button class="ghost-btn" onclick="ToggleSidebar" tabindex="-1">▤</button>
@@ -33,6 +41,7 @@ const char *const kView = R"html(
   <div class="body">
     <main class="main-pane">
       <div class="transcript" id="transcript">
+        <div class="{loadEarlierClass}" onclick="LoadEarlier">↑ 加载更早</div>
         <if condition="{emptyConversation}">
           <div class="empty-state">
             <div class="empty-logo">◆ thinking</div>
@@ -48,9 +57,9 @@ const char *const kView = R"html(
         </if>
         <for each="{chat_rows}" as="row" key="{row.id}">
           <div class="msg {row.css_class}" id="{row.id}" onclick="ToggleRow({$index})">
-            <div class="msg-head">
+            <div class="msg-head" if="{row.has_head}">
               <span class="msg-badge" if="{row.has_badge}">{row.badge}</span>
-              <span class="{row.who_class}">{row.who}</span>
+              <span class="{row.who_class}" if="{row.show_who}">{row.who}</span>
               <span class="msg-meta" if="{row.has_meta}">{row.meta}</span>
               <span class="msg-chevron" if="{row.expandable}">{row.expand_label}</span>
             </div>
@@ -65,7 +74,6 @@ const char *const kView = R"html(
         <if condition="{liveVisible}">
           <div class="msg msg-assistant live-msg">
             <div class="msg-head">
-              <span class="who who-assistant">assistant</span>
               <span class="msg-badge live-badge">● streaming</span>
             </div>
             <div class="live-thinking" if="{hasLiveThinking}">✻ {live_thinking}</div>
@@ -130,7 +138,7 @@ const char *const kView = R"html(
       </div>
       <div class="side-section">
         <div class="section-label">会话</div>
-        <div class="kv"><span class="kv-k">model</span><span class="kv-v">{session_provider}/{session_model}</span></div>
+        <div class="kv"><span class="kv-k">model</span><span class="kv-v">{modelStatusText}</span></div>
         <div class="kv"><span class="kv-k">effort</span><span class="kv-v">{session_effort}</span></div>
         <div class="kv"><span class="kv-k">status</span><span class="{statusClass}">{run_status}</span></div>
         <div class="kv"><span class="kv-k">context</span><span class="kv-v">{context_label}</span></div>
@@ -155,7 +163,7 @@ const char *const kView = R"html(
         </for>
         <div class="side-link" onclick="OpenSubagent">▸ 查看子代理会话（只读）</div>
       </div>
-      <div class="side-footer">RTXUI prototype · mock data</div>
+      <div class="side-footer">{sidebarFooterText}</div>
     </aside>
   </div>
 
@@ -190,7 +198,7 @@ const char *const kView = R"html(
         </div>
       </for>
     </div>
-    <div class="dialog-hint">↑/↓ 选择 · Enter 打开 · 点击「新建」创建 · Esc 关闭（原型为 mock 会话）</div>
+    <div class="dialog-hint">↑/↓ 选择 · Enter 打开 · 点击「新建」创建 · Esc 关闭</div>
     <div class="login-actions"><button onclick="NewMockSession" tabindex="-1">＋ 新建会话</button></div>
   </dialog>
 
@@ -257,11 +265,12 @@ const char *const kView = R"html(
     <div class="subagent-title">{subagent_title}</div>
     <div class="subagent-transcript" id="subagent-transcript">
       <for each="{subagent_rows}" as="row" key="{row.id}">
-        <div class="msg {row.css_class}">
-          <div class="msg-head">
+        <div class="msg {row.css_class}" onclick="ToggleSubagentRow({$index})">
+          <div class="msg-head" if="{row.has_head}">
             <span class="msg-badge" if="{row.has_badge}">{row.badge}</span>
-            <span class="{row.who_class}">{row.who}</span>
+            <span class="{row.who_class}" if="{row.show_who}">{row.who}</span>
             <span class="msg-meta" if="{row.has_meta}">{row.meta}</span>
+            <span class="msg-chevron" if="{row.expandable}">{row.expand_label}</span>
           </div>
           <div class="msg-body" if="{row.show_body}">{row.body}</div>
           <div class="msg-detail" if="{row.expanded}">{row.detail}</div>
@@ -273,7 +282,7 @@ const char *const kView = R"html(
 
   <dialog open="{login_visible}" title="{loginTitle}">
     <if condition="{loginIsForm}">
-      <div class="login-sub">选择 provider 发起 OpenCode 登录（原型使用本地模拟设备流 / API Key）。</div>
+      <div class="login-sub">选择 provider 发起 OpenCode 登录（设备流授权或 API Key）。</div>
       <for each="{login_providers}" as="p" key="{p.id}">
         <div class="pick-row {p.css_class}" onclick="LoginPickProvider({$index})">
           <span class="pick-name">{p.label}</span>
@@ -302,7 +311,6 @@ const char *const kView = R"html(
       <div class="login-actions">
         <button onclick="LoginCopyCode" tabindex="-1">c 复制验证码</button>
         <button onclick="LoginOpenUri" tabindex="-1">o 打开链接</button>
-        <button onclick="LoginCompleteMock" tabindex="-1">Enter 模拟授权完成</button>
         <button onclick="LoginCancel" tabindex="-1">Esc 取消</button>
       </div>
       <div class="dialog-hint">{loginCodeHint}</div>
@@ -481,6 +489,10 @@ const char *const kView = R"html(
     padding: 1 2 0 2;
     gap: 1;
   }
+  .load-earlier {
+    color: var(--accent);
+    padding: 0 1;
+  }
   .empty-state {
     display: flex;
     flex-direction: column;
@@ -529,8 +541,7 @@ const char *const kView = R"html(
     padding-bottom: 0;
   }
   .msg-assistant {
-    border-left: heavy;
-    border-color: var(--green);
+    padding-left: 1;
   }
   .msg-thinking {
     border-left: heavy;
@@ -1167,6 +1178,8 @@ ChatRow makeRow(std::string id, std::string kind, std::string who, std::string b
     row.detail = std::move(detail);
     row.expandable = expandable;
     row.show_body = showBody;
+    row.show_who = row.kind != "user" && row.kind != "assistant" && row.kind != "compaction" &&
+                   row.kind != "system";
     row.css_class = "msg-" + row.kind;
     return row;
 }
@@ -1190,12 +1203,1474 @@ std::string loginKindName(int kind) {
     }
 }
 
+std::string formatTimestamp(std::int64_t epochMs) {
+    if (epochMs <= 0) return "";
+    const std::time_t seconds = static_cast<std::time_t>(epochMs / 1000);
+    std::tm tm{};
+#if defined(_WIN32)
+    (void)localtime_s(&tm, &seconds);
+#else
+    (void)localtime_r(&seconds, &tm);
+#endif
+    char buffer[32] = {};
+    if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &tm) == 0) return "";
+    return std::string(buffer);
+}
+
+std::string formatCost(std::int64_t micros) {
+    if (micros <= 0) return "";
+    const std::int64_t milli = (micros + 500) / 1000;
+    char buffer[48] = {};
+    (void)std::snprintf(buffer, sizeof(buffer), "$%lld.%03lld",
+                        static_cast<long long>(milli / 1000), static_cast<long long>(milli % 1000));
+    return std::string(buffer);
+}
+
+std::string exportFileName(const std::string &sessionId, const std::string &format,
+                           std::int64_t nowMs) {
+    std::string safe;
+    for (const char ch : sessionId) {
+        if (std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '_' || ch == '-') {
+            safe.push_back(ch);
+        }
+    }
+    safe = safe.substr(0, 12);
+    if (safe.empty()) safe = "session";
+    const std::time_t seconds = static_cast<std::time_t>(nowMs / 1000);
+    std::tm tm{};
+#if defined(_WIN32)
+    (void)gmtime_s(&tm, &seconds);
+#else
+    (void)gmtime_r(&seconds, &tm);
+#endif
+    char stamp[32] = {};
+    (void)std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H-%M-%SZ", &tm);
+    return "thinking-export-" + safe + "-" + std::string(stamp) +
+           (format == "jsonl" ? ".jsonl" : ".md");
+}
+
+std::string contentToText(const Json &content) {
+    if (content.isString()) return content.asString();
+    if (!content.isArray()) return "";
+    std::string out;
+    for (const auto &raw : content.asArray()) {
+        if (raw.isString()) {
+            if (!out.empty()) out += "\n";
+            out += raw.asString();
+            continue;
+        }
+        if (!raw.isObject()) continue;
+        const std::string type = stringField(raw, "type");
+        if (type == "text") {
+            const std::string text = stringField(raw, "text");
+            if (text.empty()) continue;
+            if (!out.empty()) out += "\n";
+            out += text;
+        } else if (type == "thinking") {
+            const std::string text = stringField(raw, "thinking");
+            if (text.empty()) continue;
+            if (!out.empty()) out += "\n";
+            out += text;
+        } else if (type == "image") {
+            const std::string mime = stringField(raw, "mimeType", "image");
+            if (!out.empty()) out += "\n";
+            out += "[image " + mime + "]";
+        }
+    }
+    return out;
+}
+
+std::string messageContentText(const Json &body) {
+    const Json *message = field(body, "message");
+    if (message == nullptr || !message->isObject()) {
+        const Json *content = field(body, "content");
+        return content != nullptr ? contentToText(*content) : std::string();
+    }
+    const Json *content = field(*message, "content");
+    return content != nullptr ? contentToText(*content) : std::string();
+}
+
+std::string toolResultText(const Json &body) {
+    if (const Json *content = field(body, "content")) {
+        return contentToText(*content);
+    }
+    if (const Json *details = field(body, "details")) {
+        return thinking::kernel::canonical(*details);
+    }
+    return "";
+}
+
+std::string summarizeToolArgs(const std::string &name, const Json &args) {
+    for (const char *key : {"path", "command", "pattern", "url", "task"}) {
+        const std::string value = stringField(args, key);
+        if (!value.empty()) {
+            return value.size() > 84 ? truncateUtf8(value, 82) + "…" : value;
+        }
+    }
+    const std::string compact = thinking::kernel::canonical(args);
+    if (compact.empty() || compact == "{}") return name;
+    return compact.size() > 84 ? truncateUtf8(compact, 82) + "…" : compact;
+}
+
+std::string joinParts(const std::vector<std::string> &parts, std::string_view sep) {
+    std::string out;
+    for (const auto &part : parts) {
+        if (part.empty()) continue;
+        if (!out.empty()) out += sep;
+        out += part;
+    }
+    return out;
+}
+
+int parseSmallIndex(std::string_view text) {
+    if (text.empty() || text.size() > 6) return 0;
+    int value = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') return 0;
+        value = value * 10 + (ch - '0');
+    }
+    return value;
+}
+
 }  // namespace
 
 TuiApp::TuiApp() {
     view = kView;
     seedMockData();
     bindAll();
+}
+
+TuiApp::~TuiApp() { shutdown(); }
+
+bool TuiApp::isReal() const { return backend_ != nullptr && backend_->running(); }
+
+void TuiApp::shutdown() {
+    ++poll_generation;
+    poll_scheduled = false;
+    if (backend_ != nullptr) {
+        backend_->shutdown();
+        backend_.reset();
+    }
+}
+
+bool TuiApp::submitHost(const std::string &command, Json args, Json *result, std::string *error) {
+    if (!isReal()) {
+        if (error != nullptr) *error = "host not connected";
+        return false;
+    }
+    auto output = backend_->submit(command, std::move(args), error);
+    if (!output) return false;
+    if (result != nullptr) *result = *output;
+    return true;
+}
+
+bool TuiApp::submitHostAsync(const std::string &command, Json args) {
+    if (!isReal()) return false;
+    return backend_->submitAsync(command, std::move(args));
+}
+
+bool TuiApp::invokeAsync(const std::string &commandName, Json args) {
+    if (!isReal()) return false;
+    return submitHostAsync("invoke",
+                           thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                       {"command", Json(commandName)},
+                                                       {"args", std::move(args)}}));
+}
+
+void TuiApp::schedulePoll() {
+    if (!isReal() || poll_scheduled) return;
+    poll_scheduled = true;
+    const int generation = poll_generation;
+    rtxui::PostDelayedTask(
+        [this, generation] {
+            if (generation != poll_generation) return;
+            poll_scheduled = false;
+            if (!isReal()) return;
+            pollHost();
+        },
+        std::chrono::milliseconds(33));
+}
+
+void TuiApp::pollHost() {
+    if (!isReal()) return;
+    bool refresh = false;
+    bool scroll = false;
+    for (const auto &event : backend_->pollEvents(128)) {
+        const std::string type = stringField(event, "type");
+        const bool stateChanged = backend_->applyEvent(event);
+        if (stateChanged) refresh = true;
+        if (type == "view.commit" || type == "live.patch" || type == "live.close") scroll = true;
+        if (type == "error") refresh = true;
+        handleHostEvent(event);
+    }
+    if (refresh) {
+        refreshRealState();
+        if (scroll) pending_scroll_bottom = true;
+    } else if (show_inspect) {
+        rebuildInspect();
+    }
+    schedulePoll();
+}
+
+void TuiApp::handleHostEvent(const Json &event) {
+    const std::string type = stringField(event, "type");
+    const std::string eventSession = stringField(event, "session");
+    if (!eventSession.empty() && eventSession != backend_->session_id &&
+        eventSession != backend_->subagent_session_id) {
+        return;
+    }
+    if (type == "event") {
+        const std::string name = stringField(event, "name");
+        const Json *payload = field(event, "payload");
+        const Json empty = Json::object();
+        const Json &data = payload != nullptr ? *payload : empty;
+        if (name == "login" && data.isObject()) {
+            // 用户已关闭登录卡：忽略迟到的代码/成功/失败事件；运行中 token 过期仍提示重新登录。
+            const std::string state = stringField(data, "state");
+            if (login_visible || state == "expired") {
+                applyLoginEvent(data);
+                rebuildDerived();
+            }
+        } else if (name == "models" && data.isObject()) {
+            loadModelsFromEvent(data);
+        }
+    } else if (type == "error") {
+        const std::string code = stringField(event, "code", "error");
+        const std::string message = stringField(event, "message");
+        showToast(message.empty() ? code : code + ": " + message);
+    }
+}
+
+bool TuiApp::start(const TuiLaunchOptions &options, std::string *error) {
+    shutdown();
+    closeAllDemos();
+    backend_ = std::make_unique<TuiBackend>();
+    if (!backend_->start(options, error)) {
+        backend_.reset();
+        return false;
+    }
+    launch_cwd_ = options.cwd;
+    if (launch_cwd_.empty()) {
+        std::error_code ec;
+        const auto cwd = std::filesystem::current_path(ec);
+        launch_cwd_ = ec ? "." : cwd.string();
+    }
+    launch_model_ = options.model;
+    launch_provider_ = options.provider;
+
+    chat_rows.clear();
+    live_text.clear();
+    live_thinking.clear();
+    streaming = false;
+    draft.clear();
+    ++draft_epoch;
+    queue_items.clear();
+    gate_active = false;
+    gate_tool.clear();
+    gate_args.clear();
+    gate_key.clear();
+    has_failure = false;
+    failure_text.clear();
+    todo_rows.clear();
+    task_rows.clear();
+    model_items.clear();
+    model_rows.clear();
+    model_filter.clear();
+    current_model_key.clear();
+    session_items.clear();
+    session_rows.clear();
+    session_filter.clear();
+    inspect_tasks.clear();
+    inspect_docs.clear();
+    inspect_recipe.clear();
+    inspect_events.clear();
+    subagent_rows.clear();
+    subagent_title.clear();
+    login_visible = false;
+    login_kind = 0;
+    login_selected = 0;
+    login_api_key_open = false;
+    login_api_key.clear();
+    login_provider_id.clear();
+    login_provider_label_value.clear();
+    login_user_code.clear();
+    login_uri.clear();
+    login_account.clear();
+    login_error.clear();
+    login_copied = false;
+    login_providers.clear();
+    expanded_ids_.clear();
+    expanded_subagent_ids_.clear();
+    session_title = "New session";
+    session_cwd = launch_cwd_;
+    session_provider.clear();
+    session_model.clear();
+    model_catalog_loaded = false;
+    model_catalog_error.clear();
+    session_effort = "medium";
+    context_label = "0";
+    cache_label = "0%";
+    cost_label.clear();
+    run_status = "idle";
+
+    Json listed;
+    if (!backend_->listSessions(&listed, error)) {
+        backend_->shutdown();
+        backend_.reset();
+        return false;
+    }
+    std::string chosen;
+    std::int64_t newest = -1;
+    if (const Json *sessions = field(listed, "sessions");
+        sessions != nullptr && sessions->isArray()) {
+        for (const auto &item : sessions->asArray()) {
+            const std::string id = stringField(item, "sessionId");
+            if (id.empty()) continue;
+            const std::int64_t updated = intField(item, "updatedAt", 0);
+            if (chosen.empty() || updated >= newest) {
+                chosen = id;
+                newest = updated;
+            }
+        }
+    }
+    if (chosen.empty()) {
+        if (!backend_->createSession(launch_cwd_, launch_model_, launch_provider_, &chosen,
+                                     error)) {
+            backend_->shutdown();
+            backend_.reset();
+            return false;
+        }
+    }
+    if (!backend_->openSession(chosen, false, false, error)) {
+        backend_->shutdown();
+        backend_.reset();
+        return false;
+    }
+    refreshRealState();
+    requestCatalog();
+    pending_scroll_bottom = true;
+    // 若 Screen 已存在则兜底启动轮询；否则 Digest 首次渲染时启动（RTXUI 无 runner 时会丢弃任务）。
+    const int generation = poll_generation;
+    rtxui::PostTask([this, generation] {
+        if (generation == poll_generation) schedulePoll();
+    });
+    return true;
+}
+
+void TuiApp::requestCatalog() {
+    if (!isReal() || backend_->session_id.empty()) return;
+    if (!invokeAsync("catalog")) showToast("模型目录请求失败：host 不可用");
+}
+
+std::string TuiApp::findSubagentSession() const {
+    if (!isReal()) return "";
+    for (const auto &task : backend_->tasks) {
+        if (stringField(task, "name") != "subagent") continue;
+        const Json *checkpoint = field(task, "checkpoint");
+        if (checkpoint != nullptr && checkpoint->isObject()) {
+            const Json *sub = field(*checkpoint, "subagent");
+            if (sub != nullptr && sub->isObject()) {
+                const std::string child = stringField(*sub, "childSessionId");
+                if (!child.empty()) return child;
+            }
+            const std::string direct = stringField(*checkpoint, "childSessionId");
+            if (!direct.empty()) return direct;
+        }
+        const Json *result = field(task, "result");
+        if (result != nullptr && result->isObject()) {
+            const std::string child = stringField(*result, "sessionId");
+            if (!child.empty()) return child;
+        }
+    }
+    const auto liveIt = backend_->docs.find("live");
+    if (liveIt != backend_->docs.end()) {
+        const Json *tools = field(liveIt->second, "tools");
+        if (tools != nullptr && tools->isArray()) {
+            for (const auto &tool : tools->asArray()) {
+                const std::string child = stringField(tool, "childSession");
+                if (!child.empty()) return child;
+            }
+        }
+    }
+    return "";
+}
+
+void TuiApp::openSessionById(const std::string &sessionId, std::string *error) {
+    if (!backend_->openSession(sessionId, false, false, error)) return;
+    expanded_ids_.clear();
+    expanded_subagent_ids_.clear();
+    show_subagent = false;
+    subagent_rows.clear();
+    subagent_title.clear();
+    refreshRealState();
+    requestCatalog();
+    pending_scroll_bottom = true;
+}
+
+std::vector<ChatRow> TuiApp::buildRowsFromEntries(const std::vector<Json> &entries,
+                                                  const std::set<std::string> &expanded) {
+    std::vector<ChatRow> rows;
+    const bool includeLive =
+        isReal() && std::addressof(entries) == std::addressof(backend_->entries);
+    auto findRow = [&rows](const std::string &id) -> std::size_t {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].id == id) return i;
+        }
+        return rows.size();
+    };
+    auto styleRow = [](ChatRow &row) {
+        row.css_class = "msg-" + row.kind;
+        row.show_who = row.kind == "tool" || row.kind == "tool_error" || row.kind == "thinking" ||
+                       row.kind == "uncertain";
+    };
+    for (const auto &entry : entries) {
+        const std::string kind = stringField(entry, "kind");
+        const std::string id = stringField(entry, "id");
+        const Json *bodyPtr = field(entry, "body");
+        const Json emptyBody = Json::object();
+        const Json &body = bodyPtr != nullptr && bodyPtr->isObject() ? *bodyPtr : emptyBody;
+        if (kind == "user") {
+            ChatRow row;
+            row.id = id;
+            row.kind = "user";
+            row.body = messageContentText(body);
+            row.show_body = true;
+            row.expandable = false;
+            styleRow(row);
+            if (!row.body.empty()) rows.push_back(std::move(row));
+            continue;
+        }
+        if (kind == "assistant") {
+            const Json *message = field(body, "message");
+            const Json *content = message != nullptr && message->isObject()
+                                      ? field(*message, "content")
+                                      : field(body, "content");
+            if (content == nullptr) continue;
+            if (content->isString()) {
+                ChatRow row;
+                row.id = id;
+                row.kind = "assistant";
+                row.body = content->asString();
+                row.show_body = true;
+                styleRow(row);
+                if (!row.body.empty()) rows.push_back(std::move(row));
+                continue;
+            }
+            if (!content->isArray()) continue;
+            const auto &blocks = content->asArray();
+            for (std::size_t index = 0; index < blocks.size(); ++index) {
+                const Json &block = blocks[index];
+                if (!block.isObject()) continue;
+                const std::string type = stringField(block, "type");
+                const std::string suffix = ":" + std::to_string(index);
+                if (type == "text") {
+                    const std::string text = stringField(block, "text");
+                    if (text.empty()) continue;
+                    ChatRow row;
+                    row.id = id;
+                    row.id += ":text";
+                    row.id += suffix;
+                    row.kind = "assistant";
+                    row.body = text;
+                    row.show_body = true;
+                    styleRow(row);
+                    rows.push_back(std::move(row));
+                } else if (type == "thinking") {
+                    const std::string thinking = stringField(block, "thinking");
+                    if (thinking.empty()) continue;
+                    ChatRow row;
+                    row.id = id;
+                    row.id += ":thinking";
+                    row.id += suffix;
+                    row.kind = "thinking";
+                    row.who = "thinking";
+                    row.detail = thinking;
+                    row.show_body = false;
+                    row.expandable = true;
+                    row.expanded = expanded.contains(row.id);
+                    styleRow(row);
+                    rows.push_back(std::move(row));
+                } else if (type == "redacted_thinking") {
+                    ChatRow row;
+                    row.id = id;
+                    row.id += ":thinking";
+                    row.id += suffix;
+                    row.kind = "thinking";
+                    row.who = "thinking";
+                    row.detail = "[redacted thinking]";
+                    row.show_body = false;
+                    row.expandable = true;
+                    row.expanded = expanded.contains(row.id);
+                    styleRow(row);
+                    rows.push_back(std::move(row));
+                } else if (type == "tool_use") {
+                    const std::string callId = stringField(block, "id");
+                    const std::string name = stringField(block, "name", "tool");
+                    const Json *inputPtr = field(block, "input");
+                    const Json inputValue = inputPtr != nullptr ? *inputPtr : Json::object();
+                    ChatRow row;
+                    row.id = "tool:" + (callId.empty() ? id + suffix : callId);
+                    row.kind = "tool";
+                    row.who = name;
+                    row.badge = "⚙";
+                    row.meta = summarizeToolArgs(name, inputValue);
+                    row.detail = thinking::kernel::canonical(inputValue);
+                    if (includeLive && !callId.empty()) {
+                        const auto it = backend_->live_targets.find("tools." + callId + ".output");
+                        if (it != backend_->live_targets.end() && !it->second.empty()) {
+                            row.detail += "\n── output ──\n" + it->second;
+                        }
+                    }
+                    row.show_body = false;
+                    row.expandable = true;
+                    row.expanded = expanded.contains(row.id);
+                    styleRow(row);
+                    if (findRow(row.id) == rows.size()) rows.push_back(std::move(row));
+                }
+            }
+            continue;
+        }
+        if (kind == "tool_result") {
+            const std::string callId = stringField(body, "toolUseId");
+            const std::string name = stringField(body, "name", "tool");
+            const bool isError = boolField(body, "isError");
+            const std::string output = toolResultText(body);
+            const Json *details = field(body, "details");
+            const bool uncertain =
+                details != nullptr && details->isObject() && boolField(*details, "uncertain");
+            const std::string rowId = "tool:" + callId;
+            std::size_t index = callId.empty() ? rows.size() : findRow(rowId);
+            if (uncertain) {
+                ChatRow row;
+                row.id = index < rows.size() ? rows[index].id : "toolresult:" + id;
+                row.kind = "uncertain";
+                row.who = "effect_uncertain";
+                row.badge = "⚠";
+                row.meta = details != nullptr ? stringField(*details, "key") : std::string();
+                row.body = output;
+                row.detail = thinking::kernel::canonical(*details);
+                row.show_body = true;
+                row.expandable = false;
+                styleRow(row);
+                if (index < rows.size())
+                    rows[index] = std::move(row);
+                else
+                    rows.push_back(std::move(row));
+                continue;
+            }
+            if (index < rows.size()) {
+                ChatRow &row = rows[index];
+                row.kind = isError ? "tool_error" : "tool";
+                row.who = name;
+                row.badge = isError ? "✗" : "✓";
+                row.detail = output.empty() ? row.detail : output;
+                row.expandable = true;
+                row.expanded = expanded.contains(row.id);
+                row.show_body = false;
+                styleRow(row);
+            } else {
+                ChatRow row;
+                row.id = "toolresult:" + id;
+                row.kind = isError ? "tool_error" : "tool";
+                row.who = name;
+                row.badge = isError ? "✗" : "✓";
+                row.meta = callId;
+                row.detail = output;
+                row.show_body = false;
+                row.expandable = true;
+                row.expanded = expanded.contains(row.id);
+                styleRow(row);
+                rows.push_back(std::move(row));
+            }
+            continue;
+        }
+        if (kind == "compaction") {
+            ChatRow row;
+            row.id = id;
+            row.kind = "compaction";
+            row.body = "── compressed ──";
+            const std::string summary = stringField(body, "summary");
+            if (!summary.empty()) row.body += "\n" + summary;
+            row.show_body = true;
+            styleRow(row);
+            rows.push_back(std::move(row));
+            continue;
+        }
+        if (kind == "context_edit") {
+            ChatRow row;
+            row.id = id;
+            row.kind = "system";
+            const std::string target = stringField(body, "target", "?");
+            row.body = "[context edit → " + target + (boolField(body, "omit") ? " omit" : "") + "]";
+            row.show_body = true;
+            styleRow(row);
+            rows.push_back(std::move(row));
+            continue;
+        }
+        if (kind == "system" || kind == "reset") {
+            ChatRow row;
+            row.id = id;
+            row.kind = "system";
+            row.body = kind == "reset" ? "[reset]" : messageContentText(body);
+            if (row.body.empty()) row.body = "[" + kind + "]";
+            row.show_body = true;
+            styleRow(row);
+            rows.push_back(std::move(row));
+            continue;
+        }
+        // usage / custom(event) 不进对话转录。
+    }
+    return rows;
+}
+
+void TuiApp::rebuildSubagentRows() {
+    if (!isReal()) return;
+    subagent_rows = buildRowsFromEntries(backend_->subagent_entries, expanded_subagent_ids_);
+}
+
+void TuiApp::rebuildInspect() {
+    if (!isReal()) return;
+    inspect_tasks.clear();
+    std::size_t taskIndex = 0;
+    for (const auto &task : backend_->tasks) {
+        const std::string id = stringField(task, "id");
+        const std::string name = stringField(task, "name");
+        const std::string version = stringField(task, "version");
+        const std::string status = stringField(task, "status");
+        const std::string phase = stringField(task, "phase");
+        std::string text = id;
+        text += "  ";
+        text += name;
+        text += "@";
+        text += version;
+        text += "  ";
+        text += status;
+        if (!phase.empty()) text += "  phase=" + phase;
+        const Json *waiting = field(task, "waitingOn");
+        if (waiting != nullptr && waiting->isArray() && !waiting->asArray().empty()) {
+            std::vector<std::string> tokens;
+            for (const auto &token : waiting->asArray()) {
+                if (token.isString()) tokens.push_back(token.asString());
+            }
+            text += "  waitingOn=" + joinParts(tokens, ",");
+        }
+        const std::string owner = stringField(task, "owner");
+        if (!owner.empty()) text += "  owner=" + owner;
+        const std::int64_t attempt = intField(task, "attempt", 0);
+        if (attempt > 0) text += "  attempt=" + std::to_string(attempt);
+        std::string cls = "inspect-dim";
+        if (status == "running") {
+            cls = "inspect-ok";
+        } else if (status == "waiting" || status == "sleeping" || status == "pending") {
+            cls = "inspect-warn";
+        } else if (status == "failed") {
+            cls = "inspect-error";
+        }
+        inspect_tasks.push_back(InspectListItem{"it-" + std::to_string(++taskIndex), text, cls});
+    }
+
+    inspect_docs.clear();
+    std::size_t docIndex = 0;
+    for (const auto &[name, value] : backend_->docs) {
+        std::string summary;
+        if (name == "live" && value.isObject()) {
+            summary = "status=" + stringField(value, "status", "?");
+            const std::string failure = stringField(value, "runFailure");
+            if (!failure.empty()) summary += " runFailure=" + failure;
+            if (const Json *gate = field(value, "pendingGate");
+                gate != nullptr && gate->isObject()) {
+                summary += " pendingGate=" + stringField(*gate, "key");
+            }
+            if (const Json *tools = field(value, "tools"); tools != nullptr && tools->isArray()) {
+                summary += " tools=" + std::to_string(tools->asArray().size());
+            }
+        } else if (name == "inbox" && value.isArray()) {
+            std::size_t queued = 0;
+            for (const auto &item : value.asArray()) {
+                if (stringField(item, "state") == "queued") ++queued;
+            }
+            summary = std::to_string(value.asArray().size()) + " items (" + std::to_string(queued) +
+                      " queued)";
+        } else if (name == "approvals" && value.isObject()) {
+            summary = std::to_string(value.asObject().size()) + " decisions";
+        } else if (name == "prompt" && value.isObject()) {
+            const Json *sections = field(value, "sections");
+            const Json *tools = field(value, "tools");
+            const Json *missing = field(value, "missing");
+            summary =
+                "recipeId=" + stringField(value, "recipeId") + " sections=" +
+                std::to_string(
+                    sections != nullptr && sections->isArray() ? sections->asArray().size() : 0) +
+                " tools=" +
+                std::to_string(tools != nullptr && tools->isArray() ? tools->asArray().size() : 0) +
+                " missing=" +
+                std::to_string(missing != nullptr && missing->isArray() ? missing->asArray().size()
+                                                                        : 0);
+        } else if (name == "textfile" && value.isObject()) {
+            std::vector<std::string> keys;
+            for (const auto &[key, ignored] : value.asObject()) {
+                (void)ignored;
+                keys.push_back(key);
+            }
+            summary = std::to_string(keys.size()) + " files: " + joinParts(keys, ", ");
+        } else {
+            summary = truncateUtf8(thinking::kernel::canonical(value), 120);
+        }
+        std::string itemId = "id-";
+        itemId += std::to_string(++docIndex);
+        std::string text = "  ";
+        text += name;
+        text += "  ";
+        text += summary;
+        inspect_docs.emplace_back(
+            InspectListItem{std::move(itemId), std::move(text), "inspect-dim"});
+    }
+
+    inspect_recipe.clear();
+    std::size_t recipeIndex = 0;
+    const auto promptIt = backend_->docs.find("prompt");
+    if (promptIt != backend_->docs.end() && promptIt->second.isObject()) {
+        const Json &prompt = promptIt->second;
+        inspect_recipe.push_back(InspectListItem{"ir-" + std::to_string(++recipeIndex),
+                                                 "recipe " + stringField(prompt, "recipeId") +
+                                                     "  model=" + stringField(prompt, "model") +
+                                                     "  effort=" + stringField(prompt, "effort"),
+                                                 "inspect-dim"});
+        if (const Json *sections = field(prompt, "sections");
+            sections != nullptr && sections->isArray()) {
+            for (const auto &section : sections->asArray()) {
+                inspect_recipe.push_back(
+                    InspectListItem{"ir-" + std::to_string(++recipeIndex),
+                                    "  section " + stringField(section, "name") +
+                                        " hash=" + truncateUtf8(stringField(section, "hash"), 12),
+                                    "inspect-dim"});
+            }
+        }
+        if (const Json *tools = field(prompt, "tools"); tools != nullptr && tools->isArray()) {
+            std::vector<std::string> names;
+            for (const auto &tool : tools->asArray()) names.push_back(stringField(tool, "name"));
+            inspect_recipe.push_back(InspectListItem{
+                "ir-" + std::to_string(++recipeIndex),
+                "  tools(" + std::to_string(names.size()) + "): " + joinParts(names, ", "),
+                "inspect-dim"});
+        }
+        if (const Json *missing = field(prompt, "missing");
+            missing != nullptr && missing->isArray() && !missing->asArray().empty()) {
+            std::vector<std::string> names;
+            for (const auto &item : missing->asArray()) {
+                names.push_back(item.isString()
+                                    ? item.asString()
+                                    : truncateUtf8(thinking::kernel::canonical(item), 32));
+            }
+            inspect_recipe.push_back(InspectListItem{"ir-" + std::to_string(++recipeIndex),
+                                                     "  missing: " + joinParts(names, ", "),
+                                                     "inspect-warn"});
+        }
+    }
+    if (inspect_recipe.empty()) {
+        inspect_recipe.push_back(
+            InspectListItem{"ir-0", "（尚无 prompt/recipe 文档）", "inspect-dim"});
+    }
+
+    inspect_events.clear();
+    std::size_t eventIndex = 0;
+    const std::size_t start =
+        backend_->recent_events.size() > 12 ? backend_->recent_events.size() - 12 : 0;
+    for (std::size_t i = start; i < backend_->recent_events.size(); ++i) {
+        inspect_events.push_back(InspectListItem{"ie-" + std::to_string(++eventIndex),
+                                                 backend_->recent_events[i], "inspect-dim"});
+    }
+    if (inspect_events.empty()) {
+        inspect_events.push_back(InspectListItem{"ie-0", "（尚无事件）", "inspect-dim"});
+    }
+}
+
+void TuiApp::refreshRealState() {
+    if (!isReal()) return;
+    const auto doc = [this](std::string_view name) -> const Json * {
+        const auto it = backend_->docs.find(std::string(name));
+        return it == backend_->docs.end() ? nullptr : &it->second;
+    };
+    const Json *meta = doc("meta");
+    const Json *agent = doc("agent");
+    const Json *usage = doc("usage");
+    const Json *live = doc("live");
+
+    session_title = meta != nullptr ? stringField(*meta, "title", "New session") : "New session";
+    session_cwd = meta != nullptr ? stringField(*meta, "cwd", launch_cwd_) : launch_cwd_;
+    session_provider = agent != nullptr ? stringField(*agent, "provider") : std::string();
+    session_model = agent != nullptr ? stringField(*agent, "model") : std::string();
+    session_effort = agent != nullptr ? stringField(*agent, "effort", "medium") : "medium";
+    current_model_key = session_model;
+    if (!session_model.empty() && !session_provider.empty() &&
+        !session_model.starts_with(session_provider + "/")) {
+        current_model_key = session_provider + "/" + session_model;
+    }
+
+    std::int64_t contextTokens = 0;
+    std::int64_t cacheRead = 0;
+    std::int64_t input = 0;
+    std::int64_t cacheWrite = 0;
+    std::string costText;
+    if (usage != nullptr && usage->isObject()) {
+        contextTokens = intField(*usage, "contextTokens", 0);
+        input = intField(*usage, "input", 0);
+        cacheRead = intField(*usage, "cacheRead", 0);
+        cacheWrite = intField(*usage, "cacheWrite", 0);
+        const std::int64_t output = intField(*usage, "output", 0);
+        if (contextTokens <= 0) contextTokens = input + output;
+        costText = formatCost(intField(*usage, "costMicros", 0));
+    }
+    if (live != nullptr && live->isObject()) {
+        const std::int64_t liveContext = intField(*live, "contextTokens", 0);
+        if (liveContext > 0) contextTokens = liveContext;
+    }
+    std::int64_t contextWindow = 0;
+    for (const auto &item : model_items) {
+        if (item.route_key == current_model_key && item.context_window > 0) {
+            contextWindow = item.context_window;
+            break;
+        }
+    }
+    if (contextWindow <= 0 && agent != nullptr) {
+        contextWindow = intField(*agent, "contextWindow", 0);
+    }
+    context_label =
+        formatTokens(static_cast<std::uint64_t>(std::max<std::int64_t>(0, contextTokens)));
+    if (contextWindow > 0) {
+        context_label += " / " + formatTokens(static_cast<std::uint64_t>(contextWindow));
+    }
+    const std::int64_t cacheTotal = cacheRead + input + cacheWrite;
+    cache_label =
+        cacheTotal > 0
+            ? std::to_string(static_cast<std::int64_t>(std::llround(
+                  static_cast<double>(cacheRead) * 100.0 / static_cast<double>(cacheTotal)))) +
+                  "%"
+            : "0%";
+    cost_label = std::move(costText);
+
+    const std::string liveStatus = live != nullptr ? stringField(*live, "status") : std::string();
+    gate_active = false;
+    gate_tool.clear();
+    gate_args.clear();
+    gate_key.clear();
+    if (live != nullptr) {
+        const Json *gate = field(*live, "pendingGate");
+        if (gate != nullptr && gate->isObject()) {
+            gate_key = stringField(*gate, "key");
+            if (!gate_key.empty()) {
+                gate_active = true;
+                gate_tool = stringField(*gate, "tool", "tool");
+                const Json *args = field(*gate, "args");
+                gate_args = args != nullptr ? thinking::kernel::canonical(*args) : std::string();
+            }
+        }
+    }
+    has_failure = false;
+    failure_text.clear();
+    if (live != nullptr) {
+        const std::string runFailure = stringField(*live, "runFailure");
+        if (!runFailure.empty()) {
+            has_failure = true;
+            failure_text = runFailure;
+            if (const Json *resilience = field(*live, "resilience");
+                resilience != nullptr && resilience->isObject()) {
+                const std::string lastError = stringField(*resilience, "lastError");
+                if (!lastError.empty()) failure_text += " · " + truncateUtf8(lastError, 200);
+            }
+            if (runFailure == "no_model") failure_text += "（/login 登录后 /model 选择模型）";
+        }
+    }
+
+    const bool busy = backend_->wake_active || liveStatus == "running" || liveStatus == "waiting";
+    if (busy) {
+        run_status = (liveStatus == "waiting" || gate_active) ? "waiting" : "running";
+    } else {
+        run_status = "idle";
+    }
+    streaming = busy && !gate_active;
+
+    std::vector<std::pair<int, std::string>> textParts;
+    std::vector<std::pair<int, std::string>> thinkingParts;
+    for (const auto &[target, content] : backend_->live_targets) {
+        if (!target.starts_with("partial:")) continue;
+        const bool isText = target.ends_with(".text");
+        const bool isThinking = target.ends_with(".thinking");
+        if (!isText && !isThinking) continue;
+        const std::size_t dot = target.rfind('.');
+        if (dot == std::string::npos) continue;
+        const std::size_t prevDot = target.rfind('.', dot - 1);
+        const std::string indexText = prevDot == std::string::npos
+                                          ? std::string()
+                                          : target.substr(prevDot + 1, dot - prevDot - 1);
+        const int index = parseSmallIndex(indexText);
+        if (isText)
+            textParts.emplace_back(index, content);
+        else
+            thinkingParts.emplace_back(index, content);
+    }
+    std::ranges::sort(textParts, [](const auto &a, const auto &b) { return a.first < b.first; });
+    std::ranges::sort(thinkingParts,
+                      [](const auto &a, const auto &b) { return a.first < b.first; });
+    live_text.clear();
+    for (const auto &[index, content] : textParts) {
+        (void)index;
+        live_text += content;
+    }
+    live_thinking.clear();
+    for (const auto &[index, content] : thinkingParts) {
+        (void)index;
+        live_thinking += content;
+    }
+
+    queue_items.clear();
+    if (const Json *inbox = doc("inbox"); inbox != nullptr && inbox->isArray()) {
+        for (const auto &item : inbox->asArray()) {
+            if (stringField(item, "state") != "queued") continue;
+            QueueItem row;
+            row.id = stringField(item, "id");
+            row.kind = stringField(item, "kind", "prompt");
+            row.content = stringField(item, "content");
+            row.css_class = "queue-" + row.kind;
+            queue_items.push_back(std::move(row));
+        }
+    }
+
+    todo_rows.clear();
+    if (const Json *todo = doc("todo"); todo != nullptr && todo->isObject()) {
+        std::size_t todoIndex = 0;
+        auto appendTodo = [this, &todoIndex](const Json &item) {
+            const std::string status = stringField(item, "status", "pending");
+            TodoRow row;
+            row.id = stringField(item, "id", "todo-" + std::to_string(++todoIndex));
+            row.title = stringField(item, "title");
+            row.status = status;
+            if (status == "done") {
+                row.glyph = "☑";
+                row.css_class = "todo-done";
+            } else if (status == "in_progress") {
+                row.glyph = "◐";
+                row.css_class = "todo-active";
+            } else {
+                row.glyph = "☐";
+                row.css_class = "todo-pending";
+            }
+            if (!row.title.empty()) todo_rows.push_back(std::move(row));
+        };
+        if (const Json *loose = field(*todo, "todos"); loose != nullptr && loose->isArray()) {
+            for (const auto &item : loose->asArray()) appendTodo(item);
+        }
+        if (const Json *groups = field(*todo, "groups"); groups != nullptr && groups->isArray()) {
+            for (const auto &group : groups->asArray()) {
+                if (const Json *items = field(group, "todos");
+                    items != nullptr && items->isArray()) {
+                    for (const auto &item : items->asArray()) appendTodo(item);
+                }
+            }
+        }
+    }
+
+    task_rows.clear();
+    std::vector<TaskRow> activeRows;
+    std::vector<TaskRow> finishedRows;
+    for (const auto &task : backend_->tasks) {
+        const std::string id = stringField(task, "id");
+        const std::string name = stringField(task, "name");
+        const std::string version = stringField(task, "version");
+        const std::string status = stringField(task, "status", "pending");
+        const std::string phase = stringField(task, "phase");
+        TaskRow row;
+        row.id = id;
+        row.label = name;
+        row.label += "@";
+        row.label += version;
+        if (!phase.empty() && status != "done" && status != "failed") row.label += " · " + phase;
+        row.status = status;
+        if (status == "running") {
+            row.css_class = "task-running";
+        } else if (status == "waiting" || status == "sleeping" || status == "pending") {
+            row.css_class = "task-waiting";
+        } else if (status == "done") {
+            row.css_class = "task-done";
+        } else {
+            row.css_class = "task-failed";
+        }
+        if (status == "done" || status == "failed") {
+            finishedRows.push_back(std::move(row));
+        } else {
+            activeRows.push_back(std::move(row));
+        }
+    }
+    if (!activeRows.empty()) {
+        for (std::size_t i = 0; i < activeRows.size() && i < 6; ++i) {
+            task_rows.push_back(std::move(activeRows[i]));
+        }
+    } else {
+        const std::size_t start = finishedRows.size() > 4 ? finishedRows.size() - 4 : 0;
+        for (std::size_t i = start; i < finishedRows.size(); ++i) {
+            task_rows.push_back(std::move(finishedRows[i]));
+        }
+    }
+
+    chat_rows = buildRowsFromEntries(backend_->entries, expanded_ids_);
+    if (show_subagent || !backend_->subagent_session_id.empty()) rebuildSubagentRows();
+    rebuildInspect();
+    rebuildDerived();
+}
+
+void TuiApp::loadModelsFromEvent(const Json &payload) {
+    const bool ok = boolField(payload, "ok", true);
+    model_catalog_loaded = true;
+    if (!ok) {
+        model_catalog_error = stringField(payload, "error", "unknown");
+        showToast("模型目录刷新失败：" + model_catalog_error);
+    } else {
+        model_catalog_error.clear();
+    }
+    const Json *items = field(payload, "items");
+    if (items == nullptr || !items->isArray()) return;
+    std::vector<ModelItem> parsed;
+    for (const auto &raw : items->asArray()) {
+        if (!raw.isObject()) continue;
+        const std::string provider = stringField(raw, "provider");
+        const std::string id = stringField(raw, "id");
+        if (id.empty()) continue;
+        const std::string name = stringField(raw, "name", id);
+        const std::string providerName = stringField(raw, "providerName", provider);
+        const std::int64_t contextWindow = intField(raw, "contextWindow", 0);
+        ModelItem item;
+        item.id = id;
+        item.provider = provider;
+        item.provider_name = providerName;
+        item.name = name;
+        item.route_key = id;
+        if (!provider.empty()) {
+            item.route_key = provider;
+            item.route_key += "/";
+            item.route_key += id;
+        }
+        item.context_window = contextWindow;
+        item.reasoning = boolField(raw, "reasoning");
+        const Json *meta = field(raw, "meta");
+        item.free = meta != nullptr && meta->isObject() && boolField(*meta, "free");
+        item.has_key = boolField(raw, "hasKey");
+        item.current = boolField(raw, "current");
+        item.context_label = contextWindow > 0
+                                 ? formatTokens(static_cast<std::uint64_t>(contextWindow))
+                                 : std::string();
+        std::vector<std::string> tags;
+        if (!item.context_label.empty()) tags.push_back(item.context_label);
+        if (item.reasoning) tags.emplace_back("思考");
+        if (item.free) tags.emplace_back("免费");
+        if (!item.has_key && !item.free) tags.emplace_back("无凭证");
+        if (const Json *input = field(raw, "input"); input != nullptr && input->isArray()) {
+            for (const auto &entry : input->asArray()) {
+                if (entry.isString() && entry.asString() == "image") tags.emplace_back("图像");
+            }
+        }
+        item.meta = joinParts(tags, " / ");
+        parsed.push_back(std::move(item));
+    }
+    model_items = std::move(parsed);
+    if (current_model_key.empty()) {
+        for (const auto &item : model_items) {
+            if (item.current) {
+                current_model_key = item.route_key;
+                break;
+            }
+        }
+    }
+    if (std::cmp_greater_equal(model_selected, model_items.size())) model_selected = 0;
+    refreshRealState();
+}
+
+void TuiApp::refreshLoginProviders() {
+    const std::string selectedId = login_provider_id;
+    for (auto &row : login_providers) {
+        row.css_class = row.id == selectedId ? "pick-selected" : "";
+    }
+    if (login_provider_id.empty() && !login_providers.empty()) {
+        login_provider_id = login_providers.front().id;
+        login_provider_label_value = login_providers.front().label;
+    }
+}
+
+void TuiApp::refreshLoginFormState() {
+    if (login_providers.empty()) {
+        login_provider_id.clear();
+        login_provider_label_value.clear();
+        return;
+    }
+    int found = -1;
+    for (std::size_t i = 0; i < login_providers.size(); ++i) {
+        if (login_providers[i].id == login_provider_id) {
+            found = static_cast<int>(i);
+            break;
+        }
+    }
+    if (found < 0) {
+        found = 0;
+        login_provider_id = login_providers.front().id;
+        login_provider_label_value = login_providers.front().label;
+    }
+    login_selected = found;
+    refreshLoginProviders();
+}
+
+void TuiApp::applyLoginEvent(const Json &payload) {
+    const std::string state = stringField(payload, "state");
+    if (state == "form") {
+        login_visible = true;
+        login_kind = 1;
+        login_error.clear();
+        login_copied = false;
+        login_api_key_open = false;
+        login_providers.clear();
+        if (const Json *providers = field(payload, "providers");
+            providers != nullptr && providers->isArray()) {
+            for (const auto &raw : providers->asArray()) {
+                if (!raw.isObject()) continue;
+                LoginProviderRow row;
+                row.id = stringField(raw, "id");
+                if (row.id.empty()) continue;
+                row.label = stringField(raw, "label", row.id);
+                const bool authed = boolField(raw, "authed");
+                if (!authed) {
+                    row.status = "未登录";
+                } else {
+                    std::vector<std::string> details;
+                    const std::string email = stringField(raw, "email");
+                    const std::string orgName = stringField(raw, "orgName");
+                    if (!email.empty()) details.push_back(email);
+                    if (!orgName.empty()) details.push_back(orgName);
+                    row.status =
+                        details.empty() ? "已登录" : "已登录（" + joinParts(details, " @ ") + "）";
+                }
+                login_providers.push_back(std::move(row));
+            }
+        }
+        login_provider_id.clear();
+        const std::string preferred = stringField(payload, "provider");
+        if (!preferred.empty()) login_provider_id = preferred;
+        refreshLoginFormState();
+        return;
+    }
+    if (state == "code") {
+        login_visible = true;
+        login_kind = 2;
+        login_api_key_open = false;
+        login_api_key.clear();
+        login_copied = false;
+        login_provider_id = stringField(payload, "provider");
+        for (const auto &row : login_providers) {
+            if (row.id == login_provider_id) login_provider_label_value = row.label;
+        }
+        if (login_provider_label_value.empty()) login_provider_label_value = login_provider_id;
+        login_user_code = stringField(payload, "userCode");
+        login_uri = stringField(payload, "verificationUri");
+        return;
+    }
+    if (state == "success") {
+        login_visible = true;
+        login_kind = 3;
+        login_api_key_open = false;
+        login_api_key.clear();
+        login_provider_id = stringField(payload, "provider");
+        for (const auto &row : login_providers) {
+            if (row.id == login_provider_id) login_provider_label_value = row.label;
+        }
+        if (login_provider_label_value.empty()) login_provider_label_value = login_provider_id;
+        std::vector<std::string> parts;
+        const std::string email = stringField(payload, "email");
+        const std::string orgName = stringField(payload, "orgName");
+        if (!email.empty()) parts.push_back(email);
+        if (!orgName.empty()) parts.push_back(orgName);
+        login_account = joinParts(parts, " @ ");
+        login_error.clear();
+        return;
+    }
+    if (state == "error") {
+        login_visible = true;
+        login_kind = 4;
+        login_api_key_open = false;
+        login_provider_id = stringField(payload, "provider");
+        for (const auto &row : login_providers) {
+            if (row.id == login_provider_id) login_provider_label_value = row.label;
+        }
+        if (login_provider_label_value.empty()) login_provider_label_value = login_provider_id;
+        login_error = stringField(payload, "error", "login_failed");
+        return;
+    }
+    if (state == "cancelled") {
+        if (!login_visible) return;
+        login_kind = 5;
+        login_provider_id = stringField(payload, "provider");
+        for (const auto &row : login_providers) {
+            if (row.id == login_provider_id) login_provider_label_value = row.label;
+        }
+        return;
+    }
+    if (state == "expired") {
+        login_visible = true;
+        login_kind = 6;
+        login_provider_id = stringField(payload, "provider");
+        for (const auto &row : login_providers) {
+            if (row.id == login_provider_id) login_provider_label_value = row.label;
+        }
+    }
+}
+
+void TuiApp::executeSlashReal(const std::string &name, const std::string &arg) {
+    if (!isReal()) return;
+    if (name == "model") {
+        if (arg.empty()) {
+            OpenModels();
+            return;
+        }
+        for (const auto &item : model_items) {
+            if (item.route_key == arg) {
+                const std::string provider = item.provider;
+                const std::string routeKey = item.route_key;
+                std::string error;
+                if (!submitHost("setModel",
+                                thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                            {"provider", Json(provider)},
+                                                            {"model", Json(routeKey)}}),
+                                nullptr, &error)) {
+                    showToast("设置模型失败：" + error);
+                    return;
+                }
+                current_model_key = routeKey;
+                session_provider = provider;
+                session_model = routeKey;
+                showToast("已设置模型：" + item.name);
+                return;
+            }
+        }
+        const std::string lower = toLower(arg);
+        for (const auto &item : model_items) {
+            if (toLower(item.id) == lower || toLower(item.name) == lower) {
+                const std::string provider = item.provider;
+                const std::string routeKey = item.route_key;
+                std::string error;
+                if (!submitHost("setModel",
+                                thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                            {"provider", Json(provider)},
+                                                            {"model", Json(routeKey)}}),
+                                nullptr, &error)) {
+                    showToast("设置模型失败：" + error);
+                    return;
+                }
+                current_model_key = routeKey;
+                session_provider = provider;
+                session_model = routeKey;
+                showToast("已设置模型：" + item.name);
+                return;
+            }
+        }
+        model_filter = arg;
+        model_selected = 0;
+        show_model_picker = true;
+        if (model_items.empty()) requestCatalog();
+        rebuildDerived();
+        return;
+    }
+    auto requireSession = [this]() -> bool {
+        if (!backend_->session_id.empty()) return true;
+        showToast("没有打开的会话");
+        return false;
+    };
+    if (!requireSession()) return;
+    if (name == "effort") {
+        if (arg != "off" && arg != "low" && arg != "medium" && arg != "high" && arg != "max") {
+            showToast("用法：/effort off|low|medium|high|max");
+            return;
+        }
+        std::string error;
+        if (!submitHost("setEffort",
+                        thinking::kernel::objectOf(
+                            {{"session", Json(backend_->session_id)}, {"effort", Json(arg)}}),
+                        nullptr, &error)) {
+            showToast("设置 effort 失败：" + error);
+            return;
+        }
+        showToast("effort 已设置为 " + arg);
+        return;
+    }
+    if (name == "access") {
+        if (arg != "full" && arg != "sandbox") {
+            showToast("用法：/access full|sandbox");
+            return;
+        }
+        std::string error;
+        if (!submitHost("setAccess",
+                        thinking::kernel::objectOf(
+                            {{"session", Json(backend_->session_id)}, {"accessMode", Json(arg)}}),
+                        nullptr, &error)) {
+            showToast("设置 access 失败：" + error);
+            return;
+        }
+        showToast("accessMode 已设置为 " + arg);
+        return;
+    }
+    if (name == "approval") {
+        if (arg != "auto" && arg != "ask") {
+            showToast("用法：/approval auto|ask");
+            return;
+        }
+        std::string error;
+        if (!submitHost("setAccess",
+                        thinking::kernel::objectOf(
+                            {{"session", Json(backend_->session_id)}, {"approvalMode", Json(arg)}}),
+                        nullptr, &error)) {
+            showToast("设置 approval 失败：" + error);
+            return;
+        }
+        showToast("approvalMode 已设置为 " + arg);
+        return;
+    }
+    if (name == "compact") {
+        Json::Object args{{"session", Json(backend_->session_id)}};
+        if (!arg.empty()) args.emplace("instructions", Json(arg));
+        std::string error;
+        if (!submitHost("compact", Json(std::move(args)), nullptr, &error)) {
+            showToast("压缩失败：" + error);
+            return;
+        }
+        showToast("已请求压缩上下文");
+        return;
+    }
+    if (name == "fork") {
+        Json::Object args{{"session", Json(backend_->session_id)}};
+        if (!arg.empty()) args.emplace("atEntryId", Json(arg));
+        Json result;
+        std::string error;
+        if (!submitHost("fork", Json(std::move(args)), &result, &error)) {
+            showToast("fork 失败：" + error);
+            return;
+        }
+        const std::string forked = stringField(result, "sessionId");
+        if (forked.empty()) {
+            showToast("fork 失败：返回空 sessionId");
+            return;
+        }
+        if (!backend_->openSession(forked, false, false, &error)) {
+            showToast("打开 fork 会话失败：" + error);
+            return;
+        }
+        expanded_ids_.clear();
+        refreshRealState();
+        requestCatalog();
+        pending_scroll_bottom = true;
+        showToast("已 fork 并打开新会话：" + forked);
+        return;
+    }
+    if (name == "rename") {
+        if (arg.empty()) {
+            showToast("用法：/rename <title>");
+            return;
+        }
+        std::string error;
+        if (!submitHost("rename",
+                        thinking::kernel::objectOf(
+                            {{"session", Json(backend_->session_id)}, {"title", Json(arg)}}),
+                        nullptr, &error)) {
+            showToast("重命名失败：" + error);
+            return;
+        }
+        session_title = arg;
+        showToast("会话已重命名为：" + arg);
+        return;
+    }
+    if (name == "export") {
+        if (!arg.empty() && arg != "md" && arg != "markdown" && arg != "jsonl") {
+            showToast("用法：/export [md|jsonl]");
+            return;
+        }
+        const std::string format = arg == "jsonl" ? "jsonl" : "markdown";
+        Json result;
+        std::string error;
+        if (!submitHost("export",
+                        thinking::kernel::objectOf(
+                            {{"session", Json(backend_->session_id)}, {"format", Json(format)}}),
+                        &result, &error)) {
+            showToast("导出失败：" + error);
+            return;
+        }
+        const std::string content = stringField(result, "content");
+        const std::int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                       std::chrono::system_clock::now().time_since_epoch())
+                                       .count();
+        const std::string filename = exportFileName(backend_->session_id, format, nowMs);
+        const std::string &exportDir = session_cwd.empty() ? launch_cwd_ : session_cwd;
+        const std::filesystem::path target =
+            std::filesystem::path(exportDir.empty() ? "." : exportDir) / filename;
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            showToast("导出写入失败：" + target.string());
+            return;
+        }
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        out.flush();
+        if (!out) {
+            showToast("导出写入失败：" + target.string());
+            return;
+        }
+        showToast("已导出：" + target.string());
+        return;
+    }
+    if (name == "login") {
+        OpenLogin();
+        return;
+    }
+    if (name == "new") {
+        NewMockSession();
+        return;
+    }
+    if (name == "sessions") {
+        OpenSessions();
+        return;
+    }
+    if (name == "inspect") {
+        OpenInspect();
+        return;
+    }
+    if (name == "help") {
+        OpenHelp();
+        return;
+    }
+    if (name == "sidebar") {
+        ToggleSidebar();
+        return;
+    }
+    if (name == "quit" || name == "exit") {
+        if (on_quit) on_quit();
+        return;
+    }
+    showToast("未知命令：/" + name);
+}
+
+void TuiApp::LoadEarlier() {
+    if (!isReal()) return;
+    if (!backend_->has_before) return;
+    std::string error;
+    if (!backend_->loadEarlier(&error)) {
+        showToast("加载更早失败：" + error);
+        return;
+    }
+    refreshRealState();
+    pending_scroll_bottom = false;
+}
+
+void TuiApp::ToggleSubagentRow(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= subagent_rows.size()) return;
+    ChatRow &row = subagent_rows[static_cast<std::size_t>(index)];
+    if (!row.expandable) return;
+    row.expanded = !row.expanded;
+    if (row.expanded)
+        expanded_subagent_ids_.insert(row.id);
+    else
+        expanded_subagent_ids_.erase(row.id);
 }
 
 void TuiApp::bindAll() {
@@ -1253,6 +2728,9 @@ void TuiApp::bindAll() {
     Bind(model_rows);
     Bind(model_filter);
     Bind(modelCountLabel);
+    Bind(modelStatusText);
+    Bind(loadEarlierClass);
+    Bind(sidebarFooterText);
     Bind(session_rows);
     Bind(session_filter);
     Bind(command_rows);
@@ -1344,9 +2822,10 @@ void TuiApp::bindAll() {
     Bind(LoginCancelApiKey);
     Bind(LoginCopyCode);
     Bind(LoginOpenUri);
-    Bind(LoginCompleteMock);
     Bind(LoginCancel);
     Bind(LoginRetry);
+    Bind(LoadEarlier);
+    Bind(ToggleSubagentRow);
 }
 
 void TuiApp::seedMockData() {
@@ -1598,6 +3077,7 @@ void TuiApp::rebuildDerived() {
 }
 
 bool TuiApp::Digest() {
+    if (isReal()) schedulePoll();
     rebuildDerived();
     bool changed = rtxui::Component<TuiApp>::Digest();
     if (pending_scroll_bottom) {
@@ -1620,6 +3100,12 @@ void TuiApp::filterModelsRows() {
         item.css_class.clear();
         model_rows.push_back(std::move(item));
     }
+    if (model_rows.empty()) {
+        model_selected = 0;
+    } else if (std::cmp_greater_equal(model_selected, model_rows.size())) {
+        model_selected = static_cast<int>(model_rows.size()) - 1;
+    }
+    model_selected = std::max(model_selected, 0);
     for (std::size_t i = 0; i < model_rows.size(); ++i) {
         std::string cls;
         if (std::cmp_equal(i, model_selected)) cls += "pick-selected";
@@ -1643,10 +3129,15 @@ void TuiApp::filterSessionsRows() {
                             tokens)) {
             continue;
         }
-        item.current = item.id == "s-1";
         item.css_class.clear();
         session_rows.push_back(std::move(item));
     }
+    if (session_rows.empty()) {
+        session_selected = 0;
+    } else if (std::cmp_greater_equal(session_selected, session_rows.size())) {
+        session_selected = static_cast<int>(session_rows.size()) - 1;
+    }
+    session_selected = std::max(session_selected, 0);
     for (std::size_t i = 0; i < session_rows.size(); ++i) {
         session_rows[i].css_class = std::cmp_equal(i, session_selected) ? "pick-selected" : "";
     }
@@ -1661,6 +3152,12 @@ void TuiApp::filterCommandsRows() {
         }
         command_rows.push_back(std::move(item));
     }
+    if (command_rows.empty()) {
+        command_selected = 0;
+    } else if (std::cmp_greater_equal(command_selected, command_rows.size())) {
+        command_selected = static_cast<int>(command_rows.size()) - 1;
+    }
+    command_selected = std::max(command_selected, 0);
     for (std::size_t i = 0; i < command_rows.size(); ++i) {
         command_rows[i].css_class = std::cmp_equal(i, command_selected) ? "pick-selected" : "";
     }
@@ -1679,12 +3176,6 @@ void TuiApp::filterSlashRows() {
         row.css_class = slash_rows.empty() ? "slash-active" : "";
         row.id = "slash-" + item.id;
         slash_rows.push_back(std::move(row));
-    }
-}
-
-void TuiApp::refreshLoginProviders() {
-    for (std::size_t i = 0; i < login_providers.size(); ++i) {
-        login_providers[i].css_class = std::cmp_equal(i, login_selected) ? "pick-selected" : "";
     }
 }
 
@@ -1767,9 +3258,30 @@ std::string TuiApp::statusClass() const {
 bool TuiApp::hasSlashRows() const { return !slash_rows.empty(); }
 
 std::string TuiApp::modelCountLabel() const {
-    std::string text =
-        std::to_string(model_rows.size()) + " / " + std::to_string(model_items.size()) + " 个模型";
-    return text;
+    if (isReal() && model_items.empty() && !model_catalog_loaded) return "正在加载模型目录…";
+    if (isReal() && model_items.empty() && !model_catalog_error.empty()) {
+        return "模型目录不可用：" + model_catalog_error;
+    }
+    return std::to_string(model_rows.size()) + " / " + std::to_string(model_items.size()) +
+           " 个模型";
+}
+
+std::string TuiApp::modelStatusText() const {
+    if (session_model.empty()) return "no model";
+    if (session_provider.empty()) return session_model;
+    if (session_model.starts_with(session_provider + "/")) return session_model;
+    return session_provider + "/" + session_model;
+}
+
+std::string TuiApp::loadEarlierClass() const {
+    if (isReal()) {
+        return backend_->has_before ? "load-earlier" : "load-earlier hidden";
+    }
+    return "load-earlier hidden";
+}
+
+std::string TuiApp::sidebarFooterText() const {
+    return isReal() ? "Thinking · runtime session" : "RTXUI prototype · mock data";
 }
 
 std::string TuiApp::inspectTabTasksClass() const {
@@ -1805,8 +3317,8 @@ std::string TuiApp::loginProviderLabel() const {
 std::string TuiApp::loginProviderStatus() const { return login_provider_id; }
 
 std::string TuiApp::loginCodeHint() const {
-    if (login_copied) return "已复制验证码到剪贴板 · Enter 模拟授权完成 · Esc 取消";
-    return "c 复制验证码 · o 打开验证链接 · Enter 模拟授权完成 · Esc 取消";
+    if (login_copied) return "已复制验证码到剪贴板 · o 打开链接 · Esc 取消";
+    return "c 复制验证码 · o 打开验证链接 · Esc 取消";
 }
 
 void TuiApp::setLoginKind(int kind) { login_kind = kind; }
@@ -1818,6 +3330,40 @@ void TuiApp::OpenHelp() { show_help = true; }
 void TuiApp::CloseHelp() { show_help = false; }
 
 void TuiApp::OpenSessions() {
+    if (isReal()) {
+        Json listed;
+        std::string error;
+        if (!backend_->listSessions(&listed, &error)) {
+            showToast("加载会话列表失败：" + error);
+            return;
+        }
+        session_items.clear();
+        if (const Json *sessions = field(listed, "sessions");
+            sessions != nullptr && sessions->isArray()) {
+            for (const auto &item : sessions->asArray()) {
+                SessionItem row;
+                row.id = stringField(item, "sessionId");
+                if (row.id.empty()) continue;
+                row.title = stringField(item, "title", "New session");
+                row.cwd = stringField(item, "cwd");
+                row.model = stringField(item, "model");
+                row.updated = formatTimestamp(intField(item, "updatedAt", 0));
+                row.current = row.id == backend_->session_id;
+                session_items.push_back(std::move(row));
+            }
+        }
+        session_filter.clear();
+        session_selected = 0;
+        for (std::size_t i = 0; i < session_items.size(); ++i) {
+            if (session_items[i].current) {
+                session_selected = static_cast<int>(i);
+                break;
+            }
+        }
+        show_sessions = true;
+        rebuildDerived();
+        return;
+    }
     session_filter.clear();
     session_selected = 0;
     show_sessions = true;
@@ -1836,6 +3382,14 @@ void TuiApp::OpenPalette() {
 void TuiApp::ClosePalette() { show_palette = false; }
 
 void TuiApp::OpenModels() {
+    if (isReal()) {
+        model_filter.clear();
+        model_selected = 0;
+        show_model_picker = true;
+        rebuildDerived();
+        if (model_items.empty()) requestCatalog();
+        return;
+    }
     model_filter.clear();
     model_selected = 0;
     show_model_picker = true;
@@ -1846,6 +3400,7 @@ void TuiApp::OpenModels() {
 void TuiApp::CloseModels() { show_model_picker = false; }
 
 void TuiApp::OpenInspect() {
+    if (isReal()) rebuildInspect();
     inspect_tab = 0;
     show_inspect = true;
 }
@@ -1854,11 +3409,57 @@ void TuiApp::CloseInspect() { show_inspect = false; }
 
 void TuiApp::SetInspectTab(int tab) { inspect_tab = std::clamp(tab, 0, 3); }
 
-void TuiApp::OpenSubagent() { show_subagent = true; }
+void TuiApp::OpenSubagent() {
+    if (isReal()) {
+        const std::string child = findSubagentSession();
+        if (child.empty()) {
+            showToast("当前没有子代理会话");
+            return;
+        }
+        std::string error;
+        if (!backend_->openSubagentView(child, &error)) {
+            showToast("打开子代理会话失败：" + error);
+            return;
+        }
+        expanded_subagent_ids_.clear();
+        subagent_title = "子代理会话（只读） · " + child;
+        rebuildSubagentRows();
+        show_subagent = true;
+        return;
+    }
+    show_subagent = true;
+}
 
-void TuiApp::CloseSubagent() { show_subagent = false; }
+void TuiApp::CloseSubagent() {
+    if (isReal()) {
+        (void)backend_->closeSubagentView();
+        subagent_rows.clear();
+        subagent_title.clear();
+    }
+    show_subagent = false;
+}
 
 void TuiApp::OpenLogin() {
+    if (isReal()) {
+        login_visible = true;
+        login_kind = 1;
+        login_selected = 0;
+        login_api_key_open = false;
+        login_api_key.clear();
+        login_copied = false;
+        login_error.clear();
+        login_user_code.clear();
+        login_uri.clear();
+        login_provider_id.clear();
+        login_provider_label_value.clear();
+        login_providers.clear();
+        if (!invokeAsync("login")) {
+            showToast("打开登录失败：host 不可用");
+            login_visible = false;
+            login_kind = 0;
+        }
+        return;
+    }
     login_visible = true;
     login_kind = 1;
     login_selected = 0;
@@ -1884,10 +3485,18 @@ void TuiApp::ToggleRow(int index) {
     ChatRow &row = chat_rows[static_cast<std::size_t>(index)];
     if (!row.expandable) return;
     row.expanded = !row.expanded;
+    if (row.expanded)
+        expanded_ids_.insert(row.id);
+    else
+        expanded_ids_.erase(row.id);
 }
 
 void TuiApp::RetryUncertain(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= chat_rows.size()) return;
+    if (isReal()) {
+        showToast("effect_uncertain 已交给模型/用户决定：可发送消息要求重试或跳过");
+        return;
+    }
     ChatRow &row = chat_rows[static_cast<std::size_t>(index)];
     if (row.kind != "uncertain") return;
     row.body = "已请求重试：等待模型/工具重新执行 uncertain effect…";
@@ -1903,6 +3512,10 @@ void TuiApp::RetryUncertain(int index) {
 
 void TuiApp::SkipUncertain(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= chat_rows.size()) return;
+    if (isReal()) {
+        showToast("effect_uncertain 已交给模型/用户决定：可发送消息要求重试或跳过");
+        return;
+    }
     ChatRow &row = chat_rows[static_cast<std::size_t>(index)];
     if (row.kind != "uncertain") return;
     row.body = "已跳过 uncertain effect，继续执行。";
@@ -1918,6 +3531,10 @@ void TuiApp::SkipUncertain(int index) {
 
 void TuiApp::ToggleTodo(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= todo_rows.size()) return;
+    if (isReal()) {
+        showToast("Todo 计划由会话扩展与模型维护（只读展示）");
+        return;
+    }
     TodoRow &todo = todo_rows[static_cast<std::size_t>(index)];
     if (todo.status == "done") {
         todo.status = "pending";
@@ -1937,6 +3554,17 @@ void TuiApp::ToggleTodo(int index) {
 
 void TuiApp::ApproveGate() {
     if (!gate_active) return;
+    if (isReal()) {
+        std::string error;
+        if (!submitHost("approval",
+                        thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                    {"key", Json(gate_key)},
+                                                    {"decision", Json("allow")}}),
+                        nullptr, &error)) {
+            showToast("审批失败：" + error);
+        }
+        return;
+    }
     gate_active = false;
     has_failure = false;
     failure_text.clear();
@@ -1954,6 +3582,17 @@ void TuiApp::ApproveGate() {
 
 void TuiApp::DenyGate() {
     if (!gate_active) return;
+    if (isReal()) {
+        std::string error;
+        if (!submitHost("approval",
+                        thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                    {"key", Json(gate_key)},
+                                                    {"decision", Json("deny")}}),
+                        nullptr, &error)) {
+            showToast("审批失败：" + error);
+        }
+        return;
+    }
     gate_active = false;
     ChatRow row = makeRow("gate-deny-" + std::to_string(++row_seq), "tool_error", "Bash", "", "✗",
                           "npm test -- --runInBand · denied", "user denied", true, false);
@@ -1988,6 +3627,28 @@ void TuiApp::SubmitComposer() {
     history_index = -1;
     history_stash.clear();
     prompt_history.push_back(trimmed);
+    if (isReal()) {
+        if (backend_->session_id.empty()) {
+            showToast("没有打开的会话");
+            return;
+        }
+        if (backend_->read_only) {
+            showToast("只读会话不能发送输入");
+            return;
+        }
+        const bool busy =
+            backend_->wake_active || run_status == "running" || run_status == "waiting";
+        const std::string mode = busy ? "follow_up" : "prompt";
+        std::string error;
+        if (!submitHost("sendInput",
+                        thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                    {"text", Json(trimmed)},
+                                                    {"mode", Json(mode)}}),
+                        nullptr, &error)) {
+            showToast("发送失败：" + error);
+        }
+        return;
+    }
     if (streaming) {
         queueInput("follow_up", trimmed);
         return;
@@ -2113,6 +3774,16 @@ void TuiApp::finishMockStream() {
 }
 
 void TuiApp::AbortRun() {
+    if (isReal()) {
+        if (backend_->session_id.empty()) return;
+        std::string error;
+        if (!submitHost("abort",
+                        thinking::kernel::objectOf({{"session", Json(backend_->session_id)}}),
+                        nullptr, &error)) {
+            showToast("中止失败：" + error);
+        }
+        return;
+    }
     if (gate_active) {
         gate_active = false;
         run_status = "idle";
@@ -2166,7 +3837,25 @@ void TuiApp::changeLoginSelection(int delta) {
 
 void TuiApp::PickModel(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= model_rows.size()) return;
-    const ModelItem &item = model_rows[static_cast<std::size_t>(index)];
+    const ModelItem item = model_rows[static_cast<std::size_t>(index)];
+    if (isReal()) {
+        if (backend_->session_id.empty()) return;
+        std::string error;
+        if (!submitHost("setModel",
+                        thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                    {"provider", Json(item.provider)},
+                                                    {"model", Json(item.route_key)}}),
+                        nullptr, &error)) {
+            showToast("切换模型失败：" + error);
+            return;
+        }
+        current_model_key = item.route_key;
+        session_provider = item.provider;
+        session_model = item.route_key;
+        show_model_picker = false;
+        showToast("已切换模型：" + item.name + "（" + item.route_key + "）");
+        return;
+    }
     current_model_key = item.route_key;
     session_provider = item.provider;
     session_model = item.name;
@@ -2175,6 +3864,11 @@ void TuiApp::PickModel(int index) {
 }
 
 void TuiApp::RefreshModels() {
+    if (isReal()) {
+        requestCatalog();
+        showToast("正在刷新模型目录…");
+        return;
+    }
     rebuildDerived();
     showToast("模型目录已刷新（mock）");
 }
@@ -2187,6 +3881,24 @@ void TuiApp::ApplyModelFilter() {
 void TuiApp::OpenSession(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= session_rows.size()) return;
     const SessionItem item = session_rows[static_cast<std::size_t>(index)];
+    if (isReal()) {
+        std::string error;
+        if (!backend_->openSession(item.id, false, false, &error)) {
+            showToast("打开会话失败：" + error);
+            return;
+        }
+        expanded_ids_.clear();
+        expanded_subagent_ids_.clear();
+        show_subagent = false;
+        subagent_rows.clear();
+        subagent_title.clear();
+        show_sessions = false;
+        refreshRealState();
+        requestCatalog();
+        pending_scroll_bottom = true;
+        showToast("已打开会话：" + item.title);
+        return;
+    }
     session_title = item.title;
     session_cwd = item.cwd;
     const std::size_t slash = item.model.find('/');
@@ -2200,6 +3912,30 @@ void TuiApp::OpenSession(int index) {
 }
 
 void TuiApp::NewMockSession() {
+    if (isReal()) {
+        std::string sessionId;
+        std::string error;
+        if (!backend_->createSession(launch_cwd_, launch_model_, launch_provider_, &sessionId,
+                                     &error)) {
+            showToast("新建会话失败：" + error);
+            return;
+        }
+        if (!backend_->openSession(sessionId, false, false, &error)) {
+            showToast("打开新会话失败：" + error);
+            return;
+        }
+        expanded_ids_.clear();
+        expanded_subagent_ids_.clear();
+        show_sessions = false;
+        show_subagent = false;
+        subagent_rows.clear();
+        subagent_title.clear();
+        refreshRealState();
+        requestCatalog();
+        pending_scroll_bottom = true;
+        showToast("已新建会话：" + sessionId);
+        return;
+    }
     show_sessions = false;
     chat_rows.clear();
     queue_items.clear();
@@ -2235,6 +3971,10 @@ void TuiApp::executeSlashCommand(const std::string &input) {
     const std::string name =
         toLower(space == std::string::npos ? input.substr(1) : input.substr(1, space - 1));
     const std::string arg = space == std::string::npos ? std::string() : input.substr(space + 1);
+    if (isReal()) {
+        executeSlashReal(name, arg);
+        return;
+    }
     auto commandNameValid = [&](const std::vector<std::string> &allowed) {
         return std::ranges::find(allowed, name) != allowed.end();
     };
@@ -2343,6 +4083,20 @@ void TuiApp::LoginPickProvider(int index) {
 
 void TuiApp::LoginStartSelected() {
     if (login_providers.empty()) return;
+    if (isReal()) {
+        if (login_provider_id.empty()) {
+            login_provider_id = login_providers.front().id;
+            login_provider_label_value = login_providers.front().label;
+        }
+        if (!invokeAsync("login_select",
+                         thinking::kernel::objectOf({{"provider", Json(login_provider_id)}}))) {
+            showToast("发起登录失败：host 不可用");
+            return;
+        }
+        login_api_key_open = false;
+        showToast("正在发起登录…");
+        return;
+    }
     setLoginKind(2);
     login_user_code = "WXYZ-4821";
     login_uri = "https://opencode.ai/auth/device?code=WXYZ-4821";
@@ -2356,6 +4110,10 @@ void TuiApp::LoginToggleApiKey() {
 }
 
 void TuiApp::LoginRefreshForm() {
+    if (isReal()) {
+        OpenLogin();
+        return;
+    }
     login_providers = {
         LoginProviderRow{"opencode-go", "OpenCode Go", "已登录 · dev@example.com @ personal", ""},
         LoginProviderRow{"opencode", "OpenCode Zen", "未登录", ""},
@@ -2375,6 +4133,21 @@ void TuiApp::LoginSubmitApiKey() {
         showToast("API Key 不能为空");
         return;
     }
+    if (isReal()) {
+        std::string provider = login_provider_id;
+        if (provider.empty() && !login_providers.empty()) provider = login_providers.front().id;
+        if (provider.empty()) {
+            showToast("未选择 provider");
+            return;
+        }
+        const bool ok = invokeAsync(
+            "login_api_key", thinking::kernel::objectOf(
+                                 {{"provider", Json(provider)}, {"apiKey", Json(login_api_key)}}));
+        login_api_key.clear();
+        login_api_key_open = false;
+        if (!ok) showToast("保存 API Key 失败：host 不可用");
+        return;
+    }
     login_api_key.clear();
     login_api_key_open = false;
     login_account = "dev@example.com @ personal（API Key 登录）";
@@ -2388,6 +4161,7 @@ void TuiApp::LoginCancelApiKey() {
 }
 
 void TuiApp::LoginCopyCode() {
+    if (login_user_code.empty()) return;
     SetClipboard(login_user_code);
     login_copied = true;
     showToast("已复制验证码 " + login_user_code + "（OSC 52）");
@@ -2395,19 +4169,33 @@ void TuiApp::LoginCopyCode() {
 
 void TuiApp::LoginOpenUri() { showToast("打开登录链接：" + login_uri); }
 
-void TuiApp::LoginCompleteMock() {
-    login_account = "dev@example.com @ personal";
-    login_copied = false;
-    setLoginKind(3);
-    showToast("OpenCode 登录成功（mock）");
-}
-
 void TuiApp::LoginCancel() {
+    if (isReal()) {
+        (void)backend_->cancelActiveInvoke(backend_->session_id, "login_select");
+        CloseLogin();
+        showToast("已取消 OpenCode 登录");
+        return;
+    }
     setLoginKind(5);
     showToast("已取消 OpenCode 登录（mock）");
 }
 
 void TuiApp::LoginRetry() {
+    if (isReal()) {
+        std::string provider = login_provider_id;
+        if (provider.empty() && !login_providers.empty()) provider = login_providers.front().id;
+        if (provider.empty()) {
+            OpenLogin();
+            return;
+        }
+        if (!invokeAsync("login_select",
+                         thinking::kernel::objectOf({{"provider", Json(provider)}}))) {
+            showToast("重试登录失败：host 不可用");
+            return;
+        }
+        showToast("正在重新发起登录…");
+        return;
+    }
     setLoginKind(1);
     login_selected = 0;
     login_provider_id = login_providers.empty() ? "" : login_providers[0].id;
@@ -2517,7 +4305,12 @@ bool TuiApp::handleModalKey(rtxui::Event event, rtxui::Event::Keyboard key) {
                 return true;
             }
             if (event == rtxui::Event::Return()) {
-                LoginCompleteMock();
+                if (!isReal()) {
+                    login_account = "dev@example.com @ personal";
+                    login_copied = false;
+                    setLoginKind(3);
+                    showToast("OpenCode 登录成功（mock）");
+                }
                 return true;
             }
             return true;
@@ -2634,6 +4427,10 @@ bool TuiApp::handleModalKey(rtxui::Event event, rtxui::Event::Keyboard key) {
 
 bool TuiApp::handleGlobalKey(rtxui::Event event, rtxui::Event::Keyboard key) {
     if (gate_active) {
+        if (event == rtxui::Event::CtrlC()) {
+            AbortRun();
+            return true;
+        }
         if (key.codepoint() == 'y' || key.codepoint() == 'Y' || event == rtxui::Event::Return()) {
             ApproveGate();
             return true;
@@ -2702,18 +4499,39 @@ bool TuiApp::handleGlobalKey(rtxui::Event event, rtxui::Event::Keyboard key) {
         if (!text.empty()) {
             draft.clear();
             ++draft_epoch;
+            history_index = -1;
+            prompt_history.push_back(text);
+            if (isReal()) {
+                const bool busy =
+                    backend_->wake_active || run_status == "running" || run_status == "waiting";
+                if (!busy) {
+                    showToast("当前没有运行中的回合可 steer");
+                    return true;
+                }
+                std::string error;
+                if (!submitHost("sendInput",
+                                thinking::kernel::objectOf({{"session", Json(backend_->session_id)},
+                                                            {"text", Json(text)},
+                                                            {"mode", Json("steer")}}),
+                                nullptr, &error)) {
+                    showToast("steer 失败：" + error);
+                }
+                return true;
+            }
             if (streaming) {
                 queueInput("steer", text);
             } else {
                 chat_rows.push_back(makeRow("u-" + std::to_string(++row_seq), "user", "you", text));
                 startMockStream(text);
             }
-            history_index = -1;
-            prompt_history.push_back(text);
         }
         return true;
     }
     if (event == rtxui::Event::PageUp()) {
+        if (isReal() && backend_->has_before && QueryElement("#transcript").scroll_y() <= 0) {
+            LoadEarlier();
+            return true;
+        }
         scrollTranscriptBy(-8);
         return true;
     }

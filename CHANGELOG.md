@@ -2,8 +2,14 @@
 
 ## Unreleased — 2026-12-24
 
+- **TUI 正式接线 Host/视图协议**（`src/tui/`，ADR 0024 后续）：
+  - `thinking_tui` 默认链接 `thinking_runtime`：`TuiBackend` 持有 `thinking::Host` + sessions-root OS 建议锁（`flock`/`LockFileEx`，锁文件记录真实 PID）；启动选择最近会话或 `createSession` + `openView`，UI 线程经 `PostDelayedTask` 每 33ms 轮询 `Host::poll` 并归约 `view.commit/live.patch/live.close/wake/task.changed/event/error`（`live` 文档离开 running/waiting 才清 partial；approval gate 映射 `waiting`）。
+  - 真实命令接线：`sendInput`（prompt/steer/follow_up）、`approval`、`abort`、`setModel/setEffort/setAccess`、`rename`、`compact`、`fork`、`export`（写会话 cwd 文件）、`openView/loadEarlier/closeView`、`listSessions/createSession`、`invoke login*/catalog`；slash 命令与弹层全部走真实 Host。`event:login` 驱动六态登录卡，`event:models` 填充模型目录，`usage`/`live.contextTokens` 更新状态栏。
+  - 慢 `invoke`（目录/登录设备流）在 FIFO 工作线程执行，避免冻结 UI；`cancelActiveInvoke` 通过 Host abort-cancel 标志取消在飞流程，shutdown 先取消/join 再关 Host。runtime 为 invoke 的 `ctx.emit` 增加即时事件钩子（`onEvent`）：登录 `code` 在等待设备流期间立即到达 UI，提交后按 `eventScanSeq` 跳过重复；普通任务事件仍随提交发出。
+  - 视觉按用户批准调整：移除 user/assistant 文字标签、assistant 去除左侧竖线；会话/模型/命令过滤后选择索引收敛；`/export` 参数校验与路径修复；修复启动早于 Screen 时轮询定时器被 RTXUI 丢弃的问题（`Digest` 启动轮询）。
+  - 新增 `tests/tui_host_test.cpp`（ctest `tui_host`：锁/PID、双实例冲突、真实 slash/视图文档、条目渲染、登录即时事件/取消不挂起、builtins+mock SSE 流式→审批→允许完成）；`tui_prototype` 保留 `--demo` UI 回归；文档 `docs/spec/tui.md`、`docs/tui-prototype.md`、README/architecture/runtime/testing 更新。
 - **评审第二轮修复（ADR 0023）**：活动会话延迟命令回执统一带 `deferred:true` 且不再伪造 `inboxId`/`taskId`；`drainPending` 失败转 `error` 事件（`command`/`commandId`）；`StepCtx.nextEffectOrdinal(phase?)` 精确给出下一 effect ordinal，generation 移除 `effectBase +32` 启发式；`todo_write` 已知条目保留原 title 与 pi-harness 对齐；补充 `runtime_inbox`/`runtime_js`/`runtime_coding` 回归与规格/ADR 0023 文档。
-- **TUI 选型切换（ADR 0024）**：删除旧 `tui/`（Bun + Ink）与 `tests/tui/`；`package.json` 移除 Ink/React/marked/cli-highlight；新增 `src/tui/` C++23 + RTXUI 可交互原型（顶部状态栏/转录/流式纯文本/工具卡/审批卡/队列/侧栏 Todo/模型与会话列表/命令面板/帮助/检查面板/子代理只读/登录卡/toast；键盘+鼠标）与 `tui_prototype` 测试；RTXUI v0.1.5 经 FetchContent 引入（仅 `THINKING_BUILD_TUI`）；正式功能接线待用户批准原型后进行。规格见 `docs/spec/tui.md`，原型复核见 `docs/tui-prototype.md`。
+- **TUI 选型切换（ADR 0024）**：删除旧 `tui/`（Bun + Ink）与 `tests/tui/`；`package.json` 移除 Ink/React/marked/cli-highlight；新增 `src/tui/` C++23 + RTXUI 可交互原型（顶部状态栏/转录/流式纯文本/工具卡/审批卡/队列/侧栏 Todo/模型与会话列表/命令面板/帮助/检查面板/子代理只读/登录卡/toast；键盘+鼠标）与 `tui_prototype` 测试；RTXUI v0.1.5 经 FetchContent 引入（仅 `THINKING_BUILD_TUI`）；当日用户批准原型后完成正式 Host/视图协议接线（见上条）。规格见 `docs/spec/tui.md`，原型/快照见 `docs/tui-prototype.md`。
 
 ## v0.1.0 — 2026-12-24
 

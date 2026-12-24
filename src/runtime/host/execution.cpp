@@ -1356,6 +1356,12 @@ std::expected<Json, Error> invokeExtensionCommand(HostCommandContext &context,
     callbacks.cancelled = [&context, &sessionId]() {
         return context.abortCancelRequested(sessionId);
     };
+    callbacks.onEvent = [&context, &sessionId](const std::string &type, const Json &payload) {
+        context.events->push(objectOf({{"type", Json("event")},
+                                       {"session", Json(sessionId)},
+                                       {"name", Json(type)},
+                                       {"payload", payload}}));
+    };
     callbacks.effect = [&context, &session, &sessionId, &taskId, &ordinal](
                            const std::string &kind, const Json &effectArgs,
                            const std::string &cls) -> Json {
@@ -1376,6 +1382,8 @@ std::expected<Json, Error> invokeExtensionCommand(HostCommandContext &context,
     if (!step->draftOps.empty()) {
         auto committed = session.commit(step->draftOps);
         if (!committed) return std::unexpected(committed.error());
+        // invoke 的 ctx.emit 已即时推入事件队列；推进扫描水位，避免提交后再重复发射。
+        context.eventScanSeq[sessionId] = session.state().seq;
         emitAfterCommit(context, sessionId, session.state());
     }
     Json response = objectOf({{"ok", Json(true)}});

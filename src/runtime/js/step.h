@@ -34,6 +34,7 @@ struct JsStepCallbacks {
     // 返回指定 phase（空串=当前 phase）下一个尚未使用的 effect ordinal；
     // 当前 phase 反映本 step 已消耗的真实计数，跨 phase 从会话快照计算。
     std::function<std::int64_t(const std::string &phase)> nextEffectOrdinal;
+    std::function<void(const std::string &type, const kernel::Json &payload)> onEvent;
 };
 
 struct JsStepOutput {
