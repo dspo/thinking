@@ -226,8 +226,8 @@ function applyFields(
 
 /**
  * `todo_write`：按 pi-harness writeGroups 语义重建 groups（缺失组删除、缺失条目删除、
- * 已知条目 id 保留并可用显式字段更新状态/完成记录、未知/缺省 id 生成新 pending 步骤、
- * 散件草稿道原样保留、组标题唯一、组/条目 id 唯一）。非法输入整批拒绝不落盘。
+ * 已知条目 id 保留身份/标题并可用显式字段更新状态/完成记录、未知/缺省 id 生成新 pending
+ * 步骤、散件草稿道原样保留、组标题唯一、组/条目 id 唯一）。非法输入整批拒绝不落盘。
  */
 export function applyTodoWrite(currentRaw: unknown, args: unknown): TodoWriteResult {
   const current = coerceTodoPlan(currentRaw);
@@ -305,7 +305,8 @@ export function applyTodoWrite(currentRaw: unknown, args: unknown): TodoWriteRes
         const existing = existingItems.get(id);
         if (existing !== undefined) {
           claimed.add(id);
-          const updated = applyFields({ ...existing, title: stepTitle }, rawTodo, false);
+          // 与 pi-harness writeGroups 对齐：已知条目的 title 保留原值（入参 title 仍需通过非空校验）。
+          const updated = applyFields(existing, rawTodo, false);
           if (!updated.ok) return updated;
           steps.push(updated.todo);
         } else {

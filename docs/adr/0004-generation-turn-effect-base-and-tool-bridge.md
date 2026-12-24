@@ -10,3 +10,4 @@
   3. `approvals` 通过 `tool@1.0.0` 的 `beforeTool` wrap 实现：ask 模式 + 非只读/requiresApproval 工具计算 `approval:<sha256(canonical({tool,args,paths})).slice(32)>`；已有 approvals doc allow→next，deny→`{block:"user denied"}`，否则 `{sleep:{signalKey:key}}`。tool 任务将 sleep 落 `live.pendingGate`/`live.tools waiting` 并 `Waiting(signal:<key>)`；唤醒从头重跑 wrap，读 approvals doc 完成 allow/deny。
   4. `tool_result` entry 由 `tool` 任务写 `{toolUseId,name,content,isError}`；deny/工具异常写 `isError:true`。
 - 影响：仅扩展侧 checkpoint 私有字段与 Host step 上下文辅助增量；kernel 日志 schema 与 effect key 语法不变。
+- 补充（ADR 0023）：`StepCtx.nextEffectOrdinal(phase?)` 提供精确的下一 ordinal（当前 phase 为 Host 实时计数，跨 phase 从已提交会话快照计算），generation 的 yield 不再使用固定步长 `+32`。

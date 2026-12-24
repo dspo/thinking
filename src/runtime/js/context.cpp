@@ -273,7 +273,7 @@ JSValue jsSetTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
     }
     std::int64_t ms = 0;
     if (argc > 1) JS_ToInt64(ctx, &ms, argv[1]);
-    if (ms < 0) ms = 0;
+    ms = std::max<std::int64_t>(ms, 0);
     EvalTimer timer;
     timer.id = g_state->nextTimerId++;
     timer.sleep = false;
@@ -303,16 +303,16 @@ JSValue jsSetTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
 }
 
 JSValue jsClearTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
-    if (g_state == nullptr || argc == 0) return JS_NewBool(ctx, 0);
+    if (g_state == nullptr || argc == 0) return JS_NewBool(ctx, false);
     std::int32_t id = 0;
-    if (JS_ToInt32(ctx, &id, argv[0]) != 0) return JS_NewBool(ctx, 0);
+    if (JS_ToInt32(ctx, &id, argv[0]) != 0) return JS_NewBool(ctx, false);
     for (auto it = g_state->timers.begin(); it != g_state->timers.end(); ++it) {
         if (it->id != id) continue;
         releaseTimerValues(ctx, *it);
         g_state->timers.erase(it);
-        return JS_NewBool(ctx, 1);
+        return JS_NewBool(ctx, true);
     }
-    return JS_NewBool(ctx, 0);
+    return JS_NewBool(ctx, false);
 }
 
 std::string effectClassArg(JSContext *ctx, int argc, JSValueConst *argv, int index) {
@@ -332,6 +332,14 @@ kernel::Json invokeEffect(const std::string &kind, const kernel::Json &args,
     }
     return kernel::objectOf(
         {{"ok", kernel::Json(false)}, {"error", kernel::Json("no_effect_handler")}});
+}
+
+JSValue jsNextEffectOrdinal(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    if (g_state == nullptr || !g_state->hooks.nextEffectOrdinal) return JS_NewInt64(ctx, 0);
+    const std::string phase = argc > 0 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])
+                                  ? argString(ctx, argc, argv, 0)
+                                  : std::string();
+    return JS_NewInt64(ctx, g_state->hooks.nextEffectOrdinal(phase));
 }
 
 JSValue jsEffect(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -545,6 +553,7 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "currentSeq", jsCurrentSeq, 0);
     defineFunction(ctx, ctxObj.get(), "random", jsRandom, 0);
     defineFunction(ctx, ctxObj.get(), "sleep", jsSleep, 1);
+    defineFunction(ctx, ctxObj.get(), "nextEffectOrdinal", jsNextEffectOrdinal, 1);
     defineFunction(ctx, ctxObj.get(), "effect", jsEffect, 3);
     defineFunction(ctx, ctxObj.get(), "appendEntry", jsAppendEntry, 3);
     defineFunction(ctx, ctxObj.get(), "setDoc", jsSetDoc, 3);
@@ -587,9 +596,8 @@ std::expected<kernel::Json, kernel::Error> evalException(JSContext *ctx, const E
 enum class PromiseDriveOutcome { Fulfilled, Rejected, Pending };
 
 std::expected<PromiseDriveOutcome, kernel::Error> drivePromise(JSContext *ctx, JSRuntime *rt,
-                                                              JSValueConst promise,
-                                                              EvalState *state,
-                                                              bool waitTimers) {
+                                                               JSValueConst promise,
+                                                               EvalState *state, bool waitTimers) {
     int iterations = 0;
     for (;;) {
         if (state->timedOut) {
@@ -602,8 +610,8 @@ std::expected<PromiseDriveOutcome, kernel::Error> drivePromise(JSContext *ctx, J
             JSContext *jobCtx = nullptr;
             const int jobResult = JS_ExecutePendingJob(rt, &jobCtx);
             if (jobResult < 0) {
-                return std::unexpected(kernel::Error{
-                    "js_error", errorMessage(jobCtx != nullptr ? jobCtx : ctx)});
+                return std::unexpected(
+                    kernel::Error{"js_error", errorMessage(jobCtx != nullptr ? jobCtx : ctx)});
             }
             if (jobResult == 0) break;
             if (++iterations > 100000) {
@@ -657,9 +665,8 @@ std::expected<PromiseDriveOutcome, kernel::Error> drivePromise(JSContext *ctx, J
             std::size_t chosen = state->timers.size();
             for (std::size_t i = 0; i < state->timers.size(); ++i) {
                 const EvalTimer &timer = state->timers[i];
-                const bool due = state->virtualTime
-                                     ? timer.virtualMs <= state->virtualNow
-                                     : timer.due <= std::chrono::steady_clock::now();
+                const bool due = state->virtualTime ? timer.virtualMs <= state->virtualNow
+                                                    : timer.due <= std::chrono::steady_clock::now();
                 if (due) {
                     chosen = i;
                     break;
@@ -667,8 +674,7 @@ std::expected<PromiseDriveOutcome, kernel::Error> drivePromise(JSContext *ctx, J
             }
             if (chosen >= state->timers.size()) break;
             EvalTimer timer = std::move(state->timers[chosen]);
-            state->timers.erase(state->timers.begin() +
-                                static_cast<std::ptrdiff_t>(chosen));
+            state->timers.erase(state->timers.begin() + static_cast<std::ptrdiff_t>(chosen));
             firedAny = true;
             if (timer.sleep) {
                 state->virtualNow += timer.virtualMs;

@@ -319,9 +319,9 @@ int main() {
                              objectOf({{"path", Json("--THINKING-TODO--")}}));
     check(magicRead.isError && magicRead.contentText.starts_with("Read failed:"),
           "coding.todo.magic_path_read_is_plain_error");
-    auto magicWrite = runTool(
-        *host, root, sessionId, "c-magic-2", "Write",
-        objectOf({{"path", Json("--THINKING-TODO--")}, {"content", Json("plain\n")}}));
+    auto magicWrite =
+        runTool(*host, root, sessionId, "c-magic-2", "Write",
+                objectOf({{"path", Json("--THINKING-TODO--")}, {"content", Json("plain\n")}}));
     check(!magicWrite.isError && magicWrite.contentText.contains("wrote 6 bytes"),
           "coding.todo.magic_path_write_is_plain_file");
     {
@@ -333,8 +333,7 @@ int main() {
     auto todoRead0 = runTool(*host, root, sessionId, "c-todo-0", "todo_read", Json::object());
     check(!todoRead0.isError && firstLine(todoRead0.contentText).starts_with("[todo#") &&
               firstLine(todoRead0.contentText).ends_with("]") &&
-              todoRead0.contentText.contains("1:{") &&
-              todoRead0.contentText.contains("\"v\": 1") &&
+              todoRead0.contentText.contains("1:{") && todoRead0.contentText.contains("\"v\": 1") &&
               todoRead0.contentText.contains("\"todos\": []") &&
               todoRead0.contentText.contains("\"groups\": []"),
           "coding.todo.read_empty_hashline");
@@ -353,26 +352,22 @@ int main() {
     // todo_write：pi-harness 形状（groups → 省略 id 顺序生成、状态/note/完成记录字段）。
     const Json todoArgs = objectOf(
         {{"groups",
-          arrayOf({objectOf(
-              {{"title", Json("Ship feature")},
-               {"todos",
-                arrayOf({objectOf({{"title", Json("Step one")},
-                                   {"status", Json("in_progress")},
-                                   {"note", Json("working")}}),
-                         objectOf({{"title", Json("Step two")}})})}})})}});
+          arrayOf({objectOf({{"title", Json("Ship feature")},
+                             {"todos", arrayOf({objectOf({{"title", Json("Step one")},
+                                                          {"status", Json("in_progress")},
+                                                          {"note", Json("working")}}),
+                                                objectOf({{"title", Json("Step two")}})})}})})}});
     auto todoWrite = runTool(*host, root, sessionId, "c-todo-1", "todo_write", todoArgs);
     check(!todoWrite.isError && firstLine(todoWrite.contentText).starts_with("[todo#") &&
-              todoWrite.contentText.contains("wrote ") &&
-              todoWrite.contentText.contains(" bytes"),
+              todoWrite.contentText.contains("wrote ") && todoWrite.contentText.contains(" bytes"),
           "coding.todo.write_ok_receipt");
     const std::string todoTag1 = tagFromHeader(todoWrite.contentText);
     check(todoTag1.size() == 6 && todoTag1 != todoTag0, "coding.todo.write_new_tag");
     const Json todoDoc = docValue(root, sessionId, "todo");
     std::string groupId1;
-    check(todoDoc.isObject() && todoDoc.find("v") != nullptr &&
-              todoDoc.find("v")->asInt() == 1 && todoDoc.find("todos") != nullptr &&
-              todoDoc.find("todos")->isArray() && todoDoc.find("todos")->asArray().empty() &&
-              todoDoc.find("groups")->isArray() &&
+    check(todoDoc.isObject() && todoDoc.find("v") != nullptr && todoDoc.find("v")->asInt() == 1 &&
+              todoDoc.find("todos") != nullptr && todoDoc.find("todos")->isArray() &&
+              todoDoc.find("todos")->asArray().empty() && todoDoc.find("groups")->isArray() &&
               todoDoc.find("groups")->asArray().size() == 1,
           "coding.todo.doc_persisted_shape");
     if (todoDoc.isObject() && todoDoc.find("groups")->isArray() &&
@@ -384,12 +379,10 @@ int main() {
               "coding.todo.group_ids_generated");
         const Json &t1 = g.find("todos")->asArray()[0];
         const Json &t2 = g.find("todos")->asArray()[1];
-        check(t1.find("id")->asString() == "t-1" &&
-                  t1.find("title")->asString() == "Step one" &&
+        check(t1.find("id")->asString() == "t-1" && t1.find("title")->asString() == "Step one" &&
                   t1.find("status")->asString() == "in_progress" &&
                   t1.find("origin")->asString() == "agent" &&
-                  t1.find("note")->asString() == "working" &&
-                  t2.find("id")->asString() == "t-2" &&
+                  t1.find("note")->asString() == "working" && t2.find("id")->asString() == "t-2" &&
                   t2.find("status")->asString() == "pending",
               "coding.todo.items_generated_and_fields");
     }
@@ -399,7 +392,7 @@ int main() {
         check(todoEntry != nullptr && todoEntry->isObject() &&
                   todoEntry->find("tag")->asString() == todoTag1 &&
                   todoEntry->find("provenance")->asString() == "authored" &&
-                  todoEntry->find("seen")->asArray().size() > 0,
+                  !todoEntry->find("seen")->asArray().empty(),
               "coding.todo.write_textfile_authored_seen");
     }
 
@@ -415,37 +408,32 @@ int main() {
     {
         const Json textfileTodoR = docValue(root, sessionId, "textfile");
         const Json *todoEntry = textfileTodoR.isObject() ? textfileTodoR.find("todo") : nullptr;
-        check(todoEntry != nullptr &&
-                  todoEntry->find("provenance")->asString() == "authored",
+        check(todoEntry != nullptr && todoEntry->find("provenance")->asString() == "authored",
               "coding.todo.read_keeps_authored_provenance");
     }
 
-    // 合并语义：已知 id 保留状态/完成记录，省略条目删除，未知条目生成 pending，标题/字段可更新。
+    // 合并语义：已知 id 保留状态/完成记录，省略条目删除，未知条目生成 pending；已知条目标题保留。
     const Json updateArgs = objectOf(
         {{"groups",
-          arrayOf({objectOf(
-              {{"id", Json(groupId1)},
-               {"title", Json("Ship feature")},
-               {"todos",
-                arrayOf({objectOf({{"id", Json("t-1")},
-                                   {"title", Json("Step one")},
-                                   {"status", Json("done")},
-                                   {"summary", Json("did it")},
-                                   {"verification", Json("ctest")},
-                                   {"commitSubject", Json("feat: done")}}),
-                         objectOf({{"title", Json("Step three")}})})}})})}});
+          arrayOf({objectOf({{"id", Json(groupId1)},
+                             {"title", Json("Ship feature")},
+                             {"todos", arrayOf({objectOf({{"id", Json("t-1")},
+                                                          {"title", Json("Step one")},
+                                                          {"status", Json("done")},
+                                                          {"summary", Json("did it")},
+                                                          {"verification", Json("ctest")},
+                                                          {"commitSubject", Json("feat: done")}}),
+                                                objectOf({{"title", Json("Step three")}})})}})})}});
     auto todoUpdate = runTool(*host, root, sessionId, "c-todo-3", "todo_write", updateArgs);
     check(!todoUpdate.isError, "coding.todo.update_ok");
     const Json todoDoc2 = docValue(root, sessionId, "todo");
     if (todoDoc2.isObject() && todoDoc2.find("groups")->asArray().size() == 1) {
         const Json &g = todoDoc2.find("groups")->asArray()[0];
-        check(g.find("id")->asString() == groupId1 &&
-                  g.find("todos")->asArray().size() == 2,
+        check(g.find("id")->asString() == groupId1 && g.find("todos")->asArray().size() == 2,
               "coding.todo.update_group_and_omit_removed");
         const Json &t1 = g.find("todos")->asArray()[0];
         const Json &t3 = g.find("todos")->asArray()[1];
-        check(t1.find("id")->asString() == "t-1" &&
-                  t1.find("status")->asString() == "done" &&
+        check(t1.find("id")->asString() == "t-1" && t1.find("status")->asString() == "done" &&
                   t1.find("note")->asString() == "working" &&
                   t1.find("summary")->asString() == "did it" &&
                   t1.find("verification")->asString() == "ctest" &&
@@ -461,13 +449,12 @@ int main() {
           arrayOf({objectOf(
               {{"id", Json(groupId1)},
                {"title", Json("Ship feature")},
-               {"todos",
-                arrayOf({objectOf({{"id", Json("t-1")}, {"title", Json("Step one")}}),
-                         objectOf({{"id", Json("t-3")},
-                                   {"title", Json("Step three")},
-                                   {"status", Json("in_progress")}}),
-                         objectOf({{"title", Json("Step four")},
-                                   {"status", Json("in_progress")}})})}})})}});
+               {"todos", arrayOf({objectOf({{"id", Json("t-1")}, {"title", Json("Renamed one")}}),
+                                  objectOf({{"id", Json("t-3")},
+                                            {"title", Json("Renamed three")},
+                                            {"status", Json("in_progress")}}),
+                                  objectOf({{"title", Json("Step four")},
+                                            {"status", Json("in_progress")}})})}})})}});
     auto preserveWrite = runTool(*host, root, sessionId, "c-todo-4", "todo_write", preserveArgs);
     check(!preserveWrite.isError, "coding.todo.preserve_status_ok");
     const Json todoDoc3 = docValue(root, sessionId, "todo");
@@ -475,47 +462,61 @@ int main() {
         const auto &items = todoDoc3.find("groups")->asArray()[0].find("todos")->asArray();
         std::size_t inProgress = 0;
         bool t1DonePreserved = false;
+        bool knownTitlesPreserved = true;
         for (const auto &item : items) {
             if (item.find("status")->asString() == "in_progress") ++inProgress;
-            if (item.find("id")->asString() == "t-1") {
+            const std::string id = item.find("id")->asString();
+            if (id == "t-1") {
                 t1DonePreserved = item.find("status")->asString() == "done" &&
                                   item.find("summary")->asString() == "did it";
+                knownTitlesPreserved =
+                    knownTitlesPreserved && item.find("title")->asString() == "Step one";
+            }
+            if (id == "t-3") {
+                knownTitlesPreserved =
+                    knownTitlesPreserved && item.find("title")->asString() == "Step three";
             }
         }
         check(t1DonePreserved && inProgress == 1 &&
                   items.back().find("status")->asString() == "in_progress",
               "coding.todo.single_in_progress_last_wins");
+        check(knownTitlesPreserved, "coding.todo.known_item_titles_preserved");
     }
 
     // 非法输入整批拒绝且不改 todo 文档；旧 `{items}` 形状读成空计划。
     const std::string beforeBad = canonical(docValue(root, sessionId, "todo"));
-    struct BadCase { const char *name; Json args; };
+    struct BadCase {
+        const char *name;
+        Json args;
+    };
     const std::vector<BadCase> badCases = {
         {"coding.todo.reject_empty_title",
          objectOf({{"groups", arrayOf({objectOf({{"title", Json(" ")}})})}})},
         {"coding.todo.reject_invalid_status",
-         objectOf({{"groups", arrayOf({objectOf(
-             {{"id", Json(groupId1)},
-              {"title", Json("Ship feature")},
-              {"todos", arrayOf({objectOf({{"id", Json("t-1")},
-                                           {"title", Json("Step one")},
-                                           {"status", Json("doing")}})})}})})}})},
+         objectOf(
+             {{"groups", arrayOf({objectOf(
+                             {{"id", Json(groupId1)},
+                              {"title", Json("Ship feature")},
+                              {"todos", arrayOf({objectOf({{"id", Json("t-1")},
+                                                           {"title", Json("Step one")},
+                                                           {"status", Json("doing")}})})}})})}})},
         {"coding.todo.reject_duplicate_item_id",
-         objectOf({{"groups", arrayOf({objectOf(
-             {{"title", Json("Dup")},
-              {"todos", arrayOf({objectOf({{"id", Json("t-9")}, {"title", Json("A")}}),
-                                objectOf({{"id", Json("t-9")}, {"title", Json("B")}})})}})})}})},
+         objectOf({{"groups",
+                    arrayOf({objectOf(
+                        {{"title", Json("Dup")},
+                         {"todos",
+                          arrayOf({objectOf({{"id", Json("t-9")}, {"title", Json("A")}}),
+                                   objectOf({{"id", Json("t-9")}, {"title", Json("B")}})})}})})}})},
         {"coding.todo.reject_duplicate_group_title",
-         objectOf({{"groups", arrayOf({objectOf({{"id", Json(groupId1)}, {"title", Json("Ship feature")}}),
-                                       objectOf({{"title", Json("Ship feature")}})})}})},
-        {"coding.todo.reject_bad_structure",
-         objectOf({{"groups", Json("nope")}})},
+         objectOf({{"groups",
+                    arrayOf({objectOf({{"id", Json(groupId1)}, {"title", Json("Ship feature")}}),
+                             objectOf({{"title", Json("Ship feature")}})})}})},
+        {"coding.todo.reject_bad_structure", objectOf({{"groups", Json("nope")}})},
     };
     int badCheck = 0;
     for (const auto &bad : badCases) {
-        auto rejected = runTool(*host, root, sessionId,
-                                ("c-todo-bad-" + std::to_string(badCheck)).c_str(), "todo_write",
-                                bad.args);
+        auto rejected = runTool(*host, root, sessionId, "c-todo-bad-" + std::to_string(badCheck),
+                                "todo_write", bad.args);
         check(rejected.isError && !rejected.taskFailed, bad.name);
         check(canonical(docValue(root, sessionId, "todo")) == beforeBad,
               (std::string(bad.name) + "_unchanged").c_str());
@@ -526,15 +527,16 @@ int main() {
     {
         auto session = openWritableRetry(root, sessionId);
         if (session) {
-            const Json legacy = objectOf(
-                {{"items", arrayOf({objectOf({{"id", Json("old")},
-                                              {"text", Json("legacy")},
-                                              {"status", Json("todo")}})})}});
-            (void)session->commit(
-                {Op{thinking::kernel::DocOp{"todo", 1, legacy}}});
+            const Json legacy =
+                objectOf({{"items", arrayOf({objectOf({{"id", Json("old")},
+                                                       {"text", Json("legacy")},
+                                                       {"status", Json("todo")}})})}});
+            check(session->commit({Op{thinking::kernel::DocOp{"todo", 1, legacy}}}).has_value(),
+                  "coding.todo.legacy_shape_commit");
         }
     }
-    auto todoReadLegacy = runTool(*host, root, sessionId, "c-todo-legacy", "todo_read", Json::object());
+    auto todoReadLegacy =
+        runTool(*host, root, sessionId, "c-todo-legacy", "todo_read", Json::object());
     check(!todoReadLegacy.isError && todoReadLegacy.contentText.contains("\"todos\": []") &&
               todoReadLegacy.contentText.contains("\"groups\": []") &&
               !todoReadLegacy.contentText.contains("legacy"),
@@ -549,10 +551,9 @@ int main() {
     check(!snapRead.isError && snapTag.size() == 6, "coding.snapshot.read_tag");
     check(thinking::kernel::writeAtomicFile(work + "/snap.txt", "ONE\ntwo\nthree\n").has_value(),
           "coding.snapshot.external_modify");
-    const std::string snapPatch = "[" + work + "/snap.txt#" + snapTag +
-                                  "]\nPUT 3.=3:\n+THREE\n";
-    auto snapEdit = runTool(*host, root, sessionId, "c-snap-2", "Edit",
-                            objectOf({{"input", Json(snapPatch)}}));
+    const std::string snapPatch = "[" + work + "/snap.txt#" + snapTag + "]\nPUT 3.=3:\n+THREE\n";
+    auto snapEdit =
+        runTool(*host, root, sessionId, "c-snap-2", "Edit", objectOf({{"input", Json(snapPatch)}}));
     check(!snapEdit.isError, "coding.snapshot.recovery_after_external_modify");
     const auto snapAfter = thinking::kernel::readWholeFile(work + "/snap.txt");
     check(snapAfter && *snapAfter == "ONE\ntwo\nTHREE\n",

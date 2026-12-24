@@ -505,8 +505,8 @@ void syncTextfileSnapshots(HostCommandContext &context, const std::string &sessi
         if (tagJson == nullptr || !tagJson->isString() || tagJson->asString().empty()) continue;
         const std::string tag = tagJson->asString();
         const Json *provenance = raw.find("provenance");
-        const bool authored = provenance != nullptr && provenance->isString() &&
-                              provenance->asString() == "authored";
+        const bool authored =
+            provenance != nullptr && provenance->isString() && provenance->asString() == "authored";
         std::vector<std::size_t> lines;
         if (const Json *seen = raw.find("seen"); seen != nullptr && seen->isArray()) {
             for (const auto &item : seen->asArray()) {
@@ -1214,6 +1214,37 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         callbacks.cancelled = [&context, &sessionId]() {
             return context.abortCancelRequested(sessionId);
         };
+        callbacks.nextEffectOrdinal = [&request, &jsRequest,
+                                       &ordinal](const std::string &phase) -> std::int64_t {
+            if (phase.empty() || phase == request.phase) {
+                return static_cast<std::int64_t>(ordinal);
+            }
+            // 跨 phase 的下一 ordinal 从本步开始时的已提交快照计算：
+            // 目标 phase 不可能在本 step 内产生新 effect（当前 step 只写 request.phase）。
+            const std::string prefix = request.taskId + ":" + phase + ":";
+            std::int64_t next = 0;
+            const Json *effects = jsRequest.sessionSnapshot.isObject()
+                                      ? jsRequest.sessionSnapshot.find("effects")
+                                      : nullptr;
+            if (effects == nullptr || !effects->isObject()) return next;
+            for (const auto &[key, value] : effects->asObject()) {
+                (void)value;
+                if (!key.starts_with(prefix)) continue;
+                const std::string_view suffix = std::string_view(key).substr(prefix.size());
+                if (suffix.empty()) continue;
+                std::int64_t parsed = 0;
+                bool digits = true;
+                for (const char c : suffix) {
+                    if (c < '0' || c > '9') {
+                        digits = false;
+                        break;
+                    }
+                    parsed = parsed * 10 + static_cast<std::int64_t>(c - '0');
+                }
+                if (digits) next = std::max(next, parsed + 1);
+            }
+            return next;
+        };
         callbacks.effect = [&context, &session, &sessionId, &request, &ordinal, &pool](
                                const std::string &kind, const Json &args,
                                const std::string &cls) -> Json {
@@ -1234,9 +1265,9 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
                     const std::string &effectKind, const Json &effectArgs,
                     const std::string &effectKey) {
                     effectLock.unlock();
-                    auto performed = performHostEffect(context, session, sessionId, request.taskId,
-                                                       effectKey, effectKind, effectArgs, &pool,
-                                                       {});
+                    auto performed =
+                        performHostEffect(context, session, sessionId, request.taskId, effectKey,
+                                          effectKind, effectArgs, &pool, {});
                     effectLock.lock();
                     return performed;
                 });
@@ -1254,8 +1285,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             if (called->skipped) response.emplace("skipped", Json(true));
             return Json(std::move(response));
         };
-        thinking::edit::SnapshotStore::Scope snapshotScope(
-            &context.snapshotStore(sessionId));
+        thinking::edit::SnapshotStore::Scope snapshotScope(&context.snapshotStore(sessionId));
         context.activeStepSession = sessionId;
         commandLock.unlock();
         auto step = pool.runStep(jsRequest, callbacks);
@@ -1432,7 +1462,19 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
                     return session != nullptr && session->isString() ? session->asString()
                                                                      : std::string();
                 }();
-                (void)dispatchHostCommand(context, cmd);
+                auto dispatched = dispatchHostCommand(context, cmd);
+                if (!dispatched) {
+                    // 延迟命令在 submit 时已返回 deferred 回执；真正失败转成 error 事件回传。
+                    Json::Object errorEvent{{"type", Json("error")},
+                                            {"code", Json(dispatched.error().code)},
+                                            {"message", Json(dispatched.error().message)},
+                                            {"command", Json(cmd.cmd)},
+                                            {"commandId", Json(static_cast<std::int64_t>(cmd.id))}};
+                    if (!targetSession.empty()) {
+                        errorEvent.emplace("session", Json(targetSession));
+                    }
+                    context.events->push(Json(std::move(errorEvent)));
+                }
                 if (cmd.cmd == "abort" && !targetSession.empty()) {
                     context.clearAbortCancel(targetSession);
                 }

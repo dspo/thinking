@@ -9,9 +9,9 @@
 | `thinking_kernel`（`thinking::kernel`） | 日志/折叠/任务/效应/recipe/视图 | 仅 C++23 std + `xxhash` |
 | `thinking_textfile`（`thinking::textfile`，已存在） | hashline/fs_ops/原子写 | `xxhash` |
 | `thinking_runtime`（`thinking::runtime`） | runtime + 全部 effect providers | kernel、textfile、quickjs-ng(v0.18.0 FetchContent)、libuv、simdjson、xxhash、libcurl、sqlite3 |
-| `thinking_c`（共享库 `libthinking_c.{dylib,so,dll}`） | 导出 C ABI（§3），供 Bun FFI / 任意语言 | runtime（静态链入） |
+| `thinking_c`（共享库 `libthinking_c.{dylib,so,dll}`） | 导出 C ABI（§3），供外部 FFI / 任意语言嵌入 | runtime（静态链入） |
 | `thinking_cli` | 命令行（§8） | runtime |
-| `thinking_tui`（可选，TUI 侧由 Bun 构建/运行） | 见 `tui.md` | `thinking_c` |
+| `thinking_tui`（可选，C++23 + RTXUI 单进程；原型先行） | 见 `tui.md` | 原型期 `rtxui`；接线后 `thinking_runtime` |
 
 CMake 选项：`THINKING_BUILD_TESTS`、`THINKING_BUILD_CLI`、`THINKING_BUILD_EXTENSIONS`（TS 内建扩展构建，默认顶层 ON）、`THINKING_BUILD_TUI`（默认顶层 ON）、sanitizer 变量 `THINKING_SANITIZERS=OFF|asan|ubsan|tsan`。顶层 `CMAKE_EXPORT_COMPILE_COMMANDS ON`、`thinking_enable_strict_warnings` 施加到所有自有目标；第三方头一律 `SYSTEM`。
 
@@ -58,13 +58,15 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 ```
 
 - 线程：调用方任意线程串行调用；库内部自己加锁。所有返回 char* 由 `thinking_free` 释放。
-- Bun 侧（`tui/`）用 `bun:ffi` 加载 `libthinking_c`：`dlopen` 路径通过 `THINKING_LIB` 或与 TUI 同目录查找；`poll` 以 ~16–33ms `setInterval` 调用（贴合 D10 ≤20Hz 合帧）。
+- C++ TUI（`src/tui/`，ADR 0024）直接链接 `thinking_runtime`（原型期仅链接 RTXUI），由后台线程/定时器拉 `Host::poll` 并用 `rtxui::PostTask` 把事件交给 UI 线程；C ABI 仍保留供外部 FFI 使用（`THINKING_LIB`/`dlopen` 不再属于 TUI 启动参数）。
 
 ## 4. 宿主 JSON 消息
 
 ### 4.1 命令（`thinking_host_submit`）
 
 统一信封：`{"id":<u32>,"cmd":"<name>", ...args}` → 响应 `{"id":..,"ok":true,"result":{...}}` 或 `{"id":..,"ok":false,"error":{"code","message"}}`。
+
+**活动会话的延迟命令**：该会话正在执行长活 step 时，写命令（`sendInput`/`approval`/`abort`/`compact`/`setModel`/`setEffort`/`setAccess`/`rename`/`archive`/`invoke`）登记到 `pendingCommands` 并立即返回带 `"deferred":true` 的回执（`sendInput` = `{queued:true, deferred:true}`；`compact` = `{queued:true, deferred:true}`；其余按原形状加 `deferred:true`），**不返回伪造的 `inboxId`/`taskId`**——这些 ID 只在实际落盘后通过 `view.commit`/`task.changed` 可见；延迟命令真正 dispatch 失败时推 `{type:"error", session, code, message, command, commandId}` 事件，以 `commandId` 对应 submit 信封的 `id`。
 
 | cmd | args | result |
 |---|---|---|
@@ -94,7 +96,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 - `wake`：`{type:"wake", session, active, at}`
 - `task.changed`：`{type:"task.changed", session, task:TaskRecord}`（可选调试/检查面板）
 - `event`：扩展 `ctx.emit(type, payload)` 的透传（已作为 custom entry 提交）：`{type:"event", session, name:<type>, payload}`
-- `error`：`{type:"error", session?, code, message}`
+- `error`：`{type:"error", session?, code, message}`（延迟命令 dispatch 失败时附 `command` 与 `commandId`）
 
 ### 4.3 只读会话
 
@@ -117,6 +119,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 interface StepCtx {
   readonly taskId: string; readonly sessionId: string; readonly phase: string;
   now(): number; random(): number; sleep(ms: number): Promise<void>;
+  nextEffectOrdinal(phase?: string): number;            // 指定 phase（省略=当前）下一个未使用的 effect ordinal；用于 yield checkpoint.effectBase 精确步进
   signal: AbortSignal;                                  // abort/超时触发
   checkpoint: unknown;                                  // 本次 entry 的 checkpoint（只读；更新走 Outcome）
   effect(kind: string, args: unknown, opts?: { class?: "pure"|"idempotent"|"atMostOnce"; onUncertain?: "ask"|"retry"|"skip" }): Promise<EffectResult>;

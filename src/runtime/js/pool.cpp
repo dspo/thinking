@@ -63,6 +63,7 @@ std::expected<JsStepOutput, kernel::Error> JsPool::runStep(const JsStepRequest &
     if (callbacks.effect) hooks.effect = callbacks.effect;
     if (callbacks.cancelled) hooks.cancelled = callbacks.cancelled;
     if (callbacks.sessionSeq) hooks.sessionSeq = callbacks.sessionSeq;
+    if (callbacks.nextEffectOrdinal) hooks.nextEffectOrdinal = callbacks.nextEffectOrdinal;
     std::vector<kernel::Op> drafts;
     std::vector<kernel::Json> logs;
     hooks.draftOps = &drafts;
@@ -105,6 +106,7 @@ std::expected<kernel::Json, kernel::Error> JsPool::evalModule(const std::string 
     if (callbacks.effect) hooks.effect = callbacks.effect;
     if (callbacks.cancelled) hooks.cancelled = callbacks.cancelled;
     if (callbacks.sessionSeq) hooks.sessionSeq = callbacks.sessionSeq;
+    if (callbacks.nextEffectOrdinal) hooks.nextEffectOrdinal = callbacks.nextEffectOrdinal;
     {
         std::scoped_lock lock(m_impl->mutex);
         ++m_impl->stats.runtimesCreated;

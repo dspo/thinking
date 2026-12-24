@@ -676,27 +676,32 @@ static void testSubmitDuringStreaming(MockSseServer &server) {
     check(host->submit(CommandEnvelope{2, "openView", objectOf({{"session", Json(sessionId)}})})
               .has_value(),
           "inbox.concurrent_open_view");
-    auto prompt = host->submit(CommandEnvelope{
-        3, "sendInput",
-        objectOf({{"session", Json(sessionId)}, {"text", Json("first slow")}, {"mode", Json("prompt")}})});
+    auto prompt = host->submit(CommandEnvelope{3, "sendInput",
+                                               objectOf({{"session", Json(sessionId)},
+                                                         {"text", Json("first slow")},
+                                                         {"mode", Json("prompt")}})});
     check(prompt.has_value(), "inbox.concurrent_send_prompt");
-    check(pollLivePatch(*host, std::chrono::milliseconds(3000)),
-          "inbox.concurrent_stream_started");
+    check(pollLivePatch(*host, std::chrono::milliseconds(3000)), "inbox.concurrent_stream_started");
     const auto t0 = std::chrono::steady_clock::now();
-    auto steer = host->submit(CommandEnvelope{
-        4, "sendInput",
-        objectOf({{"session", Json(sessionId)}, {"text", Json("steer during stream")}, {"mode", Json("steer")}})});
-    const auto steerMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - t0)
-                             .count();
+    auto steer = host->submit(CommandEnvelope{4, "sendInput",
+                                              objectOf({{"session", Json(sessionId)},
+                                                        {"text", Json("steer during stream")},
+                                                        {"mode", Json("steer")}})});
+    const auto steerMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
     check(steer.has_value() && steer->find("queued") != nullptr &&
-              steer->find("queued")->asBool() && steerMs < 200,
+              steer->find("queued")->asBool() && steer->find("deferred") != nullptr &&
+              steer->find("deferred")->asBool() && steer->find("inboxId") == nullptr &&
+              steerMs < 200,
           "inbox.concurrent_steer_returns_fast");
     // 让当前慢流结束，确认排队的 steer 被下一安全点落盘并启动下一 turn。
     bool steerApplied = false;
-    const auto steerDeadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(10000);
+    const auto steerDeadline =
+        std::chrono::steady_clock::now() + thinking::test::scaledTimeout(10000);
     while (std::chrono::steady_clock::now() < steerDeadline) {
-        (void)host->poll(64, 5);
+        auto polled = host->poll(64, 5);
+        (void)polled;
         SessionStore store(root);
         auto ro = store.openReadOnly(sessionId);
         if (ro) {
@@ -717,30 +722,63 @@ static void testSubmitDuringStreaming(MockSseServer &server) {
               },
               thinking::test::scaledTimeout(10000)),
           "inbox.concurrent_idle_after_steer");
-    auto prompt2 = host->submit(CommandEnvelope{
-        5, "sendInput",
-        objectOf({{"session", Json(sessionId)}, {"text", Json("second slow")}, {"mode", Json("prompt")}})});
+    auto prompt2 = host->submit(CommandEnvelope{5, "sendInput",
+                                                objectOf({{"session", Json(sessionId)},
+                                                          {"text", Json("second slow")},
+                                                          {"mode", Json("prompt")}})});
     check(prompt2.has_value(), "inbox.concurrent_send_prompt2");
     check(pollLivePatch(*host, std::chrono::milliseconds(3000)),
           "inbox.concurrent_stream2_started");
+    auto queuedInvoke = host->submit(CommandEnvelope{7, "invoke",
+                                                     objectOf({{"session", Json(sessionId)},
+                                                               {"command", Json("no_such_command")},
+                                                               {"args", Json::object()}})});
+    check(queuedInvoke.has_value() && queuedInvoke->find("ok") != nullptr &&
+              queuedInvoke->find("ok")->asBool() && queuedInvoke->find("deferred") != nullptr &&
+              queuedInvoke->find("deferred")->asBool(),
+          "inbox.concurrent_deferred_ack");
     const auto t1 = std::chrono::steady_clock::now();
     auto aborted =
         host->submit(CommandEnvelope{6, "abort", objectOf({{"session", Json(sessionId)}})});
-    const auto abortMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now() - t1)
-                             .count();
+    const auto abortMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t1)
+            .count();
     check(aborted.has_value() && aborted->find("aborted") != nullptr &&
-              aborted->find("aborted")->asBool() && abortMs < 200,
+              aborted->find("aborted")->asBool() && aborted->find("deferred") != nullptr &&
+              aborted->find("deferred")->asBool() && abortMs < 200,
           "inbox.concurrent_abort_returns_fast");
-    check(pollLivePredicate(
-              *host,
-              [](const Json &live) {
-                  return live.find("runFailure") != nullptr &&
-                         live.find("runFailure")->isString() &&
-                         live.find("runFailure")->asString() == "aborted";
-              },
-              thinking::test::scaledTimeout(5000)),
-          "inbox.concurrent_abort_settles");
+    bool abortedSettled = false;
+    bool deferredErrorObserved = false;
+    const auto settleDeadline =
+        std::chrono::steady_clock::now() + thinking::test::scaledTimeout(5000);
+    while (std::chrono::steady_clock::now() < settleDeadline) {
+        if (auto events = host->poll(128, 5)) {
+            for (const auto &event : *events) {
+                const Json *type = event.find("type");
+                if (type == nullptr || !type->isString() || type->asString() != "error") continue;
+                const Json *code = event.find("code");
+                const Json *commandId = event.find("commandId");
+                if (code != nullptr && code->isString() && code->asString() == "unknown_command" &&
+                    commandId != nullptr && commandId->isInt() && commandId->asInt() == 7) {
+                    deferredErrorObserved = true;
+                }
+            }
+        }
+        SessionStore store(root);
+        auto ro = store.openReadOnly(sessionId);
+        if (ro) {
+            const auto liveIt = ro->state().docs.find("live");
+            if (liveIt != ro->state().docs.end() && liveIt->second.value.isObject()) {
+                const Json *failure = liveIt->second.value.find("runFailure");
+                if (failure != nullptr && failure->isString() && failure->asString() == "aborted") {
+                    abortedSettled = true;
+                }
+            }
+        }
+        if (abortedSettled && deferredErrorObserved) break;
+    }
+    check(abortedSettled, "inbox.concurrent_abort_settles");
+    check(deferredErrorObserved, "inbox.concurrent_deferred_error_event");
     check(host->shutdown().has_value(), "inbox.concurrent_shutdown");
     std::filesystem::remove_all(base);
 }

@@ -752,20 +752,8 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
   return {
     kind: "yield",
     nextPhase: "request",
-    checkpoint: { effectBase: nextRequestEffectBase(ctx) },
+    checkpoint: { effectBase: ctx.nextEffectOrdinal("request") },
   };
-}
-
-function nextRequestEffectBase(ctx: StepCtx): number {
-  const effects = snapshotOf(ctx).effects ?? {};
-  const prefix = `${ctx.taskId}:request:`;
-  let highest = -1;
-  for (const key of Object.keys(effects)) {
-    if (!key.startsWith(prefix)) continue;
-    const ordinal = Number(key.slice(prefix.length));
-    if (Number.isInteger(ordinal) && ordinal > highest) highest = ordinal;
-  }
-  return highest + 1;
 }
 
 async function request(ctx: StepCtx): Promise<Outcome> {
@@ -802,17 +790,6 @@ async function request(ctx: StepCtx): Promise<Outcome> {
   const routeBacked = cfg.routeCredential !== undefined && cfg.routeCredential !== "";
   const url = routeBacked ? cfg.url : recipeUrl;
   const headers = routeBacked ? cfg.headers : recipeHeaders;
-  const checkpointRaw =
-    ctx.checkpoint && typeof ctx.checkpoint === "object"
-      ? (ctx.checkpoint as Record<string, unknown>)
-      : {};
-  const currentBase =
-    typeof checkpointRaw.effectBase === "number" && Number.isFinite(checkpointRaw.effectBase)
-      ? Math.max(0, Math.floor(checkpointRaw.effectBase))
-      : 0;
-  // 一次 request step 内可能因路由读取、评审/刷新、流式/重试等产生多于 8 个 effect；
-  // 步进留足余量，确保 yield 重入不会与上一 step 的 journal key 相撞（同 body 重放）。
-  const nextBase = currentBase + 32;
   const resilience: Record<string, unknown> =
     live.resilience && typeof live.resilience === "object"
       ? { ...(live.resilience as Record<string, unknown>) }
@@ -849,7 +826,11 @@ async function request(ctx: StepCtx): Promise<Outcome> {
           resilience: { ...resilience, authRetried: true, lastError: errorMsg },
         };
         ctx.setDoc("live", 1, live);
-        return { kind: "yield", nextPhase: "request", checkpoint: { effectBase: nextBase } };
+        return {
+          kind: "yield",
+          nextPhase: "request",
+          checkpoint: { effectBase: ctx.nextEffectOrdinal("request") },
+        };
       }
       ctx.emit("login", { state: "expired", provider: cfg.provider });
       live = { ...live, resilience: { ...resilience, authRetried: false, lastError: errorMsg } };
@@ -862,7 +843,11 @@ async function request(ctx: StepCtx): Promise<Outcome> {
         resilience: { ...resilience, forceCompact: true, lastError: errorMsg },
       };
       ctx.setDoc("live", 1, live);
-      return { kind: "yield", nextPhase: "prepare", checkpoint: { effectBase: nextBase } };
+      return {
+        kind: "yield",
+        nextPhase: "prepare",
+        checkpoint: { effectBase: ctx.nextEffectOrdinal("prepare") },
+      };
     }
     if (cls === "retryable" && !streamedOutput) {
       const attempts =
@@ -882,7 +867,11 @@ async function request(ctx: StepCtx): Promise<Outcome> {
         };
         ctx.setDoc("live", 1, live);
         await ctx.sleep(delay);
-        return { kind: "yield", nextPhase: "request", checkpoint: { effectBase: nextBase } };
+        return {
+          kind: "yield",
+          nextPhase: "request",
+          checkpoint: { effectBase: ctx.nextEffectOrdinal("request") },
+        };
       }
       live = { ...live, resilience: { ...resilience, attempts, lastError: errorMsg } };
       return failModel(errorMsg);

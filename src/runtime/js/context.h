@@ -26,6 +26,7 @@ struct EvalHooks {
         effect;
     std::function<bool()> cancelled;
     std::function<std::int64_t()> sessionSeq;
+    std::function<std::int64_t(const std::string &phase)> nextEffectOrdinal;
     std::vector<kernel::Op> *draftOps = nullptr;
     std::vector<kernel::Json> *logs = nullptr;
 };

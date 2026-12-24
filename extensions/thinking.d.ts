@@ -53,6 +53,7 @@ interface StepCtx {
     entryOrder: string[];
     docs: Record<string, { v: number; value: Record<string, unknown> }>;
     tasks: Record<string, Record<string, unknown>>;
+    effects?: Record<string, Record<string, unknown>>;
     recipes: Record<string, Record<string, unknown>>;
     registry: { name: string; version: string; hash: string }[];
     host?: { platform: string; shell: string; home: string };
@@ -93,6 +94,8 @@ interface StepCtx {
   currentSeq(): number;
   random(): number;
   sleep(ms: number): Promise<void>;
+  /** 指定 phase（省略=当前 phase）下一个未使用的 effect ordinal；用于 yield checkpoint.effectBase 精确步进。 */
+  nextEffectOrdinal(phase?: string): number;
   effect(
     kind: string,
     args: unknown,

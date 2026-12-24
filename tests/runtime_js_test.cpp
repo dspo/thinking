@@ -1,8 +1,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -96,9 +96,11 @@ static void testRealTimers() {
             "  const ok = clearTimeout(h);"
             "  setTimeout(() => resolve(ok), 5);"
             "});"
-            "const sum = await new Promise((resolve) => setTimeout((a, b) => resolve(a + b), 5, 2, 3));"
+            "const sum = await new Promise((resolve) => setTimeout((a, b) => resolve(a + b), 5, 2, "
+            "3));"
             "await ctx.sleep(20);"
-            "return {kind:'done', result:{cancelled, fired, sum, elapsed: Date.now() - t0, now: Date.now()}};";
+            "return {kind:'done', result:{cancelled, fired, sum, elapsed: Date.now() - t0, now: "
+            "Date.now()}};";
         const auto started = std::chrono::steady_clock::now();
         auto result = pool.runStep(request);
         const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -132,8 +134,7 @@ static void testRealTimers() {
                                 .count();
         ::unsetenv("THINKING_VIRTUAL_TIME");
         check(result.has_value() && result->outcome.find("result")->find("now")->asInt() == 147 &&
-                  result->outcome.find("result")->find("v")->asInt() == 147 &&
-                  wallMs < 30,
+                  result->outcome.find("result")->find("v")->asInt() == 147 && wallMs < 30,
               "js.timer.virtual_time_fast_forward");
     }
 }
@@ -187,9 +188,13 @@ static void testStepCtxAndOutcomeValidation() {
         "ctx.emitSignal('sig','sig-name',1,{ok:true});"
         "ctx.emit('custom-event',{x:1});"
         "const r = await ctx.effect('fs.read',{path:'/x'});"
-        "return {kind:'done', result:{r, checkpoint: ctx.checkpoint, phase: ctx.phase}};";
+        "const ordNow = ctx.nextEffectOrdinal();"
+        "const ordPhase = ctx.nextEffectOrdinal('request');"
+        "return {kind:'done', result:{r, ordNow, ordPhase, checkpoint: ctx.checkpoint, phase: "
+        "ctx.phase}};";
     JsStepCallbacks callbacks;
     bool effectCalled = false;
+    bool ordinalPhaseSeen = false;
     callbacks.effect = [&effectCalled](const std::string &kind, const Json &args,
                                        const std::string &cls) {
         (void)cls;
@@ -197,6 +202,11 @@ static void testStepCtxAndOutcomeValidation() {
         check(kind == "fs.read" && args.find("path")->asString() == "/x",
               "js.step.effect_bridge_args");
         return objectOf({{"ok", Json(true)}, {"value", objectOf({{"content", Json("data")}})}});
+    };
+    callbacks.nextEffectOrdinal = [&ordinalPhaseSeen](const std::string &phase) -> std::int64_t {
+        if (phase.empty()) return 3;
+        ordinalPhaseSeen = phase == "request";
+        return 9;
     };
     auto result = pool.runStep(request, callbacks);
     check(result.has_value() && effectCalled, "js.step.ctx_effect_and_drafts");
@@ -208,6 +218,10 @@ static void testStepCtxAndOutcomeValidation() {
               "js.step.effect_result_in_outcome");
         check(result->outcome.find("result")->find("checkpoint")->find("step")->asInt() == 2,
               "js.step.checkpoint_visible");
+        check(result->outcome.find("result")->find("ordNow")->asInt() == 3 &&
+                  result->outcome.find("result")->find("ordPhase")->asInt() == 9 &&
+                  ordinalPhaseSeen,
+              "js.step.next_effect_ordinal");
     }
 
     check(validateOutcomeJson(objectOf({{"kind", Json("done")}})).has_value(),

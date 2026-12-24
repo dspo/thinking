@@ -245,14 +245,16 @@ std::optional<std::expected<Json, Error>> deferActiveSessionCommand(
     if (cmd == "sendInput") {
         const std::string text = commandStringArg(command.args, "text");
         const std::string mode = commandStringArg(command.args, "mode");
-        if (text.empty()) return std::expected<Json, Error>(std::unexpected(Error{"invalid_args", "text required"}));
+        if (text.empty())
+            return std::expected<Json, Error>(
+                std::unexpected(Error{"invalid_args", "text required"}));
         if (!mode.empty() && mode != "prompt" && mode != "steer" && mode != "follow_up") {
             return std::expected<Json, Error>(
                 std::unexpected(Error{"invalid_args", "invalid mode"}));
         }
         context.pendingCommands.push_back(command);
-        return objectOf({{"queued", Json(true)},
-                         {"inboxId", Json("pending-" + std::to_string(command.id))}});
+        // 长活 step 期间延迟派发：不伪造 inboxId，真实结果由下一安全点落盘并通过 view.commit 可见。
+        return objectOf({{"queued", Json(true)}, {"deferred", Json(true)}});
     }
     if (cmd == "approval") {
         const std::string key = commandStringArg(command.args, "key");
@@ -262,20 +264,20 @@ std::optional<std::expected<Json, Error>> deferActiveSessionCommand(
                 std::unexpected(Error{"invalid_args", "key/decision invalid"}));
         }
         context.pendingCommands.push_back(command);
-        return objectOf({{"ok", Json(true)}});
+        return objectOf({{"ok", Json(true)}, {"deferred", Json(true)}});
     }
     if (cmd == "abort") {
         context.pendingCommands.push_back(command);
-        return objectOf({{"aborted", Json(true)}});
+        return objectOf({{"aborted", Json(true)}, {"deferred", Json(true)}});
     }
     if (cmd == "compact") {
         context.pendingCommands.push_back(command);
-        return objectOf({{"taskId", Json("pending-compact-" + std::to_string(command.id))}});
+        return objectOf({{"queued", Json(true)}, {"deferred", Json(true)}});
     }
     if (cmd == "setModel" || cmd == "setEffort" || cmd == "setAccess" || cmd == "rename" ||
         cmd == "archive" || cmd == "invoke") {
         context.pendingCommands.push_back(command);
-        return objectOf({{"ok", Json(true)}});
+        return objectOf({{"ok", Json(true)}, {"deferred", Json(true)}});
     }
     return std::nullopt;
 }
