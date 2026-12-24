@@ -28,6 +28,8 @@ export const TOOL_CURATED_SUMMARIES: Record<string, string> = {
   "read-image": "Read an image file into the conversation as an image content block.",
   spill_read: "Retrieve the full text of a tool output that was spilled out of context.",
   codemode: "Write and run a JS script that orchestrates the session's other tools.",
+  todo_read: "Read the conversation's shared TODO plan as a hashline-numbered JSON document.",
+  todo_write: "Create or restructure the shared TODO plan groups and completion records.",
 };
 
 export interface ToolSummaryInput {

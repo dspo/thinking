@@ -641,6 +641,10 @@ int main() {
                       messages[1].headers.at("x-opencode-session") &&
                   messages[0].headers.at("x-opencode-session").size() == 32,
               "opencode.route.session_header_stable");
+        check(messages[0].headers.contains("x-opencode-org-id") &&
+                  messages[0].headers.at("x-opencode-org-id") == "a-1" &&
+                  messages[1].headers.at("x-opencode-org-id") == "a-1",
+              "opencode.route.workspace_org_header");
         check(messages[0].body == messages[1].body &&
                   messages[0].body.contains("\"model\":\"glm-5.2\""),
               "opencode.route.same_body_bytes");

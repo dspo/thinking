@@ -32,7 +32,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 ## 3. 混沌/确定性测试基础设施
 
 - `tests/support/chaos.ts` / C++ `Chaos`：子进程运行被测 CLI/测试二进制，注入 `THINKING_CHAOS_KILL_AT=<point>`（points 见 `runtime.md` §7），父进程收集退出码并重开验证；循环 N 次（默认 50）随机点。
-- 假时钟：HostOptions `clock` 可注入；`THINKING_VIRTUAL_TIME=1` 使 `ctx.sleep` 不真实等待只推进。
+- 假时钟：HostOptions `clock` 可注入；`THINKING_VIRTUAL_TIME=1` 使 `ctx.sleep` 不真实等待只推进（测试模式）。真实定时器时序/取消/abort 由 `runtime_js_test` 的 `js.timer.*` 覆盖；流式请求进行中 `submit(steer/abort)` 立即返回由 `runtime_inbox_test` 的 `inbox.concurrent_*` 覆盖。
 - mock 服务：Bun `Bun.serve` 或 Python `http.server` 提供 mock console/models/usage/Anthropic SSE/OpenAI SSE（参考已移植 opencode 测试的 handler 写法）。
 - fixture 会话：`tests/fixtures/sessions/`（日志/v1 小会话、带 compaction/context_edit、带 waiting task/uncertain effect）；
   `tests/fixtures/logfmt/`（迁移用）。
@@ -73,14 +73,14 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 ### S4（Extensions & Agent as Tasks）
 - [x] `registry_test`：manifest 加载/hash/缺扩展 missing/热更新版本闸门（旧任务 fail `definition_version_mismatch` 或 upgrade）。
 - [x] `generation_test`（mock SSE）：流式文本/thinking/tool_use 落库；工具批串行/结果顺序；steer/follow_up 队列边界；retry 分类与退避；streamedOutput 不重试；overflow 压缩重试；runFailure 枚举。
-- [x] `coding_test`：Read/Write/Edit（hashline `textfile` 文档重建/seen 守卫/stale recovery，C++ hashline 单测已在 `tests/hashline_test.cpp`）/Ls/Grep/Glob/Bash 超时截断/read-image。
+- [x] `coding_test`：Read/Write/Edit（hashline `textfile` 文档重建/seen 守卫/stale recovery，C++ hashline 单测已在 `tests/hashline_test.cpp`；Read 透传 offset/limit 到 `fs.read` 并只 journal 分片+全文 tag）/Ls/Grep/Glob/Bash 超时截断/read-image；`--THINKING-TODO--` 走普通路径；`todo_read`/`todo_write` 编号行、授权登记、合并/完成记录/单 in_progress/非法拒绝/旧形状 coerce。
 - [x] `approvals_test`：ask 模式 gate wait→signal→允许/拒绝；重启重入同 key；auto 自动放行；approval_resolved。
 - [x] `compaction_test`：阈值公式/输出预留/microcompact 规则（保 5 组/护 error 与媒体/256 门槛）/双熔断/摘要落 entry/重注入 project_instructions。
 - [x] `reminders_test`：预算 50/25/10、用户输入 re-anchor、compaction re-arm、每 turn≤3、同字节去重、doom 单签名 3 批每情节一次、maxTurns 0。
 - [x] `prompt_test`：九段装配确定性（同输入同字节、空段省略、tools 摘要 override/首句、environment 行省略、AGENTS 32KiB 截断/排序、addendum）；`prompt` 文档与 recipe sections hash 一致。
 - [x] `subagent_test`：fresh/history_seeded/background；等待 session 终态；只读视图；abort 级联。
 - [x] `codemode_test`：嵌套调用 journal 重放、abort 取消、10min 缺省超时、diverged 报错、输出 spill。
-- [x] `spill_test`、`todo_test`（虚拟句柄 schema 校验）、`mcp_test`（stdio mock server 基本 tools/list+call）、`opencode_integration_test`（命令 login/login_select/login_api_key/login_cancel、401 强刷重试不降级、目录缓存、用量事件；mock console）。
+- [x] `spill_test`、`todo`（含在 `coding_test` 的 todo_read/todo_write 用例）、`mcp_test`（stdio mock server 基本 tools/list+call）、`opencode_integration_test`（命令 login/login_select/login_api_key/login_cancel、401 强刷重试不降级、目录缓存、用量事件；mock console）。
 - [x] `recipe_bytes_test`（I4 全场景回归）。
 - [x] 端到端：mock SSE 多轮工具循环 + 审批 + compaction + resume/fork + 重启混沌（`tests/e2e/{mock_wire.ts,e2e_agent_test.cpp,chaos_restart_test.cpp}`；fork 本体在 T5.2 补）。
 - 退出：以上全绿；TUI 完整功能手测（登录卡、子代理页签、检查面板、/命令）。

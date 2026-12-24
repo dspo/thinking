@@ -20,7 +20,12 @@ function parseMode(raw: unknown): "fresh" | "history_seeded" | "background" | nu
 
 function nextTaskId(ctx: StepCtx): string {
   const session = asRecord(ctx.session);
-  const seq = typeof session.seq === "number" ? Math.floor(session.seq) + 1 : 1;
+  const liveSeq = typeof ctx.currentSeq === "function" ? Number(ctx.currentSeq()) : NaN;
+  const seq = Number.isFinite(liveSeq) && liveSeq >= 0
+    ? Math.floor(liveSeq) + 1
+    : typeof session.seq === "number"
+      ? Math.floor(session.seq) + 1
+      : 1;
   const tasks = asRecord(session.tasks);
   let index = 0;
   while (Object.prototype.hasOwnProperty.call(tasks, `t-${seq}-${index}`)) index += 1;

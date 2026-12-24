@@ -109,9 +109,9 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 - **确定性环境**（prelude 注入，覆盖全局）：
   - `Date.now()` / `new Date()` 无参 → `ctx.now()`（虚拟时钟，见下）；`Math.random()` → 种子 PRNG（xorshift128+，种子 = 前 8 字节 `sha256(taskId + ":" + phase)`；重入同 taskId/phase 同序列）。
   - 无 `fetch`、`process`、`require`、`fs`、`Buffer`；仅 `globalThis` 上暴露：`console`（→ `ctx.log`）、标准 JS 内建、`engine:*` 模块、step 参数。
-  - 虚拟时钟：初值 = 本次 `start` commit 的 `ts`；`ctx.sleep(ms)`/`engine:runtime.sleep(ms)` 等真实 libuv 定时 `ms` 后把虚拟时钟 `+= ms`；`setTimeout(fn,ms)` 真实定时并在触发时把虚拟时钟推进到 `max(now, scheduledAt+ms)`；`clearTimeout` 同 web 语义。所有 `ctx.effect` 的结果均 journal 化，重放不依赖墙钟。
+  - 虚拟时钟：初值 = 本次 `start` commit 的 `ts`；`ctx.sleep(ms)`/`engine:runtime.sleep(ms)` 真实定时 `ms`（等待事件循环驱动，可被 abort/step timeout 中断）后把虚拟时钟 `+= ms`；`setTimeout(fn,ms,...args)` 真实定时并在触发时把虚拟时钟推进到 `max(now, scheduledAt+ms)`；`clearTimeout(id)` 真正取消并返回 boolean。所有 `ctx.effect` 的结果均 journal 化，重放不依赖墙钟。
   - 重复 `Math.random`/日期读取不产生副作用；测试用假时钟可把 `sleep` 改为立即推进（测试模式 `THINKING_VIRTUAL_TIME=1`）。
-- **ctx API**（TS 声明同时放在 `extensions/thinking.d.ts` 供扩展类型检查）：
+- **ctx API**（TS 声明同时放在 `extensions/thinking.d.ts` 供扩展类型检查）：`ctx.readTextFile(path)` / `ctx.listDir(path)` 也经同 ordinal 的 journaled `fs.read`/`fs.listDir`（pure）执行，不做绕过 journal 的同步文件 IO：崩溃重放使用记录结果，磁盘后续变化不会改变同一 step 的输入字节。
 
 ```ts
 interface StepCtx {
@@ -154,7 +154,7 @@ type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; u
 
 | kind | 默认 class | args | result | 实现要点 |
 |---|---|---|---|---|
-| `fs.read` | pure | `{path, offset?, limit?}` | `{content}`（行式切片，语义同旧 `fs_ops::ReadFile`） | textfile `thinking::fs::ReadFile` |
+| `fs.read` | pure | `{path, offset?, limit?, withTag?}` | `{content}`；`withTag:true` 时附 `{tag 全文 tag, totalLines}`（journal 只落分片+元数据） | textfile `thinking::fs::ReadFile`/`ReadFileTagged` |
 | `fs.readBytes` | pure | `{path, maxBytes?}` | `{dataBase64, mimeType?}` | `thinking::fs::ReadBytes`（默认 16MiB cap） |
 | `fs.write` | idempotent | `{path, content}` | `{bytes}` | 覆盖写 + 自动建父目录；围栏检查 |
 | `fs.edit` | atMostOnce | `{patch, writableRoots?}` | `PatchResult` JSON（`thinking::edit::EditPatch`） | hashline 套件；快照出处走 `textfile` 文档（extensions.md §4） |

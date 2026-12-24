@@ -23,8 +23,8 @@
 主体（按视图切换）：
 1. **会话列表**：`listSessions`；j/k 选择、Enter 打开、n 新建、r 重命名、d 删除(归档待后续)、e 导出、f fork、q 退出。
 2. **对话**（默认）：
-   - `<Static>` 渲染已提交条目（窗口 + `before` 时顶部「↑ 加载更早」项；`loadEarlier` 结果前插）；条目渲染器：user 气泡、assistant（Markdown 流式渲染）、思考块（折叠/展开）、tool_use/tool_result 工具卡（参数摘要、输出折叠、is_error 红色）、compaction 分隔（`── compressed ──`+摘要折叠）、context_edit（标注）、custom 事件（隐藏或调试显示）、`effect_uncertain` 卡（重试/跳过 prompt，按 §5 协议发信号/决定）。
-   - 动态区（`<Box>` 固定底部）：正在流式的 assistant 草稿（从 `livePartial` 渲染 stream Markdown）、队列/计划节、审批卡或登录卡（若 `live.pendingGate` / login 事件活跃）、Composer、状态提示。
+   - `<Static>` 渲染已提交条目（窗口 + `before` 时顶部「↑ 加载更早」项；`loadEarlier` 结果前插）；条目渲染器：user 气泡、assistant（Markdown 流式渲染）、思考块（折叠/展开）、tool_use/tool_result 工具卡（参数摘要、输出折叠、is_error 红色）、compaction 分隔（`── compressed ──`+摘要折叠）、context_edit（标注）、custom 事件（隐藏；仅 `effect_uncertain` 显卡片）、`effect_uncertain` 卡（重试/跳过 prompt，按 §5 协议发信号/决定）。
+   - 动态区（`<Box>` 固定底部）：正在流式的 assistant 草稿（从 `livePartial` 渲染 stream Markdown）、队列/计划节（仅显示 `state=="queued"` 项，无排队则隐藏）、runFailure 错误提示（`live.runFailure` + `resilience.lastError`）、审批卡或登录卡（若 `live.pendingGate` / login 事件活跃）、Composer、状态提示。
    - 滚动：Ink 无内建滚动，用「窗口偏移」状态 + PageUp/PageDown/Ctrl+U/Ctrl+D 调整当前对话视口（历史在 `<Static>` 中的显示通过切换 `window`/重开视图实现；v1 以 `loadEarlier` 追加 + 最大 200 条内存，超出丢最旧）。
 3. **子代理**（子会话只读页签）：`openView` 子会话（只读）渲染转录（隐藏 composer/审批），Esc 返回。
 4. **检查面板**（`Tab` 或 `/inspect`）：任务图（tasks 列表：状态/phase/waitingOn/owner/attempt）、文档（live/inbox/usage/approvals/prompt/textfile 摘要）、recipe（最近 recipe 的 sections/tools/hash/bytesHash）、事件日志。

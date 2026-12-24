@@ -9,12 +9,16 @@ import {
   ensureFresh,
   getCredential,
   hasCredential,
+  readCredentialEntry,
   saveApiCredential,
 } from "./auth_store.ts";
 import { listLoginProviders, findLoginProvider } from "./registry.ts";
 import { cancelLogin, startDeviceLogin } from "./login.ts";
 import { refreshGoUsageAndEmit, maybeRefreshGoUsageAfterAgentEnd } from "./usage.ts";
-import { resolveRouteApiKey, routeWireOptions } from "./route_auth.ts";
+import {
+  resolveRouteApiKeyFromEntry,
+  routeWireOptions,
+} from "./route_auth.ts";
 import { settleAll } from "../inflight.ts";
 
 function cfg(): Record<string, string | undefined> {
@@ -77,10 +81,11 @@ export function resolveOpenCodeRoute(
   const url = routeEndpoint(wire, baseUrl);
   if (url === "") return null;
   const fallbackKey = cfg().apiKey ?? "";
-  const key = resolveRouteApiKey(route, fallbackKey);
   const credential = route.credential ?? "";
+  const credentialEntry = credential !== "" ? readCredentialEntry(credential) : null;
+  const key = resolveRouteApiKeyFromEntry(route, fallbackKey, credentialEntry);
   const missingCredential = credential !== "" && key === "";
-  const wireOptions = routeWireOptions(route, sessionPath);
+  const wireOptions = routeWireOptions(route, sessionPath, credentialEntry);
   const headers = ["content-type: application/json"];
   for (const header of wireOptions.headers ?? []) headers.push(header);
   if (key !== "") {

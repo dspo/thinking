@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <expected>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -181,10 +182,29 @@ struct Snapshot {
 // 进程局部快照库（有界：路径数 / 每路径版本数 / 已铸造 tag 记忆数）。线程安全。
 class SnapshotStore {
 public:
+    SnapshotStore() = default;
     static SnapshotStore &Instance();
+    static std::unique_ptr<SnapshotStore> Create();
+    // 当前线程绑定的会话级快照库（Host 在会话 step 期间用 Scope 设置）；无条件版本回落到 Instance。
+    static SnapshotStore &Current();
+    [[nodiscard]] static SnapshotStore *Active();
+
+    class Scope {
+    public:
+        explicit Scope(SnapshotStore *store);
+        ~Scope();
+        Scope(const Scope &) = delete;
+        Scope &operator=(const Scope &) = delete;
+
+    private:
+        SnapshotStore *m_previous = nullptr;
+    };
 
     // 清空（测试隔离用）。
     void Reset();
+
+    // 仅登记「曾铸造过的 tag」（重建时保留 issued 记忆，不伪造正文版本）。
+    void RememberIssued(const std::string &path, std::string_view tag);
 
     // Read/Grep 展示一版文件：引擎自己读盘取全文（与编辑侧同一次读取语义，无 TOCTOU），
     // seen = 真正展示过的行（Restricted）。同 tag 同内容重复记录时合并 seen；已是 Authored 的
@@ -221,7 +241,6 @@ public:
     void SetClipboard(Registers regs);
 
 private:
-    SnapshotStore() = default;
     struct Impl;
     static Impl &ImplRef();
 };

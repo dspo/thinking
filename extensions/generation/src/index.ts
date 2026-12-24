@@ -313,6 +313,10 @@ function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: Promp
 }
 
 function nextSeqOf(ctx: StepCtx): number {
+  if (typeof ctx.currentSeq === "function") {
+    const current = Number(ctx.currentSeq());
+    if (Number.isFinite(current) && current >= 0) return current + 1;
+  }
   return Number(snapshotOf(ctx).seq ?? 0) + 1;
 }
 
@@ -806,7 +810,9 @@ async function request(ctx: StepCtx): Promise<Outcome> {
     typeof checkpointRaw.effectBase === "number" && Number.isFinite(checkpointRaw.effectBase)
       ? Math.max(0, Math.floor(checkpointRaw.effectBase))
       : 0;
-  const nextBase = currentBase + 8;
+  // 一次 request step 内可能因路由读取、评审/刷新、流式/重试等产生多于 8 个 effect；
+  // 步进留足余量，确保 yield 重入不会与上一 step 的 journal key 相撞（同 body 重放）。
+  const nextBase = currentBase + 32;
   const resilience: Record<string, unknown> =
     live.resilience && typeof live.resilience === "object"
       ? { ...(live.resilience as Record<string, unknown>) }
@@ -1026,7 +1032,7 @@ async function tools(ctx: StepCtx): Promise<Outcome> {
     }
   }
   if (pending.length === 0) return { kind: "yield", nextPhase: "prepare" };
-  const nextSeq = Number(snapshotOf(ctx).seq ?? 0) + 1;
+  const nextSeq = nextSeqOf(ctx);
   const waitingOn: string[] = [];
   pending.forEach((call, index) => {
     const childId = `t-${nextSeq}-${index}`;

@@ -142,8 +142,8 @@ globalThis.__moduleResult = {
         return;
     }
     check(result->find("t0")->asInt() == 500, "engine.runtime.now");
-    check(result->find("now")->asInt() == 525, "engine.runtime.setTimeout_advances");
-    check(result->find("fired")->asInt() == 1, "engine.runtime.setTimeout_fires");
+    check(result->find("now")->asInt() == 500, "engine.runtime.setTimeout_cleared_no_advance");
+    check(result->find("fired")->asInt() == 0, "engine.runtime.setTimeout_cleared_not_fired");
     check(result->find("cleared")->asBool(), "engine.runtime.clearTimeout");
     check(!result->find("abortedBefore")->asBool(), "engine.runtime.signal_initially_false");
     check(result->find("listenerCalls")->asInt() == 1, "engine.runtime.abort_listener_once");

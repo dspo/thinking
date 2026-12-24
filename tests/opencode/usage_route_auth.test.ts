@@ -81,7 +81,13 @@ test("route_auth: 会话稳定 id、credential 优先解析、wire 头与服务�
 
   configure({
     opencodeAuthContent: JSON.stringify({
-      "opencode-go": { type: "oauth", access: "cred-token", refresh: "r", expires: 0 },
+      "opencode-go": {
+        type: "oauth",
+        access: "cred-token",
+        refresh: "r",
+        expires: 0,
+        orgId: "org-9",
+      },
     }),
   });
   resetAuthStoreCache();
@@ -112,6 +118,19 @@ test("route_auth: 会话稳定 id、credential 优先解析、wire 头与服务�
     auth: "bearer",
     headers: ["user-agent: thinkingjs/1.0", "x-opencode-session: " + opencodeSessionId(sessionPath)],
   });
+
+  const viaCredential = routeWireOptions(
+    { model: "glm-5.2", credential: "opencode-go", sessionHeader: true },
+    sessionPath,
+  );
+  expect(viaCredential.headers).toContain("x-opencode-org-id: org-9");
+
+  // 缺凭证 / 无 credential 引用的路由绝不发 org 头。
+  const missingCredential = routeWireOptions(
+    { model: "glm-5.2", credential: "missing-provider", apiKey: "route-key" },
+    sessionPath,
+  );
+  expect(missingCredential.headers ?? []).not.toContain("x-opencode-org-id: org-9");
 
   const noSession = routeWireOptions({ model: "m", sessionHeader: true }, "");
   expect(noSession).toEqual({});

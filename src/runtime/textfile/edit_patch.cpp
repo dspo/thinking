@@ -143,7 +143,7 @@ struct Staged {
     }
     if (!preview.empty()) preview.pop_back();
     // 只有完整回赠（全部 unseen 行、整列）才并入 seen——否则模型会把盲编辑拆成多次重试。
-    if (!truncated) SnapshotStore::Instance().RecordSeenLines(path, tag, revealed);
+    if (!truncated) SnapshotStore::Current().RecordSeenLines(path, tag, revealed);
 
     const std::string header = std::format(
         "Edit rejected for {}: this edit anchors to lines {} of {} that [{}#{}] never displayed "
@@ -597,7 +597,7 @@ struct SectionOutcome {
 [[nodiscard]] std::expected<SectionOutcome, std::string> ProcessSection(
     const FilePatch &section, Registers *regs, const std::vector<std::string> *writable_roots,
     std::set<std::string> *touched) {
-    SnapshotStore &store = SnapshotStore::Instance();
+    SnapshotStore &store = SnapshotStore::Current();
     auto abs = [](const std::string &p) -> std::expected<std::string, std::string> {
         auto r = fs::AbsolutePath(p);
         if (!r) return std::unexpected(std::format("resolve path {}: {}", p, r.error()));
@@ -794,7 +794,7 @@ std::expected<PatchResult, std::string> EditPatch(const std::string_view patch,
         return std::unexpected(
             std::format("patch line {}: {}", parsed.error().line, parsed.error().message));
     }
-    SnapshotStore &store = SnapshotStore::Instance();
+    SnapshotStore &store = SnapshotStore::Current();
     Registers regs = store.Clipboard();
     regs.erase("");  // 匿名寄存器单次 patch 内有效
 

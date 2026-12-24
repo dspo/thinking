@@ -561,6 +561,23 @@ export function sessionTitle(state: TuiState): string {
   return active?.title ?? "Thinking";
 }
 
+export interface RunFailureInfo {
+  failure: string;
+  detail: string;
+}
+
+/** live.runFailure + 最近一次模型调用错误（resilience.lastError），用于 UI 明确展示失败。 */
+export function runFailureInfo(state: TuiState): RunFailureInfo | null {
+  const live = state.docs.live;
+  if (!isRecord(live)) return null;
+  const failure = typeof live.runFailure === "string" ? live.runFailure : "";
+  if (failure === "") return null;
+  const resilience = isRecord(live.resilience) ? live.resilience : null;
+  const detail =
+    resilience !== null && typeof resilience.lastError === "string" ? resilience.lastError : "";
+  return { failure, detail };
+}
+
 export function activeModelKey(state: TuiState): string {
   const agent = state.docs.agent;
   if (!isRecord(agent)) return "";

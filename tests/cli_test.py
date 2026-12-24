@@ -89,7 +89,8 @@ with tempfile.TemporaryDirectory() as tmp:
         json.dumps({"id": 3, "cmd": "whatever"}) + "\n"
     )
     hosted = run(global_args + ["host"], stdin=host_input, check=0)
-    lines = [json.loads(line) for line in hosted.stdout.splitlines() if line.strip()]
+    records = [json.loads(line) for line in hosted.stdout.splitlines() if line.strip()]
+    lines = [record for record in records if "id" in record]
     assert lines[0]["id"] == 1 and lines[0]["ok"] is True and "sessions" in lines[0]["result"]
     assert lines[1]["id"] == 2 and lines[1]["ok"] is True and "sessionId" in lines[1]["result"]
     assert lines[2]["id"] == 3 and lines[2]["ok"] is False and lines[2]["error"]["code"] == "unknown_command"

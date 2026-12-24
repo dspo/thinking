@@ -92,7 +92,7 @@ phases：`run`（唯一 phase，可 `Waiting` 于审批 signal、可 `Yield` 回
 
 | 工具 | 关键行为 |
 |---|---|
-| `Read` | `{path, offset?, limit?}`；`fs.read` 取文件（按 `textfile` 记录 seen），输出首行 `[<abs-path>#<TAG>]` + `N:TEXT` 行号；head 连续截断 2000 行/128KiB，截断附下一 offset 提示；把展示行写入 `textfile` doc（provenance=restricted，seen 合并）；只读 |
+| `Read` | `{path, offset?, limit?}`；`fs.read` 取文件（`offset/limit` 透传，`withTag:true` 让 C++ 侧对全文算 tag/总行数，journal 只落分片；按 `textfile` 记录 seen），输出首行 `[<abs-path>#<TAG>]` + `N:TEXT` 行号；head 连续截断 2000 行/128KiB，截断附下一 offset 提示；把展示行写入 `textfile` doc（provenance=restricted，seen 合并）；只读 |
 | `Write` | `{path, content}`；`fs.write`（围栏）；`textfile` 记 authored（全部行 seen，不被后续部分展示收窄）；返回 `[<abs-path>#<TAG>]` 头 + 字节数 |
 | `Edit` | `{input}` hashline patch（多 section `[path#TAG]`；PUT/CUT/MV/REM/寄存器；语法与错误面见 `src/runtime/textfile/hashline.h`）；先全部校验再原子落盘；失败不落盘并回赠当前 tag+锚点附近编号行；成功输出 `[path#newtag]` + 预览行并登记回应行 seen |
 | `Ls` | `{path?, long?}`；目录条目按名排序；`long` 附 kind/size/mtime |
@@ -100,8 +100,10 @@ phases：`run`（唯一 phase，可 `Waiting` 于审批 signal、可 `Yield` 回
 | `Glob` | `{pattern, path?}`；支持 `** * ?`；结果上限 1000 条 |
 | `Bash` | `{command, timeoutMs?}`（默认 120000，≤600000）；`process.exec`；输出附加退出码；流式输出转 live 补丁 `tools.<callId>.output`；输出截断 2000 行/128KiB（保留头+尾，中注 `…[N lines omitted]…`）；**v1 不自动转后台**（超时杀进程组并返回 timedOut）+ 部分输出 |
 | `read-image` | `{path}`；`fs.readBytes`；仅 png/jpeg/gif/webp 且 ≤2000×2000 与 ≤4.5MB base64（超限报错；v1 不做 resize）；返回 image block |
+| `todo_read` | `{}`（忽略参数）；读会话 `todo` 文档并 coerce（旧 `{items}`/坏形状→空计划 `{v:1,todos:[],groups:[]}`）；与 Read 共用 hashline 编号行预览：输出 `[todo#TAG]` + `N:TEXT`（2000 行/128KiB 截断、offset 续读），展示行登记 `textfile["todo"]`（restricted/保持既有 authored）；只读 |
+| `todo_write` | `{groups:[{id?, title, todos?:[{id?, title, status?, origin?, note?, summary?, verification?, commitSubject?}]}]}`；按 pi-harness `writeGroups` 语义重建 groups：已知组/条目 id 保持身份，缺省/未知条目 id 顺序生成（`t-1`/`t-2`/…，组 `g-1`/…）新 pending；输入缺席的组内条目删除；组标题唯一；散件道 `todos` 不被触碰；已知 id 显式字段更新状态/备注/完成记录（离开 done 清旧记录，除非同 patch 重述）；单 `in_progress`（后者生效，前者降回 pending）；非法输入整批拒绝。写 `todo` doc 并登记 `textfile["todo"]` authored（全行 seen），回执 `[todo#TAG]` + `wrote N bytes` |
 
-**hashline 快照出处（无隐藏状态）**：`textfile` 文档（kernel.md §3）记录每路径 `{tag, provenance, seen[], issued[]}`；进程内 `SnapshotStore` 只是这些数据的缓存/派生：每次工具调用前后把相关路径状态作为 `doc textfile`（整文档替换）写入 draftOps。重启/重放时 `SnapshotStore` 依据 `textfile` 文档与 journal 中的 `fs.read`/`fs.write`/`fs.edit` 结果重建（`Record`/`RecordText`/`RecordWritten`/`RecordEdit`/`RecordSeenLines` 的输入全部可从 journal 复现）。
+**hashline 快照出处（无隐藏状态）**：`textfile` 文档（kernel.md §3）记录每路径/虚拟文档（`todo`）`{tag, provenance, seen[], issued[]}`；进程内 `SnapshotStore` 按 session 隔离并从 `textfile` 文档 + journal 中 `fs.read`/`fs.write`/`fs.edit`（含 `withTag` 的全文 tag/总行数）与 `todo_write` 结果重建，不读当前磁盘内容覆盖用户读过的版本。Read 将 `offset/limit` 透传 `fs.read`（journal 只落展示分片 + 全文 tag/总行数，不重复落整文件），展示行登记 seen；Write/todo_write 登记 authored（全行 seen）。
 审批：`Write/Edit/Bash/read-image?`（read-only false）在 `approvalMode=="ask"` 时需要批准；`Read/Ls/Grep/Glob` readOnly 永不需要。`requires` 刻度见工具定义。
 
 ### 2.4 `codemode`（工具 `codemode`）
@@ -230,7 +232,7 @@ The conversation was just compacted; the project instructions below still apply 
 - 已有 TS 模块（`extensions/providers/opencode/*`）作为网络/凭证/目录层；本扩展负责接线：
   - **命令**（`invoke`）：`login`（emit `login{state:"form", providers}`）、`login_select {provider}`（`startDeviceLogin`）、`login_api_key {provider, apiKey}`（`saveApiCredential` + emit success + 刷新目录/用量）、`login_cancel`（`cancelLogin`）。事件经 `ctx.emit` 落 custom entry（`event:login` 等），TUI 的 `LoginViewModel` 消费。
   - **模型目录**：`catalog.ts` 的缓存路径由 `apps` 配置改为写 `routes` 文档（或 `granted.write` 到会话目录缓存文件 `<sessionDir>/opencode-models-cache.json`；v0.1 保持 `granted` 文件路径以兼容已移植代码，路径 = sessionDir 下，Host 自动授予该文件 rw）。`refreshCatalogAndEmitModels` 用 `engine:granted`/`engine:net` 现成实现；`emit("models", …)` 落 `event:models`。
-  - **路由鉴权**：`resolveRouteApiKey` / `routeWireOptions` 用于请求头构造；opencode route `auth:"bearer"`、`credential:"opencode-go"|"opencode"`、`sessionHeader:true`（`x-opencode-session: sha256(sessionPath).slice(0,32)`；新内核 sessionPath 取 `sessionId` 或会话目录路径，保持一致即可）。
+  - **路由鉴权**：`resolveRouteApiKey` / `routeWireOptions` 用于请求头构造；opencode route `auth:"bearer"`、`credential:"opencode-go"|"opencode"`、`sessionHeader:true`（`x-opencode-session: sha256(sessionPath).slice(0,32)`；新内核 sessionPath 取 `sessionId` 或会话目录路径，保持一致即可）；OAuth 凭证带 `orgId` 时附 `x-opencode-org-id: <metadata.orgID>`（OpenCode Go 推理缺该头返回 403 "Workspace selection is required"）。
   - **401 处理（`0ffd6649` #6）**：请求 401 → `ensureFresh(provider,{force:true})` 重试一次（同 body bytes）；仍 401 或刷新失败 → 标 `authExpired`，**不得降级到其它模型**（generation 终止该 run：`runFailure="model_error"` + emit `login{state:"expired", provider}`）；不影响正常 retryable 分类。
   - **Credential store**：`GrantedStore`（runtime provider）映射 `name="opencode"` → `~/.local/share/opencode/opencode.db`（或 env `OPENCODE_DB`/`THINKING_GRANTED_STORE=opencode=<path>`）；SQLite `credential` 表 schema（opencode v2）与 RMW 规则见旧 `auth_store.ts` 头注释（已在仓库中）。
   - **用量**：`refreshGoUsageAndEmit` 逻辑与 URL/头部（Bearer + `x-opencode-org-id`）保留；`opencode_usage` 事件落 custom entry。
@@ -242,9 +244,12 @@ The conversation was just compacted; the project instructions below still apply 
 - 审批决定到达：host 命令 `approval {session,key,decision}` → 写 `approvals` doc + signal `approval:<digest>` `{value:{decision}}`（同一 commit）。若 signal 已存在（重复点击）幂等返回 ok。
 - 视图：`live.pendingGate` 给 UI 画卡片；结算事件 `event:approval_resolved {key, decision}`（custom entry）。
 
-### 2.13 `todo`（虚拟句柄，采纳 `ee5a24fd`）
+### 2.13 `todo`（专用工具 `todo_read` / `todo_write`，无虚拟路径）
 
-- 不设专用工具/reminder；`coding` 的 fs 解析器拦截路径 `--THINKING-TODO--` → 映射到 `todo` 文档（`{items:[{id,text,status:"todo"|"doing"|"done"}]}`）：Read/Write/Edit 走正常 textfile 流程但落文档而非磁盘；写入时校验 schema（非法 JSON/shape 拒绝并回赠错误）；`fs.absolutePath("--THINKING-TODO--")` 返回原串（不改写）。其余路径不校验。
+- `Read/Write/Edit` 对 `--THINKING-TODO--` 等任何字符串都只按普通文件路径处理（不再保留虚拟路径/魔数拦截）。
+- 数据模型（会话 `todo` 文档，见 kernel.md §3）：`TodoFile {v:1, todos: Todo[]（散件草稿道）, groups: TodoGroup[]}`；`TodoGroup {id:'g-<base36>', title, todos: Todo[]}`；`Todo {id:'t-<base36>', title（单行：空白压单空格），status:'pending'|'in_progress'|'done', origin:'agent'|'user', note?, summary?, verification?, commitSubject?}`；空计划 `{v:1,todos:[],groups:[]}`。读取时旧会话遗留 `{items:[...]}` 或坏形状 coerce 成空计划；合法 v1 条目缺省 status=pending / origin=agent。
+- 工具只两个（coding 扩展内，prompt curated 摘要同步）：`todo_read`（`replay=pure`, readOnly, `requires: []`）与 `todo_write`（`replay=idempotent`, `requires: []`）。实现复用 hashline 读写 helper：`todo_read` 输出 `[todo#TAG]` + 编号 JSON 行并登记 `textfile["todo"]` seen（restricted）；`todo_write` 校验/合并后写 `todo` 文档并登记 authored（全行 seen），回执 `[todo#TAG]` + `wrote N bytes`；字节/tag 均按 `JSON.stringify(plan, null, 2)`。
+- `todo_write` 合并语义：已知组 id 可改名/保留（未知 id 拒绝）；已知组内条目 id 保留身份并可跨组移动，显式 status/origin/note/summary/verification/commitSubject 更新（否则保留；离开 done 清旧完成记录除非同 patch 重述）；缺省 id 生成新 pending 步骤（未知合法 id 也可作为新步骤）；输入缺席的组内条目删除；组/条目 id 与压缩后组标题必须唯一；散件道 `todos` 原样保留不被触碰；单 `in_progress` 约束（多个标记时列表中最后一个生效、其余降回 pending）；空标题/非法 status/origin/id/重复 id 或标题/非法结构整批拒绝且不改 `todo` 文档。
 
 ### 2.14 其它内建（v0.1 最小）
 
@@ -273,7 +278,7 @@ PROJECT_INSTRUCTIONS_PREAMBLE_LINE = "Codebase and user instructions are shown b
 ```
 
 - **`tools` 段**：`# Tools\n\n` + 每工具一行 `- <name>: <summary>` + `\n\nAdditional tools may be available.`；摘要优先 curated override（见下表），否则取 `description` 首个句号前文本。无工具时整段省略。
-  curated：`Read`="Read a file (numbered lines, head-contiguous truncation with a resume offset)."；`Write`="Write content to a file, overwriting it (parent dirs auto-created)."；`Edit`="Edit a file via a line-anchored hashline patch (atomic all-or-nothing write)."；`Ls`="List directory entries (sorted; long=true adds kind/size/mtime columns)."；`Grep`="Search file contents with a JS RegExp, returning file:line:content rows."；`Glob`="Find files/dirs by glob pattern (supports **, *, ?)."；`Bash`="Run a shell command via /bin/sh -c and capture stdout/stderr/exit code (per-call timeout)."；`read-image`="Read an image file into the conversation as an image content block."；`spill_read`="Retrieve the full text of a tool output that was spilled out of context."；`codemode`="Write and run a JS script that orchestrates the session's other tools."
+  curated：`Read`="Read a file (numbered lines, head-contiguous truncation with a resume offset)."；`Write`="Write content to a file, overwriting it (parent dirs auto-created)."；`Edit`="Edit a file via a line-anchored hashline patch (atomic all-or-nothing write)."；`Ls`="List directory entries (sorted; long=true adds kind/size/mtime columns)."；`Grep`="Search file contents with a JS RegExp, returning file:line:content rows."；`Glob`="Find files/dirs by glob pattern (supports **, *, ?)."；`Bash`="Run a shell command via /bin/sh -c and capture stdout/stderr/exit code (per-call timeout)."；`read-image`="Read an image file into the conversation as an image content block."；`spill_read`="Retrieve the full text of a tool output that was spilled out of context."；`codemode`="Write and run a JS script that orchestrates the session's other tools."；`todo_read`="Read the conversation's shared TODO plan as a hashline-numbered JSON document."；`todo_write`="Create or restructure the shared TODO plan groups and completion records."
 - **`environment` 段**：`# Environment\n\n` + `- cwd: <cwd>` / `- project root: <root>` / `- project directories:\n  - <dir>…` / `- platform: <platform>` / `- shell: <shell>`，缺省行省略，全空整段省略。数据来自 `meta` 与 HostOptions（platform/shell 由 host 注入）。
 - **`project_context` 段**：`# Project instructions\n\n` + `PROJECT_INSTRUCTIONS_PREAMBLE_LINE` + 每个文件 `<project_instructions path="{abs}">\n{content}\n</project_instructions>`（按路径序；空文件列表整段省略）。
 - **`addendum`**：`agent.systemPromptAppend`（可选）。

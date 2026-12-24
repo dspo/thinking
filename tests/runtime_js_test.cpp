@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -64,6 +66,76 @@ static void testEvalAndIsolation() {
     check(secondPool.has_value() && secondPool->asInt() == 5 && pool2.classIds().size() == 1 &&
               pool2.classIds()[0] != 0,
           "js.multi_runtime_class_ids");
+    JsPool bounded;
+    for (int i = 0; i < 80; ++i) {
+        auto many = bounded.eval("1");
+        if (!many) {
+            check(false, "js.class_id.bounded_eval");
+            break;
+        }
+    }
+    check(bounded.classIds().size() <= 32 && !bounded.classIds().empty(),
+          "js.class_id.history_bounded");
+}
+
+static void testRealTimers() {
+    ::unsetenv("THINKING_VIRTUAL_TIME");
+    JsPool pool;
+    {
+        JsStepRequest request;
+        request.taskId = "t-timer-0";
+        request.sessionId = "timer";
+        request.phase = "run";
+        request.nowMs = 500;
+        request.timeoutMs = 5000;
+        request.script =
+            "const t0 = Date.now();"
+            "let fired = 0;"
+            "const cancelled = await new Promise((resolve) => {"
+            "  const h = setTimeout(() => { fired += 1; }, 15);"
+            "  const ok = clearTimeout(h);"
+            "  setTimeout(() => resolve(ok), 5);"
+            "});"
+            "const sum = await new Promise((resolve) => setTimeout((a, b) => resolve(a + b), 5, 2, 3));"
+            "await ctx.sleep(20);"
+            "return {kind:'done', result:{cancelled, fired, sum, elapsed: Date.now() - t0, now: Date.now()}};";
+        const auto started = std::chrono::steady_clock::now();
+        auto result = pool.runStep(request);
+        const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - started)
+                                .count();
+        check(result.has_value(), "js.timer.real_step_ok");
+        if (result) {
+            const auto &r = result->outcome.find("result");
+            check(r->find("cancelled")->asBool(), "js.timer.clear_timeout_returns_true");
+            check(r->find("fired")->asInt() == 0, "js.timer.cleared_callback_not_called");
+            check(r->find("sum")->asInt() == 5, "js.timer.set_timeout_args_forwarded");
+            check(r->find("now")->asInt() == 530, "js.timer.virtual_clock_advances_on_fire");
+            check(wallMs >= 25, "js.timer.real_wait_elapsed");
+        }
+    }
+    {
+        ::setenv("THINKING_VIRTUAL_TIME", "1", 1);
+        JsStepRequest request;
+        request.taskId = "t-timer-v-0";
+        request.sessionId = "timer";
+        request.phase = "run";
+        request.nowMs = 100;
+        request.script =
+            "await ctx.sleep(40);"
+            "const v = await new Promise((resolve) => setTimeout(() => resolve(Date.now()), 7));"
+            "return {kind:'done', result:{now: Date.now(), v}};";
+        const auto started = std::chrono::steady_clock::now();
+        auto result = pool.runStep(request);
+        const auto wallMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - started)
+                                .count();
+        ::unsetenv("THINKING_VIRTUAL_TIME");
+        check(result.has_value() && result->outcome.find("result")->find("now")->asInt() == 147 &&
+                  result->outcome.find("result")->find("v")->asInt() == 147 &&
+                  wallMs < 30,
+              "js.timer.virtual_time_fast_forward");
+    }
 }
 
 static void testRandomAndSleep() {
@@ -76,7 +148,7 @@ static void testRandomAndSleep() {
     request.script =
         "const r1 = Math.floor(ctx.random() * 1000000000);"
         "const r2 = Math.floor(ctx.random() * 1000000000);"
-        "ctx.sleep(50); await ctx.sleep(25);"
+        "await ctx.sleep(50); await ctx.sleep(25);"
         "return {kind:'done', result:{r1, r2, now: ctx.now(), date: Date.now()}};";
     auto first = pool.runStep(request);
     auto second = pool.runStep(request);
@@ -207,5 +279,6 @@ int main() {
     testRandomAndSleep();
     testStepCtxAndOutcomeValidation();
     testTimeoutAndMemoryLimit();
+    testRealTimers();
     return g_fail == 0 ? 0 : 1;
 }

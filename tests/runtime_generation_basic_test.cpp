@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -589,6 +590,7 @@ static void testRestartMidRunRecovery(MockSseServer &server) {
 }
 
 int main() {
+    ::setenv("THINKING_VIRTUAL_TIME", "1", 1);
     MockSseServer server;
     testBasicGeneration(server);
     testModelError(server);

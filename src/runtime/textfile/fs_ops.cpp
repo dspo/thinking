@@ -13,6 +13,7 @@
 #include <system_error>
 
 #include "runtime/boundary/ffi.h"
+#include "runtime/textfile/hashline.h"
 
 namespace thinking::fs {
 
@@ -88,6 +89,42 @@ std::expected<std::string, std::string> ReadFile(const std::string &path, std::i
         out.append(lines[i]);
     }
     return out;
+}
+
+std::expected<ReadFileTaggedResult, std::string> ReadFileTagged(const std::string &path,
+                                                                std::int64_t offset,
+                                                                std::int64_t limit) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        const int e = errno;
+        return std::unexpected(std::format("open {}: {}", path, std::strerror(e)));
+    }
+    const std::istreambuf_iterator<char> first(f);
+    const std::istreambuf_iterator<char> last;
+    const std::string buf(first, last);
+    if (f.bad()) return std::unexpected(std::format("read {} failed", path));
+
+    std::vector<std::string_view> lines;
+    for (size_t beg = 0; beg < buf.size();) {
+        const size_t nl = buf.find('\n', beg);
+        if (nl == std::string_view::npos) {
+            lines.emplace_back(buf.data() + beg, buf.size() - beg);
+            break;
+        }
+        lines.emplace_back(buf.data() + beg, nl - beg);
+        beg = nl + 1;
+    }
+    const size_t start = offset <= 0 ? 0 : std::min(static_cast<size_t>(offset), lines.size());
+    const size_t end = limit <= 0 || start >= lines.size()
+                           ? lines.size()
+                           : std::min(start + static_cast<size_t>(limit), lines.size());
+    std::string out;
+    for (size_t i = start; i < end; ++i) {
+        if (i > start) out.push_back('\n');
+        out.append(lines[i]);
+    }
+    return ReadFileTaggedResult{std::move(out), thinking::edit::Tag(buf), lines.size(),
+                                thinking::edit::NormalizeToLf(buf)};
 }
 
 // 二进制整文件读取：先按普通文件 + 上限校验（防目录/超大文件），再一次性读入；

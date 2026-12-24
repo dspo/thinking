@@ -33,6 +33,18 @@ struct DirEntry {
                                                                std::int64_t offset = 0,
                                                                std::int64_t limit = 0);
 
+// 带全文 tag 与总行数的行式切片（coding Read 用）：返回选中的分片内容、整文件
+// hashline Tag 与总行数；journal 只记录分片与 tag，不重复落整文件。
+struct ReadFileTaggedResult {
+    std::string content;
+    std::string tag;
+    std::size_t total_lines = 0;
+    // 整文件 LF 归一文本（仅 C++ 侧登记快照用；不返回给 JS/journal）。
+    std::string normalized_text;
+};
+[[nodiscard]] std::expected<ReadFileTaggedResult, std::string> ReadFileTagged(
+    const std::string &path, std::int64_t offset = 0, std::int64_t limit = 0);
+
 // 二进制整文件读取缺省上限（16MiB）：图像/媒体字节不应无界读入内存。
 inline constexpr std::size_t kDefaultMaxReadBytes = 16 << 20;
 

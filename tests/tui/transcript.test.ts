@@ -4,7 +4,7 @@ import { renderToString } from "ink";
 import { ApprovalCard } from "../../tui/src/views/ApprovalCard.tsx";
 import { Composer } from "../../tui/src/views/Composer.tsx";
 import { StatusBar } from "../../tui/src/views/StatusBar.tsx";
-import { Transcript } from "../../tui/src/views/Transcript.tsx";
+import { Transcript, TranscriptEntry } from "../../tui/src/views/Transcript.tsx";
 import {
   applyEvent,
   applyOpenView,
@@ -171,4 +171,32 @@ describe("tui views snapshot", () => {
     expect(output).toContain("Ctrl+G steer");
     expect(output).toContain("Ctrl+C abort");
   });
+  test("custom 事件（event:login/models）不进入对话转录；uncertain 仍渲染卡片", () => {
+    const loginEntry = {
+      id: "e-custom-1",
+      kind: "custom",
+      body: { customType: "event:login", data: { state: "form" } },
+      parentId: null,
+      seq: 1,
+    };
+    const modelsEntry = {
+      id: "e-custom-2",
+      kind: "custom",
+      body: { customType: "event:models", data: { items: [] } },
+      parentId: null,
+      seq: 2,
+    };
+    expect(renderToString(createElement(TranscriptEntry, { entry: loginEntry }))).toBe("");
+    expect(renderToString(createElement(TranscriptEntry, { entry: modelsEntry }))).toBe("");
+    const uncertain = {
+      id: "e-custom-3",
+      kind: "custom",
+      body: { customType: "event:effect_uncertain", data: {} },
+      parentId: null,
+      seq: 3,
+    };
+    const out = stripAnsi(renderToString(createElement(TranscriptEntry, { entry: uncertain })));
+    expect(out).toContain("effect_uncertain");
+  });
+
 });

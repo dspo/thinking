@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #if !defined(_WIN32)
@@ -127,12 +128,8 @@ struct Host::Impl {
                 wakeRequested.store(false);
                 if (m_stop) break;
             }
-            bool progressed = false;
-            {
-                std::scoped_lock lock(commandMutex);
-                if (shuttingDown.load()) break;
-                progressed = runtime::pumpHostSessions(context, store, clock, pool);
-            }
+            if (shuttingDown.load()) break;
+            const bool progressed = runtime::pumpHostSessions(context, store, clock, pool);
             if (progressed) notifyRuntime();
         }
     }
@@ -165,7 +162,6 @@ struct Host::Impl {
     runtime::EventQueue events;
     runtime::HostCommandContext context;
     runtime::js::JsPool pool;
-    std::mutex commandMutex;
     std::atomic<bool> shuttingDown{false};
     std::mutex m_wakeMutex;
     std::condition_variable m_wakeCv;
@@ -224,6 +220,68 @@ std::expected<Json, Error> Host::wakeState(std::string_view sessionId) {
         {{"active", Json(wake.active)}, {"at", wake.at ? Json(*wake.at) : Json(nullptr)}});
 }
 
+namespace {
+
+std::string commandSessionId(const Json &args) {
+    if (!args.isObject()) return "";
+    const Json *session = args.find("session");
+    if (session == nullptr) session = args.find("sessionId");
+    return session != nullptr && session->isString() ? session->asString() : "";
+}
+
+std::string commandStringArg(const Json &args, const char *key) {
+    if (!args.isObject()) return "";
+    const Json *value = args.find(key);
+    return value != nullptr && value->isString() ? value->asString() : "";
+}
+
+// 长活 step 期间对活动会话的写命令：快速状态登记并返回（下一安全点由 runtime 线程排空）。
+std::optional<std::expected<Json, Error>> deferActiveSessionCommand(
+    runtime::HostCommandContext &context, const CommandEnvelope &command) {
+    if (context.activeStepSession.empty()) return std::nullopt;
+    const std::string session = commandSessionId(command.args);
+    if (session.empty() || session != context.activeStepSession) return std::nullopt;
+    const std::string &cmd = command.cmd;
+    if (cmd == "sendInput") {
+        const std::string text = commandStringArg(command.args, "text");
+        const std::string mode = commandStringArg(command.args, "mode");
+        if (text.empty()) return std::expected<Json, Error>(std::unexpected(Error{"invalid_args", "text required"}));
+        if (!mode.empty() && mode != "prompt" && mode != "steer" && mode != "follow_up") {
+            return std::expected<Json, Error>(
+                std::unexpected(Error{"invalid_args", "invalid mode"}));
+        }
+        context.pendingCommands.push_back(command);
+        return objectOf({{"queued", Json(true)},
+                         {"inboxId", Json("pending-" + std::to_string(command.id))}});
+    }
+    if (cmd == "approval") {
+        const std::string key = commandStringArg(command.args, "key");
+        const std::string decision = commandStringArg(command.args, "decision");
+        if (key.empty() || (decision != "allow" && decision != "deny")) {
+            return std::expected<Json, Error>(
+                std::unexpected(Error{"invalid_args", "key/decision invalid"}));
+        }
+        context.pendingCommands.push_back(command);
+        return objectOf({{"ok", Json(true)}});
+    }
+    if (cmd == "abort") {
+        context.pendingCommands.push_back(command);
+        return objectOf({{"aborted", Json(true)}});
+    }
+    if (cmd == "compact") {
+        context.pendingCommands.push_back(command);
+        return objectOf({{"taskId", Json("pending-compact-" + std::to_string(command.id))}});
+    }
+    if (cmd == "setModel" || cmd == "setEffort" || cmd == "setAccess" || cmd == "rename" ||
+        cmd == "archive" || cmd == "invoke") {
+        context.pendingCommands.push_back(command);
+        return objectOf({{"ok", Json(true)}});
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
 std::expected<Json, Error> Host::submit(const CommandEnvelope &command) {
     if (!m_impl) return std::unexpected(Error{"invalid_state", "host not initialized"});
     if (m_impl->shuttingDown.load()) {
@@ -236,18 +294,27 @@ std::expected<Json, Error> Host::submit(const CommandEnvelope &command) {
         if (session != nullptr && session->isString()) cancelSession = session->asString();
         m_impl->context.requestAbortCancel(cancelSession);
     }
-    std::scoped_lock lock(m_impl->commandMutex);
+    std::unique_lock<std::mutex> lock(m_impl->context.commandMutex);
     if (m_impl->shuttingDown.load()) {
         if (!cancelSession.empty()) m_impl->context.clearAbortCancel(cancelSession);
         return std::unexpected(Error{"shutting_down", "host is shutting down"});
     }
     if (command.cmd == "shutdown") {
         if (!cancelSession.empty()) m_impl->context.clearAbortCancel(cancelSession);
+        if (!m_impl->context.activeStepSession.empty()) {
+            m_impl->context.requestAbortCancel(m_impl->context.activeStepSession);
+        }
         m_impl->shuttingDown.store(true);
         m_impl->events.close();
+        lock.unlock();
         m_impl->stopThread();
         m_impl->context.mcp.closeAll();
         return objectOf({{"ok", Json(true)}});
+    }
+    if (auto deferred = deferActiveSessionCommand(m_impl->context, command); deferred.has_value()) {
+        // 延迟命令保持 abort cancel 标志直到 drain 真正落盘；其余命令清理由 dispatch 负责。
+        if (command.cmd == "abort") m_impl->notifyRuntime();
+        return *deferred;
     }
     auto result = runtime::dispatchHostCommand(m_impl->context, command);
     if (!cancelSession.empty()) m_impl->context.clearAbortCancel(cancelSession);
@@ -266,6 +333,12 @@ std::expected<void, Error> Host::shutdown() {
     if (!m_impl) return {};
     if (m_impl->shuttingDown.exchange(true)) {
         return {};
+    }
+    {
+        std::scoped_lock lock(m_impl->context.commandMutex);
+        if (!m_impl->context.activeStepSession.empty()) {
+            m_impl->context.requestAbortCancel(m_impl->context.activeStepSession);
+        }
     }
     m_impl->events.close();
     m_impl->stopThread();

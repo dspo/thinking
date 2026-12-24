@@ -11,7 +11,9 @@ import {
   livePartialText,
   livePartialThinking,
   pendingGate,
+  runFailureInfo,
   sessionTitle,
+  type TuiState,
 } from "../../tui/src/store.ts";
 
 const sessionId = "0190f0e0-0000-7000-8000-000000000001";
@@ -242,4 +244,21 @@ describe("tui store", () => {
     expect(state.before).toBeNull();
     expect(state.lastError).toBeNull();
   });
+  test("runFailureInfo 提取 live.runFailure 与 resilience.lastError", () => {
+    const failed: TuiState = {
+      ...createInitialState(),
+      docs: {
+        live: {
+          status: "idle",
+          runFailure: "model_error",
+          resilience: { lastError: "HTTP 403" },
+        },
+      },
+    };
+    expect(runFailureInfo(failed)).toEqual({ failure: "model_error", detail: "HTTP 403" });
+    const running: TuiState = { ...failed, docs: { live: { status: "running" } } };
+    expect(runFailureInfo(running)).toBeNull();
+    expect(runFailureInfo(createInitialState())).toBeNull();
+  });
+
 });

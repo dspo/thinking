@@ -133,11 +133,12 @@ export function TranscriptEntry({ entry }: { entry: ViewEntry }) {
     );
   }
   if (entry.kind === "custom") {
-    const customType = typeof entry.body.customType === "string" ? entry.body.customType : "custom";
-    if (customType.includes("uncertain")) {
+    // 事件类 custom（event:login/models/...）是内部事件日志，不进对话转录；
+    // 仅 effect_uncertain 需要卡片交互。
+    if (isUncertainEntry(entry)) {
       return <UncertainCard entry={entry} />;
     }
-    return <Text dimColor>[custom: {customType}]</Text>;
+    return null;
   }
   if (entry.kind === "system") {
     return <Text dimColor>[system]</Text>;

@@ -12,6 +12,7 @@ import {
   createInitialState,
   isBusy,
   pendingGate,
+  runFailureInfo,
   setPane,
   togglePane,
   type TuiState,
@@ -418,6 +419,7 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
   const loginVisible = state.login.kind !== "hidden";
   const modelPickerOpen = modelPicker.open;
   const subagentTab = state.subagent;
+  const failure = runFailureInfo(state);
 
   useEffect(() => {
     if (modelPickerOpen && (gate !== null || loginVisible)) {
@@ -533,6 +535,13 @@ export function App({ client, cwd, model, provider, pollMs = 33 }: AppProps) {
       <StatusBar state={state} />
       <Transcript state={state} />
       <QueuePanel state={state} />
+      {failure !== null && !help && !loginVisible && !modelPickerOpen ? (
+        <Text color="red">
+          模型运行失败：{failure.failure}
+          {failure.detail !== "" ? ` · ${failure.detail}` : ""}
+          {failure.failure === "no_model" ? "（请 /login 并 /model 选择模型）" : ""}
+        </Text>
+      ) : null}
       {gate !== null && !help && !loginVisible && !modelPickerOpen ? (
         <ApprovalCard
           gate={gate}

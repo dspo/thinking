@@ -7,6 +7,11 @@
 
 namespace thinking::runtime::js {
 
+namespace {
+// 诊断用 classId 历史：只保留最近 N 个，避免长驻 Host 无界增长。
+constexpr std::size_t kMaxRecordedClassIds = 32;
+}  // namespace
+
 struct JsPool::Impl {
     JsLimits limits;
     mutable std::mutex mutex;
@@ -34,7 +39,12 @@ std::expected<kernel::Json, kernel::Error> JsPool::eval(const std::string &sourc
         std::scoped_lock lock(m_impl->mutex);
         ++m_impl->stats.runtimesDisposed;
         ++m_impl->stats.contextsDisposed;
-        if (result) m_impl->classIds.push_back(result->classId);
+        if (result) {
+            m_impl->classIds.push_back(result->classId);
+            if (m_impl->classIds.size() > kMaxRecordedClassIds) {
+                m_impl->classIds.erase(m_impl->classIds.begin());
+            }
+        }
     }
     if (!result) return std::unexpected(result.error());
     return std::move(result->value);
@@ -51,6 +61,8 @@ std::expected<JsStepOutput, kernel::Error> JsPool::runStep(const JsStepRequest &
     hooks.config = request.config;
     hooks.nowMs = request.nowMs;
     if (callbacks.effect) hooks.effect = callbacks.effect;
+    if (callbacks.cancelled) hooks.cancelled = callbacks.cancelled;
+    if (callbacks.sessionSeq) hooks.sessionSeq = callbacks.sessionSeq;
     std::vector<kernel::Op> drafts;
     std::vector<kernel::Json> logs;
     hooks.draftOps = &drafts;
@@ -67,7 +79,12 @@ std::expected<JsStepOutput, kernel::Error> JsPool::runStep(const JsStepRequest &
         std::scoped_lock lock(m_impl->mutex);
         ++m_impl->stats.runtimesDisposed;
         ++m_impl->stats.contextsDisposed;
-        if (result) m_impl->classIds.push_back(result->classId);
+        if (result) {
+            m_impl->classIds.push_back(result->classId);
+            if (m_impl->classIds.size() > kMaxRecordedClassIds) {
+                m_impl->classIds.erase(m_impl->classIds.begin());
+            }
+        }
     }
     if (!result) return std::unexpected(result.error());
     auto valid = validateOutcomeJson(result->value);
@@ -86,6 +103,8 @@ std::expected<kernel::Json, kernel::Error> JsPool::evalModule(const std::string 
     EvalHooks hooks;
     hooks.nowMs = nowMs;
     if (callbacks.effect) hooks.effect = callbacks.effect;
+    if (callbacks.cancelled) hooks.cancelled = callbacks.cancelled;
+    if (callbacks.sessionSeq) hooks.sessionSeq = callbacks.sessionSeq;
     {
         std::scoped_lock lock(m_impl->mutex);
         ++m_impl->stats.runtimesCreated;
@@ -96,7 +115,12 @@ std::expected<kernel::Json, kernel::Error> JsPool::evalModule(const std::string 
         std::scoped_lock lock(m_impl->mutex);
         ++m_impl->stats.runtimesDisposed;
         ++m_impl->stats.contextsDisposed;
-        if (result) m_impl->classIds.push_back(result->classId);
+        if (result) {
+            m_impl->classIds.push_back(result->classId);
+            if (m_impl->classIds.size() > kMaxRecordedClassIds) {
+                m_impl->classIds.erase(m_impl->classIds.begin());
+            }
+        }
     }
     if (!result) return std::unexpected(result.error());
     return std::move(result->value);

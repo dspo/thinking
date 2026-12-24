@@ -90,6 +90,7 @@ interface StepCtx {
     finalFn: () => Promise<unknown> | unknown,
   ): Promise<unknown>;
   now(): number;
+  currentSeq(): number;
   random(): number;
   sleep(ms: number): Promise<void>;
   effect(

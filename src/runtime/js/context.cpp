@@ -7,10 +7,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 
 #include "kernel/common/hash.h"
@@ -56,6 +59,26 @@ struct JsVal {
     }
 };
 
+struct EvalTimer {
+    std::int32_t id = 0;
+    bool sleep = false;
+    std::chrono::steady_clock::time_point due;
+    // sleep: 触发时 virtualNow += virtualMs；setTimeout: 触发时 virtualNow=max(now, virtualMs 截止点)
+    std::int64_t virtualMs = 0;
+    JSValue fn = JS_UNDEFINED;
+    std::vector<JSValue> args;
+};
+
+void releaseTimerValues(JSContext *ctx, EvalTimer &timer) {
+    if (ctx == nullptr) return;
+    if (!JS_IsUndefined(timer.fn)) {
+        JS_FreeValue(ctx, timer.fn);
+        timer.fn = JS_UNDEFINED;
+    }
+    for (const JSValue arg : timer.args) JS_FreeValue(ctx, arg);
+    timer.args.clear();
+}
+
 struct EvalState {
     JSContext *ctx = nullptr;
     EvalHooks hooks;
@@ -65,10 +88,27 @@ struct EvalState {
     std::chrono::steady_clock::time_point deadline;
     std::int64_t timeoutMs = 0;
     bool timedOut = false;
+    bool virtualTime = false;
+    std::int32_t nextTimerId = 1;
+    std::vector<EvalTimer> timers;
     std::optional<kernel::Error> callbackError;
     std::vector<kernel::Op> draftOps;
     std::vector<kernel::Json> logs;
+
+    ~EvalState() {
+        for (auto &timer : timers) releaseTimerValues(ctx, timer);
+    }
+    EvalState() = default;
+    EvalState(const EvalState &) = delete;
+    EvalState &operator=(const EvalState &) = delete;
 };
+
+bool virtualTimeMode() {
+    const char *env = std::getenv("THINKING_VIRTUAL_TIME");
+    if (env == nullptr || *env == '\0') return false;
+    const std::string_view value(env);
+    return value != "0" && value != "false" && value != "off";
+}
 
 thread_local EvalState *g_state = nullptr;
 
@@ -195,6 +235,11 @@ JSValue jsNow(JSContext *ctx, JSValueConst, int, JSValueConst *) {
     return JS_NewInt64(ctx, g_state->virtualNow);
 }
 
+JSValue jsCurrentSeq(JSContext *ctx, JSValueConst, int, JSValueConst *) {
+    if (g_state == nullptr || !g_state->hooks.sessionSeq) return JS_NewInt64(ctx, 0);
+    return JS_NewInt64(ctx, g_state->hooks.sessionSeq());
+}
+
 JSValue jsRandom(JSContext *ctx, JSValueConst, int, JSValueConst *) {
     if (g_state == nullptr) return JS_NewFloat64(ctx, 0.0);
     return JS_NewFloat64(ctx, randomDouble(g_state));
@@ -204,8 +249,22 @@ JSValue jsSleep(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (g_state == nullptr) return makeResolvedPromise(ctx, JS_UNDEFINED);
     std::int64_t ms = 0;
     if (argc > 0) JS_ToInt64(ctx, &ms, argv[0]);
-    if (ms > 0) g_state->virtualNow += ms;
-    return makeResolvedPromise(ctx, JS_UNDEFINED);
+    if (ms <= 0 || g_state->virtualTime) {
+        if (ms > 0) g_state->virtualNow += ms;
+        return makeResolvedPromise(ctx, JS_UNDEFINED);
+    }
+    JSValue funcs[2] = {JS_UNDEFINED, JS_UNDEFINED};
+    const JSValue promise = JS_NewPromiseCapability(ctx, funcs);
+    if (JS_IsException(promise)) return promise;
+    EvalTimer timer;
+    timer.id = g_state->nextTimerId++;
+    timer.sleep = true;
+    timer.due = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    timer.virtualMs = ms;
+    timer.fn = funcs[0];
+    g_state->timers.push_back(std::move(timer));
+    JS_FreeValue(ctx, funcs[1]);
+    return promise;
 }
 
 JSValue jsSetTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -214,11 +273,46 @@ JSValue jsSetTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv)
     }
     std::int64_t ms = 0;
     if (argc > 1) JS_ToInt64(ctx, &ms, argv[1]);
-    if (ms > 0) g_state->virtualNow += ms;
-    const JSValue callResult = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
-    if (JS_IsException(callResult)) return JS_EXCEPTION;
-    JS_FreeValue(ctx, callResult);
-    return JS_NewInt32(ctx, 1);
+    if (ms < 0) ms = 0;
+    EvalTimer timer;
+    timer.id = g_state->nextTimerId++;
+    timer.sleep = false;
+    timer.due = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    timer.virtualMs = g_state->virtualNow + ms;
+    timer.fn = JS_DupValue(ctx, argv[0]);
+    if (argc > 2) {
+        const JSValue extra = argv[2];
+        const bool isArray = JS_IsArray(extra);
+        if (isArray) {
+            JsVal lengthVal(ctx, JS_GetPropertyStr(ctx, extra, "length"));
+            std::int64_t length = 0;
+            if (!JS_IsException(lengthVal.get())) JS_ToInt64(ctx, &length, lengthVal.get());
+            const std::int64_t cap = std::min<std::int64_t>(length, 64);
+            for (std::int64_t i = 0; i < cap; ++i) {
+                JSValue item = JS_GetPropertyUint32(ctx, extra, static_cast<std::uint32_t>(i));
+                if (JS_IsException(item)) break;
+                timer.args.push_back(item);
+            }
+        } else {
+            for (int i = 2; i < argc; ++i) timer.args.push_back(JS_DupValue(ctx, argv[i]));
+        }
+    }
+    const std::int32_t id = timer.id;
+    g_state->timers.push_back(std::move(timer));
+    return JS_NewInt32(ctx, id);
+}
+
+JSValue jsClearTimeout(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
+    if (g_state == nullptr || argc == 0) return JS_NewBool(ctx, 0);
+    std::int32_t id = 0;
+    if (JS_ToInt32(ctx, &id, argv[0]) != 0) return JS_NewBool(ctx, 0);
+    for (auto it = g_state->timers.begin(); it != g_state->timers.end(); ++it) {
+        if (it->id != id) continue;
+        releaseTimerValues(ctx, *it);
+        g_state->timers.erase(it);
+        return JS_NewBool(ctx, 1);
+    }
+    return JS_NewBool(ctx, 0);
 }
 
 std::string effectClassArg(JSContext *ctx, int argc, JSValueConst *argv, int index) {
@@ -346,35 +440,38 @@ JSValue jsDraftOp(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
 
 JSValue jsReadTextFile(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     const std::string path = argString(ctx, argc, argv, 0);
-    auto content = kernel::readWholeFile(path);
-    if (!content) return JS_NULL;
-    return JS_NewStringLen(ctx, content->data(), content->size());
+    if (g_state == nullptr) return JS_NULL;
+    // 不直接读盘：经 journaled fs.read effect（pure）读取，重放/崩溃恢复使用同一结果。
+    const kernel::Json result =
+        invokeEffect("fs.read", kernel::objectOf({{"path", kernel::Json(path)}}), "pure");
+    if (!result.isObject()) return JS_NULL;
+    const kernel::Json *ok = result.find("ok");
+    if (ok == nullptr || !ok->isBool() || !ok->asBool()) return JS_NULL;
+    const kernel::Json *value = result.find("value");
+    const kernel::Json *content =
+        value != nullptr && value->isObject() ? value->find("content") : nullptr;
+    if (content == nullptr || !content->isString()) return JS_NULL;
+    return JS_NewStringLen(ctx, content->asString().data(), content->asString().size());
 }
 
 JSValue jsListDir(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     const std::string path = argString(ctx, argc, argv, 0);
-    std::vector<kernel::Json> entries;
-    std::error_code ec;
-    for (auto it = std::filesystem::directory_iterator(path, ec);
-         it != std::filesystem::directory_iterator(); it.increment(ec)) {
-        if (ec) break;
-        const std::string name = it->path().filename().string();
-        std::error_code infoEc;
-        const bool isDir = it->is_directory(infoEc);
-        std::uintmax_t size = 0;
-        if (!isDir) {
-            size = std::filesystem::file_size(it->path(), infoEc);
-            if (infoEc) size = 0;
-        }
-        entries.push_back(
-            kernel::objectOf({{"name", kernel::Json(name)},
-                              {"isDir", kernel::Json(isDir)},
-                              {"size", kernel::Json(static_cast<std::int64_t>(size))}}));
+    if (g_state == nullptr) return jsonToJs(ctx, kernel::Json::array());
+    // 不直接枚举目录：经 journaled fs.listDir effect（pure）读取。
+    const kernel::Json result =
+        invokeEffect("fs.listDir", kernel::objectOf({{"path", kernel::Json(path)}}), "pure");
+    if (!result.isObject()) return jsonToJs(ctx, kernel::Json::array());
+    const kernel::Json *ok = result.find("ok");
+    if (ok == nullptr || !ok->isBool() || !ok->asBool()) {
+        return jsonToJs(ctx, kernel::Json::array());
     }
-    std::ranges::sort(entries, [](const kernel::Json &a, const kernel::Json &b) {
-        return a.find("name")->asString() < b.find("name")->asString();
-    });
-    return jsonToJs(ctx, kernel::Json(std::move(entries)));
+    const kernel::Json *value = result.find("value");
+    const kernel::Json *entries =
+        value != nullptr && value->isObject() ? value->find("entries") : nullptr;
+    if (entries == nullptr || !entries->isArray()) {
+        return jsonToJs(ctx, kernel::Json::array());
+    }
+    return jsonToJs(ctx, *entries);
 }
 
 JSValue jsDefineExtension(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -445,6 +542,7 @@ void installContext(EvalState *state) {
     setProp(ctx, ctxObj.get(), "checkpoint", jsonToJs(ctx, state->hooks.checkpoint));
     setProp(ctx, ctxObj.get(), "session", jsonToJs(ctx, state->hooks.sessionSnapshot));
     defineFunction(ctx, ctxObj.get(), "now", jsNow, 0);
+    defineFunction(ctx, ctxObj.get(), "currentSeq", jsCurrentSeq, 0);
     defineFunction(ctx, ctxObj.get(), "random", jsRandom, 0);
     defineFunction(ctx, ctxObj.get(), "sleep", jsSleep, 1);
     defineFunction(ctx, ctxObj.get(), "effect", jsEffect, 3);
@@ -460,6 +558,7 @@ void installContext(EvalState *state) {
     defineFunction(ctx, ctxObj.get(), "tag32", jsTag32, 1);
     defineFunction(ctx, ctxObj.get(), "draftOp", jsDraftOp, 1);
     defineFunction(ctx, ctxObj.get(), "__setTimeout", jsSetTimeout, 3);
+    defineFunction(ctx, ctxObj.get(), "__clearTimeout", jsClearTimeout, 1);
     defineFunction(ctx, global.get(), "__engine_effect", jsEngineEffect, 3);
     defineFunction(ctx, global.get(), "defineExtension", jsDefineExtension, 1);
     defineFunction(ctx, global.get(), "__thinkingDefineExtension", jsDefineExtension, 1);
@@ -483,6 +582,116 @@ std::expected<kernel::Json, kernel::Error> evalException(JSContext *ctx, const E
         return std::unexpected(kernel::Error{"out_of_memory", message});
     }
     return std::unexpected(kernel::Error{"js_error", message});
+}
+
+enum class PromiseDriveOutcome { Fulfilled, Rejected, Pending };
+
+std::expected<PromiseDriveOutcome, kernel::Error> drivePromise(JSContext *ctx, JSRuntime *rt,
+                                                              JSValueConst promise,
+                                                              EvalState *state,
+                                                              bool waitTimers) {
+    int iterations = 0;
+    for (;;) {
+        if (state->timedOut) {
+            return std::unexpected(kernel::Error{"timeout", "js step timed out"});
+        }
+        if (state->hooks.cancelled && state->hooks.cancelled()) {
+            return std::unexpected(kernel::Error{"aborted", "aborted"});
+        }
+        for (;;) {
+            JSContext *jobCtx = nullptr;
+            const int jobResult = JS_ExecutePendingJob(rt, &jobCtx);
+            if (jobResult < 0) {
+                return std::unexpected(kernel::Error{
+                    "js_error", errorMessage(jobCtx != nullptr ? jobCtx : ctx)});
+            }
+            if (jobResult == 0) break;
+            if (++iterations > 100000) {
+                return std::unexpected(
+                    kernel::Error{"js_error", "promise microtask limit exceeded"});
+            }
+            if (state->timedOut) {
+                return std::unexpected(kernel::Error{"timeout", "js step timed out"});
+            }
+        }
+        const auto promiseState = JS_PromiseState(ctx, promise);
+        if (promiseState == JS_PROMISE_FULFILLED) return PromiseDriveOutcome::Fulfilled;
+        if (promiseState == JS_PROMISE_REJECTED) return PromiseDriveOutcome::Rejected;
+        if (!waitTimers || state->timers.empty()) return PromiseDriveOutcome::Pending;
+
+        auto earliest = state->timers.begin();
+        if (state->virtualTime) {
+            for (auto it = state->timers.begin(); it != state->timers.end(); ++it) {
+                if (it->virtualMs < earliest->virtualMs) earliest = it;
+            }
+            state->virtualNow = std::max(state->virtualNow, earliest->virtualMs);
+        } else {
+            for (auto it = state->timers.begin(); it != state->timers.end(); ++it) {
+                if (it->due < earliest->due) earliest = it;
+            }
+            for (;;) {
+                if (state->hooks.cancelled && state->hooks.cancelled()) {
+                    return std::unexpected(kernel::Error{"aborted", "aborted"});
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (state->timeoutMs > 0 && now >= state->deadline) {
+                    state->timedOut = true;
+                    return std::unexpected(kernel::Error{"timeout", "js step timed out"});
+                }
+                auto target = earliest->due;
+                if (state->timeoutMs > 0 && state->deadline < target) target = state->deadline;
+                if (state->hooks.cancelled && target - now > std::chrono::milliseconds(5)) {
+                    target = now + std::chrono::milliseconds(5);
+                }
+                if (target <= now) break;
+                std::this_thread::sleep_until(target);
+                if (state->hooks.cancelled && state->hooks.cancelled()) {
+                    return std::unexpected(kernel::Error{"aborted", "aborted"});
+                }
+            }
+        }
+
+        // 触发所有到期定时器（按注册顺序），并推进虚拟时钟。
+        bool firedAny = false;
+        for (;;) {
+            std::size_t chosen = state->timers.size();
+            for (std::size_t i = 0; i < state->timers.size(); ++i) {
+                const EvalTimer &timer = state->timers[i];
+                const bool due = state->virtualTime
+                                     ? timer.virtualMs <= state->virtualNow
+                                     : timer.due <= std::chrono::steady_clock::now();
+                if (due) {
+                    chosen = i;
+                    break;
+                }
+            }
+            if (chosen >= state->timers.size()) break;
+            EvalTimer timer = std::move(state->timers[chosen]);
+            state->timers.erase(state->timers.begin() +
+                                static_cast<std::ptrdiff_t>(chosen));
+            firedAny = true;
+            if (timer.sleep) {
+                state->virtualNow += timer.virtualMs;
+            } else {
+                state->virtualNow = std::max(state->virtualNow, timer.virtualMs);
+            }
+            std::vector<JSValue> callArgs = std::move(timer.args);
+            const JSValue callResult =
+                JS_Call(ctx, timer.fn, JS_UNDEFINED, static_cast<int>(callArgs.size()),
+                        callArgs.empty() ? nullptr : callArgs.data());
+            releaseTimerValues(ctx, timer);
+            for (const JSValue arg : callArgs) JS_FreeValue(ctx, arg);
+            callArgs.clear();
+            if (JS_IsException(callResult)) {
+                return std::unexpected(kernel::Error{"js_error", errorMessage(ctx)});
+            }
+            JS_FreeValue(ctx, callResult);
+            if (state->hooks.cancelled && state->hooks.cancelled()) {
+                return std::unexpected(kernel::Error{"aborted", "aborted"});
+            }
+        }
+        if (!firedAny) continue;
+    }
 }
 
 }  // namespace
@@ -511,6 +720,7 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
     state.ctx = guard.ctx;
     state.hooks = hooks;
     state.virtualNow = hooks.nowMs;
+    state.virtualTime = virtualTimeMode();
     seedRandom(&state);
     state.timeoutMs = limits.timeoutMs;
     if (limits.timeoutMs > 0) {
@@ -535,19 +745,9 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
         if (JS_IsException(evalResult))
             return std::unexpected(evalException(guard.ctx, state).error());
         JsVal promise(guard.ctx, evalResult);
-        auto promiseState = JS_PromiseState(guard.ctx, promise.get());
-        int guardCounter = 0;
-        while (promiseState == JS_PROMISE_PENDING && guardCounter++ < 10000) {
-            JSContext *jobCtx = nullptr;
-            const int jobResult = JS_ExecutePendingJob(guard.rt, &jobCtx);
-            if (jobResult < 0) {
-                return std::unexpected(kernel::Error{
-                    "js_error", errorMessage(jobCtx != nullptr ? jobCtx : guard.ctx)});
-            }
-            if (jobResult == 0) break;
-            promiseState = JS_PromiseState(guard.ctx, promise.get());
-        }
-        if (promiseState == JS_PROMISE_REJECTED) {
+        const auto driven = drivePromise(guard.ctx, guard.rt, promise.get(), &state, true);
+        if (!driven) return std::unexpected(driven.error());
+        if (*driven == PromiseDriveOutcome::Rejected) {
             JsVal reason(guard.ctx, JS_PromiseResult(guard.ctx, promise.get()));
             const auto reasonJson = valueToJson(guard.ctx, reason.get());
             std::string message = "promise rejected";
@@ -559,7 +759,7 @@ std::expected<EvalOutput, kernel::Error> evaluateScript(const std::string &sourc
             }
             return std::unexpected(kernel::Error{"js_error", message});
         }
-        if (promiseState != JS_PROMISE_FULFILLED) {
+        if (*driven != PromiseDriveOutcome::Fulfilled) {
             return std::unexpected(kernel::Error{"js_error", "promise did not settle"});
         }
         JsVal value(guard.ctx, JS_PromiseResult(guard.ctx, promise.get()));
@@ -605,6 +805,7 @@ std::expected<EvalOutput, kernel::Error> evaluateModule(const std::string &sourc
     state.ctx = guard.ctx;
     state.hooks = hooks;
     state.virtualNow = hooks.nowMs;
+    state.virtualTime = virtualTimeMode();
     seedRandom(&state);
     state.timeoutMs = limits.timeoutMs;
     if (limits.timeoutMs > 0) {
@@ -627,16 +828,39 @@ std::expected<EvalOutput, kernel::Error> evaluateModule(const std::string &sourc
     JsVal promise(guard.ctx, moduleResult);
     auto promiseState = JS_PromiseState(guard.ctx, promise.get());
     int jobGuard = 0;
-    while ((promiseState == JS_PROMISE_PENDING || JS_IsJobPending(guard.rt)) &&
-           jobGuard++ < 10000) {
-        JSContext *jobCtx = nullptr;
-        const int jobResult = JS_ExecutePendingJob(guard.rt, &jobCtx);
-        if (jobResult < 0) {
-            return std::unexpected(
-                kernel::Error{"js_error", errorMessage(jobCtx != nullptr ? jobCtx : guard.ctx)});
+    for (;;) {
+        // 先排空全部可用 microtask（包含模块 eval 后异步 IIFE 的续体）。
+        for (;;) {
+            JSContext *jobCtx = nullptr;
+            const int jobResult = JS_ExecutePendingJob(guard.rt, &jobCtx);
+            if (jobResult < 0) {
+                return std::unexpected(kernel::Error{
+                    "js_error", errorMessage(jobCtx != nullptr ? jobCtx : guard.ctx)});
+            }
+            if (jobResult == 0) break;
+            if (++jobGuard > 100000) {
+                return std::unexpected(
+                    kernel::Error{"js_error", "module microtask limit exceeded"});
+            }
         }
-        if (jobResult == 0 && promiseState == JS_PROMISE_PENDING) break;
         promiseState = JS_PromiseState(guard.ctx, promise.get());
+        if (promiseState == JS_PROMISE_FULFILLED || promiseState == JS_PROMISE_REJECTED) {
+            break;
+        }
+        if (state.timers.empty()) break;
+        const auto driven = drivePromise(guard.ctx, guard.rt, promise.get(), &state, true);
+        if (!driven) return std::unexpected(driven.error());
+        if (*driven == PromiseDriveOutcome::Fulfilled) {
+            promiseState = JS_PROMISE_FULFILLED;
+            break;
+        }
+        if (*driven == PromiseDriveOutcome::Rejected) {
+            promiseState = JS_PROMISE_REJECTED;
+            break;
+        }
+        if (!state.timers.empty()) continue;
+        promiseState = JS_PromiseState(guard.ctx, promise.get());
+        if (promiseState == JS_PROMISE_FULFILLED || promiseState == JS_PROMISE_REJECTED) break;
     }
     if (promiseState == JS_PROMISE_REJECTED) {
         JsVal reason(guard.ctx, JS_PromiseResult(guard.ctx, promise.get()));

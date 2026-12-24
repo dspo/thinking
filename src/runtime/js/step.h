@@ -29,6 +29,8 @@ struct JsStepCallbacks {
     std::function<kernel::Json(const std::string &kind, const kernel::Json &args,
                                const std::string &replayClass)>
         effect;
+    std::function<bool()> cancelled;
+    std::function<std::int64_t()> sessionSeq;
 };
 
 struct JsStepOutput {

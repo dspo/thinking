@@ -44,3 +44,4 @@
 | [0019](0019-fork-parent-chain-archive-view-properties.md) | fork 父链视图/ID 冲突/归档与视图性质 |
 | [0020](0020-install-export-consumption.md) | 安装/CMake 包导出与消费冒烟 |
 | [0021](0021-cross-platform-windows-branches-and-ci.md) | 跨端 Windows 分支、vcpkg 完整依赖与 CI |
+| [0022](0022-host-concurrency-serial-v1-and-timers.md) | Host 提交并发/长活 step 出锁、v1 串行调度与真实定时器 |

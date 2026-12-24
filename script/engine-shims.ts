@@ -10,8 +10,8 @@ function abortError() {
 }
 export function now() { return ctx.now(); }
 export function sleep(ms) { return ctx.sleep(ms); }
-export function setTimeout(fn, ms) { return ctx.__setTimeout(fn, ms); }
-export function clearTimeout(id) { return id !== undefined && id !== null; }
+export function setTimeout(fn, ms, ...args) { return ctx.__setTimeout(fn, ms, args); }
+export function clearTimeout(id) { return ctx.__clearTimeout(id); }
 export function createAbortController() {
   const signal = globalThis.__makeSignal();
   const controller = { signal, abort() { signal._abort(); } };

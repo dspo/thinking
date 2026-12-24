@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -226,14 +227,19 @@ private:
                 stream = textStream("resumed after abort");
             else
                 stream = textStream("resumed again");
+        } else if (path == "/v1/slow") {
+            stream = textStream(std::string(6000, 's'));
+        } else if (path == "/v1/slowabort") {
+            stream = textStream(std::string(6000, 'b'));
         } else {
             stream = textStream("unexpected");
         }
         sendAll(fd,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+        const bool slow = path == "/v1/slow" || path == "/v1/slowabort";
         for (std::size_t pos = 0; pos < stream.size(); pos += 41) {
             sendAll(fd, stream.substr(pos, 41));
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(slow ? 8 : 1));
         }
     }
 
@@ -642,9 +648,108 @@ static void testAbortAndParkedQueue(MockSseServer &server) {
     std::filesystem::remove_all(base);
 }
 
+static bool pollLivePatch(Host &host, std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto events = host.poll(128, 20);
+        if (!events) return false;
+        for (const auto &event : *events) {
+            if (event.find("type") != nullptr && event.find("type")->isString() &&
+                event.find("type")->asString() == "live.patch") {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void testSubmitDuringStreaming(MockSseServer &server) {
+    // 流式请求进行中 submit(steer/abort) 立即返回（不被 commandMutex/长活 step 阻塞）。
+    const auto base = std::filesystem::temp_directory_path() / "thinking-inbox-concurrent";
+    std::filesystem::remove_all(base);
+    const std::string root = (base / "sessions").string();
+    const std::string extDir = writeMockExtension(base / "mockext");
+    const std::string sessionId = setupSession(root, extDir, server.url("/v1/slow"));
+    if (sessionId.empty()) return;
+    auto host = makeHost(root, extDir);
+    if (!host) return;
+    check(host->submit(CommandEnvelope{2, "openView", objectOf({{"session", Json(sessionId)}})})
+              .has_value(),
+          "inbox.concurrent_open_view");
+    auto prompt = host->submit(CommandEnvelope{
+        3, "sendInput",
+        objectOf({{"session", Json(sessionId)}, {"text", Json("first slow")}, {"mode", Json("prompt")}})});
+    check(prompt.has_value(), "inbox.concurrent_send_prompt");
+    check(pollLivePatch(*host, std::chrono::milliseconds(3000)),
+          "inbox.concurrent_stream_started");
+    const auto t0 = std::chrono::steady_clock::now();
+    auto steer = host->submit(CommandEnvelope{
+        4, "sendInput",
+        objectOf({{"session", Json(sessionId)}, {"text", Json("steer during stream")}, {"mode", Json("steer")}})});
+    const auto steerMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - t0)
+                             .count();
+    check(steer.has_value() && steer->find("queued") != nullptr &&
+              steer->find("queued")->asBool() && steerMs < 200,
+          "inbox.concurrent_steer_returns_fast");
+    // 让当前慢流结束，确认排队的 steer 被下一安全点落盘并启动下一 turn。
+    bool steerApplied = false;
+    const auto steerDeadline = std::chrono::steady_clock::now() + thinking::test::scaledTimeout(10000);
+    while (std::chrono::steady_clock::now() < steerDeadline) {
+        (void)host->poll(64, 5);
+        SessionStore store(root);
+        auto ro = store.openReadOnly(sessionId);
+        if (ro) {
+            const auto users = entriesText(ro->state(), "user");
+            if (std::ranges::find(users, "steer during stream") != users.end()) {
+                steerApplied = true;
+                break;
+            }
+        }
+    }
+    check(steerApplied, "inbox.concurrent_steer_applied");
+    check(pollLivePredicate(
+              *host,
+              [](const Json &live) {
+                  return live.find("status") != nullptr && live.find("status")->isString() &&
+                         live.find("status")->asString() == "idle" &&
+                         (live.find("runId") == nullptr || live.find("runId")->isNull());
+              },
+              thinking::test::scaledTimeout(10000)),
+          "inbox.concurrent_idle_after_steer");
+    auto prompt2 = host->submit(CommandEnvelope{
+        5, "sendInput",
+        objectOf({{"session", Json(sessionId)}, {"text", Json("second slow")}, {"mode", Json("prompt")}})});
+    check(prompt2.has_value(), "inbox.concurrent_send_prompt2");
+    check(pollLivePatch(*host, std::chrono::milliseconds(3000)),
+          "inbox.concurrent_stream2_started");
+    const auto t1 = std::chrono::steady_clock::now();
+    auto aborted =
+        host->submit(CommandEnvelope{6, "abort", objectOf({{"session", Json(sessionId)}})});
+    const auto abortMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - t1)
+                             .count();
+    check(aborted.has_value() && aborted->find("aborted") != nullptr &&
+              aborted->find("aborted")->asBool() && abortMs < 200,
+          "inbox.concurrent_abort_returns_fast");
+    check(pollLivePredicate(
+              *host,
+              [](const Json &live) {
+                  return live.find("runFailure") != nullptr &&
+                         live.find("runFailure")->isString() &&
+                         live.find("runFailure")->asString() == "aborted";
+              },
+              thinking::test::scaledTimeout(5000)),
+          "inbox.concurrent_abort_settles");
+    check(host->shutdown().has_value(), "inbox.concurrent_shutdown");
+    std::filesystem::remove_all(base);
+}
+
 int main() {
+    std::signal(SIGPIPE, SIG_IGN);
     MockSseServer server;
     testSteerFollowUpOrdering(server);
     testAbortAndParkedQueue(server);
+    testSubmitDuringStreaming(server);
     return g_fail == 0 ? 0 : 1;
 }

@@ -325,11 +325,10 @@ describe("tui queue/inspect/subagent/help/uncertain", () => {
     const busyOut = stripAnsi(
       renderToString(createElement(QueuePanel, { state: busy }), { columns: 100 }),
     );
-    expect(busyOut).toContain("队列");
-    expect(busyOut).toContain("2 待处理 / 3");
+    expect(busyOut).toContain("队列 · 2 待处理");
     expect(busyOut).toContain("queued prompt");
     expect(busyOut).toContain("steer now");
-    expect(busyOut).toContain("after done");
+    expect(busyOut).not.toContain("after done");
     expect(busyOut).toContain("Enter follow_up");
     expect(busyOut).toContain("Ctrl+G steer");
     expect(busyOut).toContain("Ctrl+C abort");

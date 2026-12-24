@@ -76,7 +76,7 @@ S5: T5.1 → T5.2 → T5.3 → T5.4 → T5.5
 - [x] T4.1 `generation` 基础循环（mock SSE）
 - [x] T4.2 `tool` 任务 + `approvals`
 - [x] T4.3 inbox 队列（prompt/steer/follow_up）+ abort 接线
-- [x] T4.4 `coding` 工具 + textfile doc + todo 虚拟句柄
+- [x] T4.4 `coding` 工具 + textfile doc + `todo_read`/`todo_write`
 - [x] T4.5 `compaction`（阈值/microcompact/摘要/熔断）
 - [x] T4.6 系统提示词九段 + project_context + skills + prompt doc
 - [x] T4.7 `reminders`（budget/doom/maxTurns 0）

@@ -18,7 +18,7 @@
     globalThis.fs = undefined;
     globalThis.Buffer = undefined;
     globalThis.setTimeout = (fn, ms, ...args) => ctx.__setTimeout(fn, ms, args);
-    globalThis.clearTimeout = () => undefined;
+    globalThis.clearTimeout = (id) => ctx.__clearTimeout(id);
     function makeSignal() {
         let aborted = false;
         const listeners = [];

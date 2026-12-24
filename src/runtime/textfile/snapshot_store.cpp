@@ -116,9 +116,36 @@ struct SnapshotStore::Impl {
     }
 };
 
+namespace {
+thread_local SnapshotStore *t_active = nullptr;
+}  // namespace
+
 SnapshotStore &SnapshotStore::Instance() {
     static SnapshotStore store;
     return store;
+}
+
+std::unique_ptr<SnapshotStore> SnapshotStore::Create() {
+    return std::make_unique<SnapshotStore>();
+}
+
+SnapshotStore &SnapshotStore::Current() {
+    return t_active != nullptr ? *t_active : Instance();
+}
+
+SnapshotStore *SnapshotStore::Active() { return t_active; }
+
+SnapshotStore::Scope::Scope(SnapshotStore *store) : m_previous(t_active) { t_active = store; }
+
+SnapshotStore::Scope::~Scope() { t_active = m_previous; }
+
+void SnapshotStore::RememberIssued(const std::string &path, std::string_view tag) {
+    if (path.empty() || tag.empty()) return;
+    Impl &impl = ImplRef();
+    const std::scoped_lock lock(impl.mu);
+    PathHistory *h = &impl.Touch(path);
+    Impl::Issue(h, std::string(tag));
+    impl.Evict();
 }
 
 SnapshotStore::Impl &SnapshotStore::ImplRef() {

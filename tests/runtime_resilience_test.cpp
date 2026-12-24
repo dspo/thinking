@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -459,6 +460,7 @@ static std::string runOne(const std::string &tag, MockSseServer &server, const s
 }
 
 int main() {
+    ::setenv("THINKING_VIRTUAL_TIME", "1", 1);
     MockSseServer server;
     {
         const std::string sessionId = runOne("retry", server, "/v1/retry");

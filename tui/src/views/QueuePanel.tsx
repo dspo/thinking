@@ -18,17 +18,16 @@ function truncate(text: string, max = 120): string {
 }
 
 export function QueuePanel({ state }: QueuePanelProps) {
-  const items = inboxItems(state);
+  const queued = inboxItems(state).filter((item) => item.state === "queued");
   const busy = isBusy(state);
-  const queued = items.filter((item) => item.state === "queued");
-  if (items.length === 0) return null;
+  if (queued.length === 0) return null;
   return (
     <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>
       <Text bold dimColor>
-        队列 · {queued.length} 待处理 / {items.length}
+        队列 · {queued.length} 待处理
       </Text>
-      {items.slice(-6).map((item) => (
-        <Text key={item.id} color={item.state === "queued" ? "yellow" : "gray"}>
+      {queued.slice(-6).map((item) => (
+        <Text key={item.id} color="yellow">
           [{item.kind}:{item.state}] {truncate(item.content)}
         </Text>
       ))}

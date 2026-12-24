@@ -120,9 +120,30 @@ std::expected<kernel::Json, kernel::Error> FsProvider::perform(const std::string
     if (!path) return std::unexpected(path.error());
 
     if (kind == "fs.read") {
-        auto content =
-            thinking::fs::ReadFile(*path, intArg(args, "offset", 0), intArg(args, "limit", 0));
+        const bool withTag = args.find("withTag") != nullptr &&
+                             args.find("withTag")->isBool() &&
+                             args.find("withTag")->asBool();
+        if (withTag) {
+            auto tagged = thinking::fs::ReadFileTagged(*path, intArg(args, "offset", 0),
+                                                       intArg(args, "limit", 0));
+            if (!tagged) return std::unexpected(kernel::Error{"fs_error", tagged.error()});
+            if (auto *store = thinking::edit::SnapshotStore::Active(); store != nullptr) {
+                (void)store->RecordText(*path, tagged->normalized_text, {});
+            }
+            return kernel::objectOf(
+                {{"content", kernel::Json(tagged->content)},
+                 {"tag", kernel::Json(tagged->tag)},
+                 {"totalLines", kernel::Json(static_cast<std::int64_t>(tagged->total_lines))}});
+        }
+        const std::int64_t offset = intArg(args, "offset", 0);
+        const std::int64_t limit = intArg(args, "limit", 0);
+        auto content = thinking::fs::ReadFile(*path, offset, limit);
         if (!content) return std::unexpected(kernel::Error{"fs_error", content.error()});
+        if (offset <= 0 && limit <= 0) {
+            if (auto *store = thinking::edit::SnapshotStore::Active(); store != nullptr) {
+                (void)store->RecordText(*path, *content, {});
+            }
+        }
         return kernel::objectOf({{"content", kernel::Json(*content)}});
     }
     if (kind == "fs.readBytes") {
@@ -143,6 +164,9 @@ std::expected<kernel::Json, kernel::Error> FsProvider::perform(const std::string
         }
         auto written = thinking::fs::WriteFile(*path, content->asString());
         if (!written) return std::unexpected(kernel::Error{"fs_error", written.error()});
+        if (auto *store = thinking::edit::SnapshotStore::Active(); store != nullptr) {
+            (void)store->RecordWritten(*path, content->asString());
+        }
         return kernel::objectOf(
             {{"bytes", kernel::Json(static_cast<std::int64_t>(content->asString().size()))}});
     }

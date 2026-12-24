@@ -494,30 +494,52 @@ EffectContext makeEffectContext(HostCommandContext &context, const Session &sess
     return effectContext;
 }
 
-void syncTextfileSnapshots(const SessionState &state) {
-    auto &store = thinking::edit::SnapshotStore::Instance();
-    store.Reset();
+void syncTextfileSnapshots(HostCommandContext &context, const std::string &sessionId,
+                           const SessionState &state) {
+    auto &store = context.snapshotStore(sessionId);
     const auto it = state.docs.find("textfile");
     if (it == state.docs.end() || !it->second.value.isObject()) return;
     for (const auto &[path, raw] : it->second.value.asObject()) {
-        if (!raw.isObject()) continue;
-        auto content = kernel::readWholeFile(path);
-        if (!content) continue;
+        if (!raw.isObject() || path == "todo") continue;
+        const Json *tagJson = raw.find("tag");
+        if (tagJson == nullptr || !tagJson->isString() || tagJson->asString().empty()) continue;
+        const std::string tag = tagJson->asString();
         const Json *provenance = raw.find("provenance");
-        const Json *seen = raw.find("seen");
+        const bool authored = provenance != nullptr && provenance->isString() &&
+                              provenance->asString() == "authored";
         std::vector<std::size_t> lines;
-        if (seen != nullptr && seen->isArray()) {
+        if (const Json *seen = raw.find("seen"); seen != nullptr && seen->isArray()) {
             for (const auto &item : seen->asArray()) {
                 if (item.isInt() && item.asInt() > 0) {
                     lines.push_back(static_cast<std::size_t>(item.asInt()));
                 }
             }
         }
-        if (provenance != nullptr && provenance->isString() &&
-            provenance->asString() == "authored") {
+        // issued 记忆始终从 doc 恢复（即使正文版本已被淘汰）。
+        if (const Json *issued = raw.find("issued"); issued != nullptr && issued->isArray()) {
+            for (const auto &item : issued->asArray()) {
+                if (item.isString() && !item.asString().empty()) {
+                    store.RememberIssued(path, item.asString());
+                }
+            }
+        }
+        store.RememberIssued(path, tag);
+        if (const auto existing = store.ByHash(path, tag); existing.has_value()) {
+            // 已有该版本（内存保留或之前从 doc/journal 恢复）：并入 doc 中最新 seen 行；
+            // 不覆盖为当前磁盘内容（外部修改不污染已读版本）。
+            store.RecordSeenLines(path, tag, lines);
+            continue;
+        }
+        // 首次重建（Host 重启）或新版本：只接受磁盘内容与记录 tag 完全一致的版本；
+        // 外部已改动 → 不复原旧正文（fail-closed，保留 issued 记忆即可）。
+        auto content = kernel::readWholeFile(path);
+        if (!content) continue;
+        const std::string normalized = thinking::edit::NormalizeToLf(*content);
+        if (thinking::edit::Tag(normalized) != tag) continue;
+        if (authored) {
             (void)store.RecordWritten(path, *content);
         } else {
-            const std::string tag = store.RecordText(path, *content, lines);
+            (void)store.RecordText(path, normalized, {});
             store.RecordSeenLines(path, tag, lines);
         }
     }
@@ -1006,6 +1028,9 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
         EffectContext effectContext;
         effectContext.sessionId = sessionId;
         effectContext.taskId = taskId;
+        effectContext.cancelled = [&context, &sessionId]() {
+            return context.abortCancelRequested(sessionId);
+        };
         auto performed = provider.perform(kind, args, effectContext);
         if (!performed) {
             return EffectExecution{false, Json(), performed.error().message};
@@ -1114,13 +1139,16 @@ struct SessionPassResult {
 };
 
 SessionPassResult runSessionPass(HostCommandContext &context, const std::string &sessionId,
-                                 kernel::SessionStore &store, Clock &clock, js::JsPool &pool) {
+                                 kernel::SessionStore &store, Clock &clock, js::JsPool &pool,
+                                 std::unique_lock<std::mutex> &commandLock) {
     SessionPassResult result;
     auto opened = store.openWritable(sessionId);
     if (!opened) return result;
     Session session = std::move(*opened);
     context.mcp.ensureDiscovered(sessionId, sessionCwdOf(session.state()));
     RegistryTaskCatalog catalog(context.registry);
+    // v1 调度语义（ADR 0022 / runtime.md §2）：runtime 线程按序同步执行同一批 step，不跨线程并行。
+    // maxParallel 此处作为 scheduler 就绪批上限（最多选中多少待执行请求）；实际执行串行。
     Scheduler scheduler(
         &session.mutableState(),
         [&session](std::vector<Op> ops) -> std::expected<void, Error> {
@@ -1140,6 +1168,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
     }
     if (!requests) return result;
 
+    // 串行执行本批就绪请求（v1 无 worker 并行；见 ADR 0022）。
     for (const auto &request : *requests) {
         result.progressed = true;
         const auto meta = catalog.find(request.name, request.version);
@@ -1159,7 +1188,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             emitAfterCommit(context, sessionId, session.state());
             continue;
         }
-        if (request.name == "tool") syncTextfileSnapshots(session.state());
+        if (request.name == "tool") syncTextfileSnapshots(context, sessionId, session.state());
         js::JsStepRequest jsRequest;
         jsRequest.taskId = request.taskId;
         jsRequest.sessionId = sessionId;
@@ -1179,9 +1208,18 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             }
         }
         js::JsStepCallbacks callbacks;
+        callbacks.sessionSeq = [&session]() -> std::int64_t {
+            return static_cast<std::int64_t>(session.state().seq);
+        };
+        callbacks.cancelled = [&context, &sessionId]() {
+            return context.abortCancelRequested(sessionId);
+        };
         callbacks.effect = [&context, &session, &sessionId, &request, &ordinal, &pool](
                                const std::string &kind, const Json &args,
                                const std::string &cls) -> Json {
+            // step 在 commandMutex 外执行；effect 的 journal 短提交重新加锁，
+            // 长活 performHostEffect 期间释放锁让 submit 可立即登记 steer/abort。
+            std::unique_lock<std::mutex> effectLock(context.commandMutex);
             const std::string key = kernel::effectKey(request.taskId, request.phase, ordinal++);
             EffectCallOptions options;
             options.cls = kernel::parseReplayClass(cls);
@@ -1192,11 +1230,15 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
                     if (!committed) return std::unexpected(committed.error());
                     return {};
                 },
-                [&context, &session, &sessionId, &request, &pool](const std::string &effectKind,
-                                                                  const Json &effectArgs,
-                                                                  const std::string &effectKey) {
-                    return performHostEffect(context, session, sessionId, request.taskId, effectKey,
-                                             effectKind, effectArgs, &pool, {});
+                [&context, &session, &sessionId, &request, &pool, &effectLock](
+                    const std::string &effectKind, const Json &effectArgs,
+                    const std::string &effectKey) {
+                    effectLock.unlock();
+                    auto performed = performHostEffect(context, session, sessionId, request.taskId,
+                                                       effectKey, effectKind, effectArgs, &pool,
+                                                       {});
+                    effectLock.lock();
+                    return performed;
                 });
             auto called = journal.call(key, kind, args, options);
             if (!called) {
@@ -1212,9 +1254,15 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
             if (called->skipped) response.emplace("skipped", Json(true));
             return Json(std::move(response));
         };
+        thinking::edit::SnapshotStore::Scope snapshotScope(
+            &context.snapshotStore(sessionId));
+        context.activeStepSession = sessionId;
+        commandLock.unlock();
         auto step = pool.runStep(jsRequest, callbacks);
+        commandLock.lock();
+        context.activeStepSession.clear();
         if (context.abortCancelRequested(sessionId)) {
-            result.progressed = false;
+            result.progressed = true;
             return result;
         }
         if (!step) {
@@ -1272,6 +1320,12 @@ std::expected<Json, Error> invokeExtensionCommand(HostCommandContext &context,
     request.nowMs = context.clock->nowMs();
     std::size_t ordinal = 0;
     js::JsStepCallbacks callbacks;
+    callbacks.sessionSeq = [&session]() -> std::int64_t {
+        return static_cast<std::int64_t>(session.state().seq);
+    };
+    callbacks.cancelled = [&context, &sessionId]() {
+        return context.abortCancelRequested(sessionId);
+    };
     callbacks.effect = [&context, &session, &sessionId, &taskId, &ordinal](
                            const std::string &kind, const Json &effectArgs,
                            const std::string &cls) -> Json {
@@ -1364,14 +1418,42 @@ bool notifySubagentParents(HostCommandContext &context, kernel::SessionStore &st
 
 bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, Clock &clock,
                       js::JsPool &pool) {
+    std::unique_lock<std::mutex> commandLock(context.commandMutex);
+    bool anyProgress = false;
+    auto drainPending = [&]() {
+        while (!context.pendingCommands.empty()) {
+            auto commands = std::move(context.pendingCommands);
+            context.pendingCommands.clear();
+            for (const auto &cmd : commands) {
+                auto targetSession = [&]() {
+                    if (!cmd.args.isObject()) return std::string();
+                    const Json *session = cmd.args.find("session");
+                    if (session == nullptr) session = cmd.args.find("sessionId");
+                    return session != nullptr && session->isString() ? session->asString()
+                                                                     : std::string();
+                }();
+                (void)dispatchHostCommand(context, cmd);
+                if (cmd.cmd == "abort" && !targetSession.empty()) {
+                    context.clearAbortCancel(targetSession);
+                }
+                anyProgress = true;
+            }
+        }
+    };
+    drainPending();
     bool hasTaskDefs = false;
     for (const auto &extension : context.registry.extensions()) {
         if (!extension.definition.tasks.empty()) hasTaskDefs = true;
     }
-    if (!hasTaskDefs) return false;
+    if (!hasTaskDefs) {
+        drainPending();
+        return anyProgress;
+    }
     auto ids = store.listSessions();
-    if (!ids) return false;
-    bool anyProgress = false;
+    if (!ids) {
+        drainPending();
+        return anyProgress;
+    }
     for (const auto &sessionId : *ids) {
         if (context.readOnlySessions.contains(sessionId)) continue;
         if (context.abortCancelRequested(sessionId)) continue;
@@ -1392,10 +1474,11 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
             }
         }
         if (!hasActiveTask) continue;
-        auto pass = runSessionPass(context, sessionId, store, clock, pool);
+        auto pass = runSessionPass(context, sessionId, store, clock, pool, commandLock);
         if (pass.progressed) anyProgress = true;
     }
     if (notifySubagentParents(context, store)) anyProgress = true;
+    drainPending();
     return anyProgress;
 }
 

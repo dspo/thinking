@@ -424,7 +424,8 @@ static void testPromptAssemblyAndDeterminism(MockSseServer &server) {
                 const auto &tools = promptDoc.find("tools")->asArray();
                 const std::vector<std::string> expectedTools = {
                     "Bash",  "Edit",     "Glob",     "Grep",       "Ls",        "Read",
-                    "Write", "codemode", "dispatch", "read-image", "spill_read"};
+                    "Write", "codemode", "dispatch", "read-image", "spill_read",
+                    "todo_read", "todo_write"};
                 std::vector<std::string> toolNames;
                 for (const auto &tool : tools) {
                     toolNames.push_back(tool.find("name")->asString());
@@ -433,7 +434,7 @@ static void testPromptAssemblyAndDeterminism(MockSseServer &server) {
                     return tool.find("name") != nullptr &&
                            tool.find("name")->asString() == "dispatch";
                 });
-                check(tools.size() == 11 && toolNames == expectedTools &&
+                check(tools.size() == 13 && toolNames == expectedTools &&
                           tools[0].find("origin")->asString() == "coding" &&
                           tools[0].find("hash")->asString().size() == 16 &&
                           dispatchIt != tools.end() &&

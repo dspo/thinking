@@ -56,7 +56,7 @@ SessionState {
 | `prompt` | `{recipeId, sections:[{name,origin,hash}], tools:[{name,origin,hash}], missing:[...]}` | generation（解释面） |
 | `textfile` | `{"<abs path>": {tag, provenance:"authored"|"restricted", seen:[lineNo], issued:[tag], snapshotRefs?:[effectKey]}}` | coding（hashline 快照出处；见 extensions.md §4） |
 | `routes` | `{fetchedAt, items:[PickerModel], routes:Record<string,ModelRoute>}` | opencode provider（目录缓存替代 granted 文件） |
-| `todo` | `{items:[{id,text,status:"todo"|"doing"|"done"}]}` | todo 虚拟句柄写入校验 |
+| `todo` | `{v:1, todos:[Todo]（散件草稿道）, groups:[{id:"g-<base36>", title, todos:[Todo]}]}`；`Todo={id:"t-<base36>", title（单行压缩）, status:"pending"|"in_progress"|"done", origin:"agent"|"user", note?, summary?, verification?, commitSubject?}` | coding `todo_write` 校验/合并写；旧形状读取时 coerce 成空计划 |
 
 `runFailure` 枚举：`model_error | no_model | aborted | reset | interrupted | faulted | orphaned | restart_limit | turn_limit | nothing_to_answer`。
 
