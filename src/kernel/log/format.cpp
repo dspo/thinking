@@ -42,6 +42,32 @@ std::expected<LogHeader, Error> readHeader(std::string_view sessionDir) {
     return LogHeader{static_cast<int>(format->asInt()), sessionId->asString(), createdAt->asInt()};
 }
 
+std::expected<std::optional<std::uint64_t>, Error> readBaseSeq(std::string_view sessionDir) {
+    const std::filesystem::path path = std::filesystem::path(sessionDir) / "base.json";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        if (ec) return std::unexpected(Error{"io_error", "stat base.json: " + ec.message()});
+        return std::optional<std::uint64_t>{};
+    }
+    auto text = readWholeFile(path.string());
+    if (!text) return std::unexpected(text.error());
+    auto parsed = parseJson(*text);
+    if (!parsed || !parsed->isObject()) {
+        return std::unexpected(Error{"log_corrupt", "base.json invalid"});
+    }
+    const Json *seq = parsed->find("seq");
+    if (seq == nullptr || !seq->isInt() || seq->asInt() <= 0) {
+        return std::unexpected(Error{"log_corrupt", "base.json seq invalid"});
+    }
+    return std::optional<std::uint64_t>(static_cast<std::uint64_t>(seq->asInt()));
+}
+
+std::expected<void, Error> writeBaseSeq(std::string_view sessionDir, std::uint64_t seq) {
+    const Json marker = objectOf({{"seq", Json(static_cast<std::int64_t>(seq))}});
+    const std::filesystem::path path = std::filesystem::path(sessionDir) / "base.json";
+    return writeAtomicFile(path.string(), canonical(marker) + "\n");
+}
+
 std::expected<void, Error> writeHeader(std::string_view sessionDir, const LogHeader &header) {
     if (header.format < 0) {
         return std::unexpected(Error{"log_corrupt", "negative log format"});
@@ -62,11 +88,17 @@ std::expected<void, Error> createSessionDir(std::string_view sessionDir, const L
 std::string segmentFileName(std::uint64_t index) { return std::format("log-{:06}.seg", index); }
 
 std::expected<std::string, Error> encodeCommitLine(std::uint64_t seq, std::int64_t ts,
-                                                   const Json &ops) {
+                                                   const Json &ops, const BlobStore *blobs) {
     if (!ops.isArray()) {
         return std::unexpected(Error{"invalid_op", "ops must be an array"});
     }
-    const std::string opsText = canonical(ops);
+    Json wireOps = ops;
+    if (blobs != nullptr) {
+        auto encoded = blobs->encode(ops);
+        if (!encoded) return std::unexpected(encoded.error());
+        wireOps = std::move(*encoded);
+    }
+    const std::string opsText = canonical(wireOps);
     const std::string seqText = std::to_string(static_cast<std::int64_t>(seq));
     const std::string tsText = std::to_string(ts);
     std::string crcInput;
@@ -93,7 +125,7 @@ std::expected<std::string, Error> encodeCommitLine(std::uint64_t seq, std::int64
     return line;
 }
 
-std::expected<LogCommit, Error> decodeCommitLine(std::string_view line) {
+std::expected<LogCommit, Error> decodeCommitLine(std::string_view line, const BlobStore *blobs) {
     auto parsed = parseJson(line);
     if (!parsed) {
         return std::unexpected(Error{"log_corrupt", "commit line invalid JSON"});
@@ -131,7 +163,13 @@ std::expected<LogCommit, Error> decodeCommitLine(std::string_view line) {
     if (crc->asString() != xxh3_hex(crcInput)) {
         return std::unexpected(Error{"log_corrupt", "commit crc mismatch"});
     }
-    return LogCommit{static_cast<std::uint64_t>(seqValue), tsValue, *ops, {}};
+    Json resolved = *ops;
+    if (blobs != nullptr) {
+        auto decoded = blobs->decode(*ops);
+        if (!decoded) return std::unexpected(decoded.error());
+        resolved = std::move(*decoded);
+    }
+    return LogCommit{static_cast<std::uint64_t>(seqValue), tsValue, std::move(resolved), {}};
 }
 
 }  // namespace thinking::kernel

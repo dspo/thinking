@@ -37,6 +37,7 @@ using thinking::kernel::SessionStore;
 namespace kernel = thinking::kernel;
 
 static int g_fail = 0;
+static std::vector<Json> gObservedEvents;
 static void check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
@@ -432,6 +433,27 @@ static void configureProviders(const std::string &root, const std::string &sessi
     check(committed.has_value(), "opencode.write_providers");
 }
 
+static void recordObservedEvents(const std::vector<Json> &events) {
+    for (const auto &event : events) {
+        if (event.find("type") == nullptr || !event.find("type")->isString() ||
+            event.find("type")->asString() != "event" || event.find("name") == nullptr) {
+            continue;
+        }
+        gObservedEvents.push_back(
+            objectOf({{"name", *event.find("name")},
+                      {"payload", event.find("payload") != nullptr ? *event.find("payload")
+                                                                   : Json(nullptr)}}));
+    }
+}
+
+static void observeEvents(Host &host) {
+    for (;;) {
+        auto pending = host.poll(256, 0);
+        if (!pending || pending->empty()) break;
+        recordObservedEvents(*pending);
+    }
+}
+
 static Json invoke(Host &host, uint32_t id, const std::string &sessionId,
                    const std::string &command, const Json &args) {
     auto result = host.submit(CommandEnvelope{
@@ -442,32 +464,24 @@ static Json invoke(Host &host, uint32_t id, const std::string &sessionId,
                     result.error().message.c_str());
         return Json(nullptr);
     }
+    observeEvents(host);
     return *result;
 }
 
-static void drainEvents(Host &host) {
-    for (;;) {
-        auto pending = host.poll(256, 0);
-        if (!pending || pending->empty()) break;
-    }
-}
+static void drainEvents(Host &host) { observeEvents(host); }
 
 static Json docOf(const thinking::kernel::SessionState &state, const std::string &name) {
     const auto it = state.docs.find(name);
     return it == state.docs.end() ? Json(nullptr) : it->second.value;
 }
 
-static std::vector<Json> customEvents(const thinking::kernel::SessionState &state,
-                                      const std::string &type) {
+static std::vector<Json> customEvents(const std::string &type) {
     std::vector<Json> out;
-    for (const auto &id : state.entryOrder) {
-        const auto it = state.entries.find(id);
-        if (it == state.entries.end() || it->second.kind != "custom") continue;
-        const Json *customType = it->second.body.find("customType");
-        if (customType != nullptr && customType->isString() &&
-            customType->asString() == "event:" + type) {
-            out.push_back(it->second.body.find("data") != nullptr ? *it->second.body.find("data")
-                                                                  : Json(nullptr));
+    for (const auto &event : gObservedEvents) {
+        if (event.find("name") != nullptr && event.find("name")->isString() &&
+            event.find("name")->asString() == type) {
+            out.push_back(event.find("payload") != nullptr ? *event.find("payload")
+                                                           : Json(nullptr));
         }
     }
     return out;
@@ -478,6 +492,7 @@ static bool pollIdle(Host &host, const std::string &sessionId, std::chrono::mill
     while (std::chrono::steady_clock::now() < deadline) {
         auto events = host.poll(128, 20);
         if (!events) return false;
+        recordObservedEvents(*events);
         for (const auto &event : *events) {
             if (event.find("type") == nullptr || event.find("type")->asString() != "view.commit") {
                 continue;
@@ -596,7 +611,7 @@ int main() {
         SessionStore store(root);
         auto ro = store.openReadOnly(sessionId);
         if (ro) {
-            const auto events = customEvents(ro->state(), "login");
+            const auto events = customEvents("login");
             check(!events.empty() && events.back().find("state") != nullptr &&
                       events.back().find("state")->asString() == "form" &&
                       events.back().find("providers") != nullptr &&
@@ -615,7 +630,7 @@ int main() {
     {
         auto ro = store.openReadOnly(sessionId);
         if (ro) {
-            const auto loginEvents = customEvents(ro->state(), "login");
+            const auto loginEvents = customEvents("login");
             bool sawCode = false;
             bool sawSuccess = false;
             for (const auto &event : loginEvents) {
@@ -634,7 +649,7 @@ int main() {
                 }
             }
             check(sawCode && sawSuccess, "opencode.login_code_success_events");
-            const auto modelEvents = customEvents(ro->state(), "models");
+            const auto modelEvents = customEvents("models");
             check(!modelEvents.empty() && modelEvents.back().find("ok") != nullptr &&
                       modelEvents.back().find("ok")->asBool() &&
                       modelEvents.back().find("items") != nullptr &&
@@ -643,7 +658,7 @@ int main() {
                           "opencode-go" &&
                       modelEvents.back().find("items")->asArray()[0].find("hasKey")->asBool(),
                   "opencode.login_models_event");
-            const auto usageEvents = customEvents(ro->state(), "opencode_usage");
+            const auto usageEvents = customEvents("opencode_usage");
             check(!usageEvents.empty() && usageEvents.back().find("ok") != nullptr &&
                       usageEvents.back().find("ok")->asBool() &&
                       usageEvents.back().find("usage") != nullptr &&
@@ -706,7 +721,7 @@ int main() {
         if (ro) {
             check(lastAssistantText(ro->state()) == "opencode says hi",
                   "opencode.route.assistant_reply");
-            const auto loginEvents = customEvents(ro->state(), "login");
+            const auto loginEvents = customEvents("login");
             bool expired = false;
             for (const auto &event : loginEvents) {
                 if (event.find("state") != nullptr && event.find("state")->isString() &&
@@ -749,7 +764,7 @@ int main() {
     {
         auto ro = store.openReadOnly(sessionId);
         if (ro) {
-            const auto loginEvents = customEvents(ro->state(), "login");
+            const auto loginEvents = customEvents("login");
             bool expired = false;
             for (const auto &event : loginEvents) {
                 if (event.find("state") != nullptr && event.find("state")->isString() &&
@@ -788,7 +803,7 @@ int main() {
             "opencode.apikey.invoke_ok");
         auto ro = store.openReadOnly(keySession);
         if (ro) {
-            const auto loginEvents = customEvents(ro->state(), "login");
+            const auto loginEvents = customEvents("login");
             bool success = false;
             for (const auto &event : loginEvents) {
                 if (event.find("state") != nullptr && event.find("state")->isString() &&
@@ -797,10 +812,10 @@ int main() {
                 }
             }
             check(success, "opencode.apikey.success_event");
-            const auto modelEvents = customEvents(ro->state(), "models");
+            const auto modelEvents = customEvents("models");
             check(!modelEvents.empty() && modelEvents.back().find("ok")->asBool(),
                   "opencode.apikey.models_event");
-            const auto usageEvents = customEvents(ro->state(), "opencode_usage");
+            const auto usageEvents = customEvents("opencode_usage");
             check(!usageEvents.empty() && usageEvents.back().find("ok")->asBool(),
                   "opencode.apikey.usage_event");
         }

@@ -28,7 +28,15 @@ std::expected<CommitInfo, Error> CommitBuilder::commit(std::vector<Op> ops, Comm
     if (!applied) return std::unexpected(applied.error());
     const std::int64_t ts = opts.ts.value_or(m_clock ? m_clock() : systemNowMs());
     Json normalizedOps = opsToJson(*normalized);
-    auto line = encodeCommitLine(seq, ts, normalizedOps);
+    std::vector<Op> storageOps = *normalized;
+    for (auto &storageOp : storageOps) {
+        if (!std::holds_alternative<DocOp>(storageOp)) continue;
+        const DocOp &doc = std::get<DocOp>(storageOp);
+        const auto oldIt = m_state.docs.find(doc.name);
+        if (oldIt == m_state.docs.end() || oldIt->second.v != doc.v) continue;
+        storageOp = DocPatchOp{doc.name, doc.v, diffDocPatch(oldIt->second.value, doc.value)};
+    }
+    auto line = encodeCommitLine(seq, ts, opsToJson(storageOps), m_writer.blobs());
     if (!line) return std::unexpected(line.error());
     chaosPoint("before_commit");
     auto appended = m_writer.appendCommit(*line);

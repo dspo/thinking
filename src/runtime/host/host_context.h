@@ -41,7 +41,6 @@ struct HostCommandContext {
     std::map<std::string, std::string> grantedStores;
     js::JsPool *pool = nullptr;
     std::uint64_t commandSeq = 0;
-    std::map<std::string, std::uint64_t> eventScanSeq;
     // 宿主命令互斥：长活 JS step/effect 期间 runtime 线程主动释放，仅保护短临界区。
     std::mutex commandMutex;
     // 正在执行 step 的会话（该会话的 writable Session 锁由 runtime 持有）；其写命令快速排队。

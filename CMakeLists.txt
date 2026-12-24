@@ -105,7 +105,7 @@ add_library(thinking_kernel STATIC
     src/kernel/state/fold.cpp
     src/kernel/state/serialize.cpp
     src/kernel/common/chaos.cpp
-    src/kernel/log/migrator.cpp
+    src/kernel/log/blob.cpp
     src/kernel/log/snapshot.cpp
     src/kernel/log/open.cpp
     src/export/markdown.cpp
@@ -518,11 +518,12 @@ if(THINKING_BUILD_TESTS)
     thinking_enable_strict_warnings(kernel_snapshot_test)
     add_test(NAME kernel_snapshot COMMAND kernel_snapshot_test)
 
-    add_executable(kernel_migration_test tests/kernel_migration_test.cpp)
-    target_link_libraries(kernel_migration_test PRIVATE thinking_kernel)
-    target_compile_features(kernel_migration_test PRIVATE cxx_std_23)
-    thinking_enable_strict_warnings(kernel_migration_test)
-    add_test(NAME kernel_migration COMMAND kernel_migration_test)
+
+    add_executable(kernel_storage_optimization_test tests/kernel_storage_optimization_test.cpp)
+    target_link_libraries(kernel_storage_optimization_test PRIVATE thinking_kernel)
+    target_compile_features(kernel_storage_optimization_test PRIVATE cxx_std_23)
+    thinking_enable_strict_warnings(kernel_storage_optimization_test)
+    add_test(NAME kernel_storage_optimization COMMAND kernel_storage_optimization_test)
 
     add_executable(kernel_readonly_test tests/kernel_readonly_test.cpp)
     target_link_libraries(kernel_readonly_test PRIVATE thinking_kernel)
@@ -542,7 +543,6 @@ if(THINKING_BUILD_TESTS)
     add_test(NAME fold_test COMMAND kernel_fold_test)
     add_test(NAME snapshot_test COMMAND kernel_snapshot_test)
     add_test(NAME readonly_test COMMAND kernel_readonly_test)
-    add_test(NAME migration_test COMMAND kernel_migration_test)
     add_test(NAME chaos_commit_test COMMAND kernel_chaos_commit_test)
     add_executable(kernel_task_transition_test tests/kernel_task_transition_test.cpp)
     target_link_libraries(kernel_task_transition_test PRIVATE thinking_kernel)

@@ -67,7 +67,9 @@ std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::openInternal(
     auto writer = std::make_unique<LogWriter>();
     writer->m_config = config;
     writer->m_sessionDir = std::string(sessionDir);
+    writer->m_blobs = BlobStore(std::string(sessionDir), true);
     writer->m_header = reader->header();
+    writer->m_baseSeq = reader->baseSeq();
     writer->m_existing = std::make_shared<std::vector<LogCommit>>(reader->takeCommits());
     writer->m_truncated = reader->truncated();
     writer->m_lock = reader->releaseLock();
@@ -248,7 +250,37 @@ void LogWriter::close() {
 }
 
 std::uint64_t LogWriter::lastSeq() const {
-    return !m_existing || m_existing->empty() ? 0 : m_existing->back().seq;
+    if (m_existing && !m_existing->empty()) return m_existing->back().seq;
+    return m_baseSeq;
+}
+
+std::expected<void, Error> LogWriter::resetForBase(std::uint64_t baseSeq) {
+    std::scoped_lock lock(m_mutex);
+    if (m_fd >= 0) {
+#if defined(_WIN32)
+        ::_close(m_fd);
+#else
+        ::close(m_fd);
+#endif
+        m_fd = -1;
+    }
+    std::error_code ec;
+    const std::filesystem::path dir(m_sessionDir);
+    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        const std::string name = entry.path().filename().string();
+        if (!name.starts_with("log-") || !name.ends_with(".seg")) continue;
+        std::error_code rmEc;
+        std::filesystem::remove(entry.path(), rmEc);
+    }
+    if (ec) return std::unexpected(Error{"io_error", "cleanup logs: " + ec.message()});
+    m_baseSeq = baseSeq;
+    m_existing = std::make_shared<std::vector<LogCommit>>();
+    m_segmentIndex = 0;
+    m_currentSize = 0;
+    m_truncated = false;
+    m_closed = false;
+    return openSegment(1);
 }
 
 }  // namespace thinking::kernel

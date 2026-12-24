@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "kernel/common/io.h"
-#include "kernel/log/migrator.h"
 
 namespace thinking::kernel {
 
@@ -63,16 +62,20 @@ std::expected<LogReader, Error> LogReader::openReadOnly(std::string_view session
     (void)config;
     auto header = readHeader(sessionDir);
     if (!header) return std::unexpected(header.error());
-    if (header->format > MigratorRegistry::kCurrentFormat) {
+    if (header->format != kLogFormat) {
         return std::unexpected(Error{"unsupported_format", "future log format"});
     }
     auto segments = listSegments(std::filesystem::path(sessionDir));
     if (!segments) return std::unexpected(segments.error());
+    auto base = readBaseSeq(sessionDir);
+    if (!base) return std::unexpected(base.error());
 
     LogReader reader;
     reader.m_header = *header;
     reader.m_readOnly = true;
-    std::uint64_t expectedSeq = 1;
+    reader.m_baseSeq = base->value_or(0);
+    reader.m_blobs = BlobStore(std::string(sessionDir), false);
+    std::uint64_t expectedSeq = reader.m_baseSeq + 1;
 
     for (std::size_t s = 0; s < segments->size(); ++s) {
         auto content = readSegment((*segments)[s].path);
@@ -84,8 +87,12 @@ std::expected<LogReader, Error> LogReader::openReadOnly(std::string_view session
             const std::string_view line =
                 std::string_view(*content).substr(pos, hasNewline ? nl - pos : std::string::npos);
             const std::size_t nextPos = hasNewline ? nl + 1 : content->size();
-            auto decoded = hasNewline ? decodeCommitLine(line)
+            auto decoded = hasNewline ? decodeCommitLine(line, &reader.m_blobs)
                                       : std::unexpected(Error{"log_corrupt", "missing newline"});
+            if (decoded && decoded->seq <= reader.m_baseSeq) {
+                pos = nextPos;
+                continue;
+            }
             if (!decoded || decoded->seq != expectedSeq) {
                 bool laterData = nextPos < content->size();
                 for (std::size_t later = s + 1; later < segments->size() && !laterData; ++later) {
@@ -108,19 +115,24 @@ std::expected<LogReader, Error> LogReader::openWritable(std::string_view session
                                                         LogConfig config) {
     auto header = readHeader(sessionDir);
     if (!header) return std::unexpected(header.error());
-    if (header->format > MigratorRegistry::kCurrentFormat) {
+    if (header->format != kLogFormat) {
         return std::unexpected(Error{"unsupported_format", "future log format"});
     }
     auto lock = WriteLock::acquire(sessionDir);
     if (!lock) return std::unexpected(lock.error());
     auto segments = listSegments(std::filesystem::path(sessionDir));
     if (!segments) return std::unexpected(segments.error());
+    auto base = readBaseSeq(sessionDir);
+    if (!base) return std::unexpected(base.error());
 
     LogReader reader;
     reader.m_header = *header;
     reader.m_readOnly = false;
     reader.m_lock = std::move(*lock);
-    std::uint64_t expectedSeq = 1;
+    reader.m_baseSeq = base->value_or(0);
+    reader.m_blobs = BlobStore(std::string(sessionDir), false);
+    std::uint64_t expectedSeq = reader.m_baseSeq + 1;
+    std::vector<bool> segmentKept(segments->size(), false);
 
     for (std::size_t s = 0; s < segments->size(); ++s) {
         auto content = readSegment((*segments)[s].path);
@@ -133,8 +145,12 @@ std::expected<LogReader, Error> LogReader::openWritable(std::string_view session
             const std::string_view line =
                 std::string_view(*content).substr(pos, hasNewline ? nl - pos : std::string::npos);
             const std::size_t nextPos = hasNewline ? nl + 1 : content->size();
-            auto decoded = hasNewline ? decodeCommitLine(line)
+            auto decoded = hasNewline ? decodeCommitLine(line, &reader.m_blobs)
                                       : std::unexpected(Error{"log_corrupt", "missing newline"});
+            if (decoded && decoded->seq <= reader.m_baseSeq) {
+                pos = nextPos;
+                continue;
+            }
             if (!decoded || decoded->seq != expectedSeq) {
                 bool laterData = nextPos < content->size();
                 for (std::size_t later = s + 1; later < segments->size() && !laterData; ++later) {
@@ -154,8 +170,16 @@ std::expected<LogReader, Error> LogReader::openWritable(std::string_view session
                 return reader;
             }
             reader.m_commits.push_back(std::move(*decoded));
+            segmentKept[s] = true;
             ++expectedSeq;
             pos = nextPos;
+        }
+    }
+    if (reader.m_baseSeq > 0) {
+        for (std::size_t s = 0; s < segments->size(); ++s) {
+            if (segmentKept[s]) continue;
+            std::error_code rmEc;
+            std::filesystem::remove((*segments)[s].path, rmEc);
         }
     }
     return reader;

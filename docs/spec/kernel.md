@@ -11,7 +11,7 @@ SessionState {
   head: EntryId|null
   docs: Map<name, {v, value}>
   tasks: Map<taskId, TaskRecord>
-  effects: Map<key, EffectRecord>
+  effects: Map<key, EffectRecord>   // task-scoped：仅活跃任务；终态任务迁移时退休
   signals: Map<key, SignalRecord>
   recipes: Map<recipeId, Recipe>
 }
@@ -184,6 +184,7 @@ EffectRecord { key, class, kind, argsHash?/args?, intentAt?:seq, result?:{ok, va
   - 崩在 atMostOnce intent 之后、result 提交之前 → 重入见 §5.2 → uncertain。
   - 崩在 pure/idempotent 执行中 → 重入重跑（同 key）。
 - 流式特效（`llm.stream`）：class=idempotent；流式增量走 live 通道不落日志；完成后 result 记录 `{ok, stopReason, blocks, usage, providerState?}`（或 error）。崩溃重试重新请求同一 recipe（字节一致）。
+- effect journal 生命周期：按 `taskId:*` 属于任务；任务进入 `done`/`failed` 时在内核 `applyTask` 中退休删除，不再进入后续状态/checkpoint；大 result 值在磁盘经 blob-ref 去重存储。
 
 ## 6. Recipe 与请求渲染
 

@@ -319,8 +319,8 @@ static void testSnapshotTriggerAndCleanup() {
         }
         // 已有有效快照后，尾部提交不应因日志总字节数再次触发整份快照重写；
         // 否则每个新提交后的 openWritable 都会重写一份数 MB 快照。
-        auto rw2 =
-            Session::openWritable(dir, LogConfig{1U << 20U, false}, SnapshotConfig{1000000, 1, 2});
+        auto rw2 = Session::openWritable(dir, LogConfig{1U << 20U, false},
+                                         SnapshotConfig{1000000, 1ULL << 40, 2});
         check(rw2.has_value(), "snap.bytes.no_churn_reopen");
         check(listSnapshotSeqs(dir) == std::vector<std::uint64_t>({2}),
               "snap.bytes.no_churn_no_rewrite");

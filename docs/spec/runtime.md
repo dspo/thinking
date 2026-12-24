@@ -87,7 +87,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 | `wakeState` | `{session}` | `{active,at}` |
 | `shutdown` | `{}` | `{ok:true}` |
 
-**invoke 即时事件**：`invoke` 的 JS step 内 `ctx.emit(type,payload)` 除写入 draftOps（提交为 `custom` entry）外，还通过 `JsStepCallbacks::onEvent` 立即向 Host 事件队列推一条 `{type:"event", session, name:type, payload}`；step 完成后提交 draftOps 时推进 `eventScanSeq`，避免提交扫描重复发射。普通任务 step 的 `ctx.emit` 仍在提交后经 `emitAfterCommit` 发出。`Host::submit` 是线程安全的，但同步持有命令串行锁：客户端可把可能阻塞的 `invoke` 放在工作线程，并可并发 `submit({cmd:"abort", session})`（abort 在等待锁前先置 abort-cancel 标志，使在跑 JS step 在定时器/网络等待中快速退出）。
+**事件透传**：`ctx.emit(type,payload)` 是瞬态事件，不写 draftOps/custom entry；通过 `JsStepCallbacks::onEvent` 立即向 Host 事件队列推 `{type:"event", session, name:type, payload}`（普通任务 step 与 invoke 同样）。`Host::submit` 是线程安全的，但同步持有命令串行锁：客户端可把可能阻塞的 `invoke` 放在工作线程，并可并发 `submit({cmd:"abort", session})`（abort 在等待锁前先置 abort-cancel 标志，使在跑 JS step 在定时器/网络等待中快速退出）。
 
 ### 4.2 事件（`thinking_host_poll` 返回数组元素）
 
@@ -97,7 +97,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 - `live.patch` / `live.close`（kernel.md §7；D10）
 - `wake`：`{type:"wake", session, active, at}`
 - `task.changed`：`{type:"task.changed", session, task:TaskRecord}`（可选调试/检查面板）
-- `event`：扩展 `ctx.emit(type, payload)` 的透传（已作为 custom entry 提交）：`{type:"event", session, name:<type>, payload}`；普通 step 提交后发出，`invoke` 的 handler 执行期间即时发出（提交后不重复，见 §4.1 末注）
+- `event`：扩展 `ctx.emit(type, payload)` 的瞬态透传（不落 transcript/快照）：`{type:"event", session, name:<type>, payload}`
 - `error`：`{type:"error", session?, code, message}`（延迟命令 dispatch 失败时附 `command` 与 `commandId`）
 
 ### 4.3 只读会话
@@ -128,7 +128,7 @@ interface StepCtx {
   appendEntry(kind: string, body: unknown, parent?: string | null): void;   // 进 draftOps
   setDoc(name: string, v: number, value: unknown): void;                    // 进 draftOps
   emitSignal(key: string, name: string, version: number, value: unknown): void;
-  emit(type: string, payload?: unknown): void;          // 写 custom entry {customType:"event:"+type} 进 draftOps + 事件透传
+  emit(type: string, payload?: unknown): void;          // 瞬态事件透传 {type:"event", name:type, payload}；不写 transcript entry
   log(level: string, msg: string): void;
 }
 type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; uncertain?: true; skipped?: true };
@@ -181,7 +181,7 @@ type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; u
 
 ## 7. 崩溃/恢复
 
-- Host 启动/打开会话：kernel 读日志折叠；正确处理尾部撕裂；running 任务按 kernel §4.3 恢复重入；atMostOnce 未决 effect 进入 uncertain 路径；快照校验失败回退全量折叠。
+- Host 启动/打开会话：kernel 读 checkpoint/日志折叠；正确处理尾部撕裂；running 任务按 kernel §4.3 恢复重入；atMostOnce 未决 effect 进入 uncertain 路径；checkpoint 校验失败回退全量折叠。
 - 混沌钩子（测试）：环境变量 `THINKING_CHAOS_KILL_AT=<point>`，points：`before_commit`、`after_write_before_fsync`、`after_commit`、`mid_effect_after_intent`、`mid_step`。触发即 `_exit(137)`（模拟 kill -9）。
 
 ## 8. CLI（`thinking_cli`）

@@ -231,19 +231,19 @@ The conversation was just compacted; the project instructions below still apply 
 ### 2.11 `providers-opencode`（OpenCode Go/Zen 接线）
 
 - 已有 TS 模块（`extensions/providers/opencode/*`）作为网络/凭证/目录层；本扩展负责接线：
-  - **命令**（`invoke`）：`login`（emit `login{state:"form", providers}`）、`login_select {provider}`（`startDeviceLogin`）、`login_api_key {provider, apiKey}`（`saveApiCredential` + emit success + 刷新目录/用量）、`login_cancel`（`cancelLogin`）。事件经 `ctx.emit` 落 custom entry（`event:login` 等），TUI 的 `LoginViewModel` 消费。
-  - **模型目录**：`catalog.ts` 的缓存路径由 `apps` 配置改为写 `routes` 文档（或 `granted.write` 到会话目录缓存文件 `<sessionDir>/opencode-models-cache.json`；v0.1 保持 `granted` 文件路径以兼容已移植代码，路径 = sessionDir 下，Host 自动授予该文件 rw）。`refreshCatalogAndEmitModels` 用 `engine:granted`/`engine:net` 现成实现；`emit("models", …)` 落 `event:models`。
+  - **命令**（`invoke`）：`login`（emit `login{state:"form", providers}`）、`login_select {provider}`（`startDeviceLogin`）、`login_api_key {provider, apiKey}`（`saveApiCredential` + emit success + 刷新目录/用量）、`login_cancel`（`cancelLogin`）。事件经 `ctx.emit` 作为瞬态 Host 事件发出，TUI 的 `LoginViewModel` 消费。
+  - **模型目录**：`catalog.ts` 的缓存路径由 `apps` 配置改为写 `routes` 文档（或 `granted.write` 到会话目录缓存文件 `<sessionDir>/opencode-models-cache.json`；v0.1 保持 `granted` 文件路径以兼容已移植代码，路径 = sessionDir 下，Host 自动授予该文件 rw）。`refreshCatalogAndEmitModels` 用 `engine:granted`/`engine:net` 现成实现；`emit("models", …)` 作为瞬态 `models` 事件发出。
   - **路由鉴权**：`resolveRouteApiKey` / `routeWireOptions` 用于请求头构造；opencode route `auth:"bearer"`、`credential:"opencode-go"|"opencode"`、`sessionHeader:true`（`x-opencode-session: sha256(sessionPath).slice(0,32)`；新内核 sessionPath 取 `sessionId` 或会话目录路径，保持一致即可）；OAuth 凭证带 `orgId` 时附 `x-opencode-org-id: <metadata.orgID>`（OpenCode Go 推理缺该头返回 403 "Workspace selection is required"）。
   - **401 处理（`0ffd6649` #6）**：请求 401 → `ensureFresh(provider,{force:true})` 重试一次（同 body bytes）；仍 401 或刷新失败 → 标 `authExpired`，**不得降级到其它模型**（generation 终止该 run：`runFailure="model_error"` + emit `login{state:"expired", provider}`）；不影响正常 retryable 分类。
   - **Credential store**：`GrantedStore`（runtime provider）映射 `name="opencode"` → `~/.local/share/opencode/opencode.db`（或 env `OPENCODE_DB`/`THINKING_GRANTED_STORE=opencode=<path>`）；SQLite `credential` 表 schema（opencode v2）与 RMW 规则见旧 `auth_store.ts` 头注释（已在仓库中）。
-  - **用量**：`refreshGoUsageAndEmit` 逻辑与 URL/头部（Bearer + `x-opencode-org-id`）保留；`opencode_usage` 事件落 custom entry。
+  - **用量**：`refreshGoUsageAndEmit` 逻辑与 URL/头部（Bearer + `x-opencode-org-id`）保留；`opencode_usage` 作为瞬态事件发出。
   - **模型源**（可选，后续）：`~/.pi` Pi 模型目录（`pi-config`）可作为另一 provider 扩展，v0.1 不做。
 
 ### 2.12 `approvals`
 
 - `beforeTool` wrap：条件 `meta.accessMode=="sandbox"` 且工具 `readOnly!=true`（或工具 `requiresApproval`），且 `meta.approvalMode=="ask"`，并且 `approvals[digestKey]` 不存在 → 返回 `{sleep:{signalKey}}`；写 `live.pendingGate`/`live.tools[].status="waiting"` 由 `tool` 任务/kernel 完成，gate wrap 只返回 sleep；唤醒重跑时读 `approvals[digestKey]`（allow 继续 / deny → block）。`auto` 模式下只对 `requiresApproval` 工具放行并记 `approvals[key]={decision:"allow",by:"auto"}`；`sandbox` 的围栏由 runtime 强制（`fence_denied`）。
 - 审批决定到达：host 命令 `approval {session,key,decision}` → 写 `approvals` doc + signal `approval:<digest>` `{value:{decision}}`（同一 commit）。若 signal 已存在（重复点击）幂等返回 ok。
-- 视图：`live.pendingGate` 给 UI 画卡片；结算事件 `event:approval_resolved {key, decision}`（custom entry）。
+- 视图：`live.pendingGate` 给 UI 画卡片；结算事件 `approval_resolved {key, decision}`（瞬态 Host 事件）。
 
 ### 2.13 `todo`（专用工具 `todo_read` / `todo_write`，无虚拟路径）
 
@@ -297,4 +297,4 @@ PROJECT_INSTRUCTIONS_PREAMBLE_LINE = "Codebase and user instructions are shown b
 
 ## 5. 视图/扩展事件落盘约定
 
-`ctx.emit(type, payload)` → 追加 `custom` entry `{customType:"event:"+type, data:payload}`（同 commit），host 事件 `{type:"event", name:type, payload}`。已移植代码的事件名保留：`login`、`models`、`opencode_usage`、`doom_loop`、`compaction_disabled`、`retry_suppressed`、`approval_resolved`、`authExpired`（经 `event:*`）。
+`ctx.emit(type, payload)` 是**瞬态宿主事件**：不写 transcript entry，直接推入 Host 事件队列 `{type:"event", session, name:type, payload}`（TUI 经 `Host::poll` 消费）。已移植代码的事件名保留：`login`、`models`、`opencode_usage`、`doom_loop`、`compaction_disabled`、`retry_suppressed`、`approval_resolved`、`authExpired`。大 payload 不再永久堆积在会话转录/快照中。

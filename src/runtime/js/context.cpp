@@ -413,14 +413,7 @@ JSValue jsEmit(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     if (g_state == nullptr) return JS_UNDEFINED;
     const std::string type = argString(ctx, argc, argv, 0);
     const kernel::Json payload = argJson(ctx, argc, argv, 1);
-    const kernel::Json obj = kernel::objectOf(
-        {{"op", kernel::Json("entry")},
-         {"kind", kernel::Json("custom")},
-         {"body",
-          kernel::objectOf({{"customType", kernel::Json("event:" + type)}, {"data", payload}})}});
-    auto op = parseDraftOp(obj, g_state);
-    if (!op) return JS_ThrowTypeError(ctx, "invalid event draft");
-    g_state->draftOps.push_back(std::move(*op));
+    // UI/宿主事件是瞬态的，不写成不可变 transcript entry（避免大 payload 永久堆积）。
     if (g_state->hooks.onEvent) g_state->hooks.onEvent(type, payload);
     return JS_UNDEFINED;
 }

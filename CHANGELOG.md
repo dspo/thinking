@@ -2,6 +2,14 @@
 
 ## Unreleased — 2026-12-24
 
+- **存储膨胀治理（参照 pi-durable 语义，未发布直接替换格式）**：
+  - 移除 `MigratorRegistry`/迁移测试/fixture 与旧格式兼容逻辑；仅保留单一当前存储格式。
+  - 新增内容寻址 `blobs/<hash>`：大字符串/大容器透明外置为 `{"$blob","$size"}` 引用并去重；日志/快照/状态解码校验 hash，缺失 fail-closed；checkpoint 后按 snapshot 引用 GC 无效 blob。
+  - `doc` 写盘自动 diff 为 `doc_patch`（字段级增量），`fold` 直接应用；避免每次完整 75 KB `live` 文档进入日志。
+  - task-scoped effect journal：任务 `done`/`failed` 迁移退休该任务全部 `<taskId>:*` effect；活跃任务保留重放/uncertain 语义。
+  - `snap-*` checkpoint 保留最新 1 份；达到提交/字节阈值时写 snapshot+`base.json`、清理旧日志段与旧快照；`LogReader` 支持 baseSeq 跳过/清理旧段；只读仍零写入。
+  - `ctx.emit` UI 事件改为瞬态 Host 事件，不再写 `event:*` transcript custom entry；事件测试改为经 `Host::poll` 观测。
+  - 新增 `kernel_storage_optimization_test` 覆盖 blob 去重/GC、doc delta、effect 退休、checkpoint 日志回收；更新相关事件/快照回归与文档。
 - **修复大状态会话启动慢与发送后反应延迟**：
   - Host runtime 线程不再空闲每 10ms 全量泵（此前反复解码数 MB 日志/快照并占用命令锁）；改为提交唤醒 + 最近 `sleeping.until` 定时 + 50ms 低频指纹兜底，外部直接写入仍可被发现。
   - `SessionStore` 增加以文件 fingerprint（日志段/快照/header 的 size+mtime）校验的会话缓存：只读/重复打开（启动 `listSessions`+`openView`、pump peek、invoke 等）命中缓存时共享已加载状态；可写会话在提交后发布新状态；每次只读打开用前后指纹一致才入缓存，避免并发写入时旧状态绑定新指纹。可写打开命中缓存时复用已有提交/状态并跳过 10MB 日志重解析与 6MB 快照重解码。

@@ -1,2 +1,0 @@
-{"crc":"e520f7aecb7223cb","kind":"commit","ops":[{"name":"meta","op":"legacy_doc","value":{"title":"v0 fixture"}}],"seq":1,"ts":1700000000000}
-{"crc":"e0ceaedbc30e494f","kind":"commit","ops":[{"body":{"message":{"content":"hello from v0","role":"user"}},"kind":"user","op":"entry"}],"seq":2,"ts":1700000001000}

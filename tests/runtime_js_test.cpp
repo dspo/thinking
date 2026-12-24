@@ -195,6 +195,11 @@ static void testStepCtxAndOutcomeValidation() {
     JsStepCallbacks callbacks;
     bool effectCalled = false;
     bool ordinalPhaseSeen = false;
+    bool eventCalled = false;
+    callbacks.onEvent = [&eventCalled](const std::string &type, const Json &payload) {
+        eventCalled = type == "custom-event" && payload.find("x") != nullptr &&
+                      payload.find("x")->asInt() == 1;
+    };
     callbacks.effect = [&effectCalled](const std::string &kind, const Json &args,
                                        const std::string &cls) {
         (void)cls;
@@ -211,7 +216,7 @@ static void testStepCtxAndOutcomeValidation() {
     auto result = pool.runStep(request, callbacks);
     check(result.has_value() && effectCalled, "js.step.ctx_effect_and_drafts");
     if (result) {
-        check(result->draftOps.size() == 4, "js.step.draft_ops_count");
+        check(result->draftOps.size() == 3 && eventCalled, "js.step.draft_ops_count");
         check(result->logs.size() == 1 && result->logs[0].find("msg")->asString() == "hello",
               "js.step.logs");
         check(result->outcome.find("result")->find("r")->find("ok")->asBool(),

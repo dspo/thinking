@@ -8,13 +8,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "kernel/common/io.h"
 #include "kernel/log/lock.h"
-#include "kernel/log/migrator.h"
 #include "kernel/log/reader.h"
 #include "kernel/state/fold.h"
 
@@ -62,8 +62,9 @@ struct LoadedState {
 };
 
 std::expected<LoadedState, Error> loadState(std::string_view sessionDir, const LogHeader &header,
-                                            const std::vector<LogCommit> &commits) {
-    const std::uint64_t tailSeq = commits.empty() ? 0 : commits.back().seq;
+                                            const std::vector<LogCommit> &commits,
+                                            std::uint64_t baseSeq) {
+    const std::uint64_t tailSeq = commits.empty() ? baseSeq : commits.back().seq;
     auto snapshotSeqs = listSnapshotSeqs(sessionDir);
     std::ranges::reverse(snapshotSeqs);
     LoadedState loaded;
@@ -105,7 +106,8 @@ std::expected<bool, Error> maybeWriteSnapshot(std::string_view sessionDir, const
                                               const SessionState &state,
                                               std::uint64_t latestValidSnapshotSeq,
                                               bool validSnapshotAtStateSeq,
-                                              const SnapshotConfig &config) {
+                                              const SnapshotConfig &config,
+                                              std::set<std::string> *referencedBlobs) {
     if (state.seq == 0 || validSnapshotAtStateSeq) {
         cleanupSnapshots(sessionDir, config.keep);
         return false;
@@ -114,18 +116,44 @@ std::expected<bool, Error> maybeWriteSnapshot(std::string_view sessionDir, const
                              (latestValidSnapshotSeq == 0
                                   ? state.seq >= config.intervalCommits
                                   : state.seq >= latestValidSnapshotSeq + config.intervalCommits);
-    // bytesThreshold 用于没有有效快照时的首次建底；已有快照后由 intervalCommits
-    // 控制刷新，避免大日志在每次 openWritable 都重写整份快照。
-    const bool bytesDue = config.bytesThreshold > 0 && latestValidSnapshotSeq == 0 &&
-                          totalLogBytes(sessionDir) >= config.bytesThreshold;
+    // checkpoint 之后旧日志已回收，bytesThreshold 衡量当前活跃日志大小。
+    const bool bytesDue =
+        config.bytesThreshold > 0 && totalLogBytes(sessionDir) >= config.bytesThreshold;
     bool written = false;
     if (intervalDue || bytesDue) {
-        auto write = writeSnapshotFile(sessionDir, header, state);
+        auto write = writeSnapshotFile(sessionDir, header, state, referencedBlobs);
         if (!write) return std::unexpected(write.error());
         written = true;
     }
     cleanupSnapshots(sessionDir, config.keep);
     return written;
+}
+
+std::expected<void, Error> compactLogsAfterCheckpoint(
+    std::string_view sessionDir, LogWriter &writer, std::uint64_t baseSeq,
+    const std::set<std::string> *referencedBlobs) {
+    auto base = writeBaseSeq(sessionDir, baseSeq);
+    if (!base) return std::unexpected(base.error());
+    auto reset = writer.resetForBase(baseSeq);
+    if (!reset) return std::unexpected(reset.error());
+    if (referencedBlobs != nullptr) {
+        const BlobStore reader(std::string(sessionDir), false);
+        std::set<std::string> keep = *referencedBlobs;
+        // 配置保留多份 snapshot 时，旧 snapshot 可能引用当前状态已不用的 blob；GC 需保留其引用。
+        for (const std::uint64_t seq : listSnapshotSeqs(sessionDir)) {
+            auto text =
+                readWholeFile((std::filesystem::path(sessionDir) / snapshotFileName(seq)).string());
+            if (!text) continue;
+            auto parsed = parseJson(*text);
+            const Json *stateWire = parsed ? parsed->find("state") : nullptr;
+            if (stateWire == nullptr) continue;
+            const auto refs = reader.collectRefs(*stateWire);
+            keep.insert(refs.begin(), refs.end());
+        }
+        auto gc = BlobStore(std::string(sessionDir), true).garbageCollect(keep);
+        if (!gc) return std::unexpected(gc.error());
+    }
+    return {};
 }
 
 bool validSessionId(std::string_view sessionId) {
@@ -141,7 +169,7 @@ std::optional<SessionFingerprint> fingerprintSessionDir(std::string_view session
     if (ec) return std::nullopt;
     for (const auto &entry : it) {
         const std::string name = entry.path().filename().string();
-        const bool relevant = name == "header.json" ||
+        const bool relevant = name == "header.json" || name == "base.json" ||
                               (name.starts_with("log-") && name.ends_with(".seg")) ||
                               (name.starts_with("snap-") && name.ends_with(".snap"));
         if (!relevant) continue;
@@ -233,14 +261,12 @@ std::expected<CommitInfo, Error> Session::commit(std::vector<Op> ops, CommitOpti
 std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir, LogConfig config) {
     auto reader = LogReader::openReadOnly(sessionDir, config);
     if (!reader) return std::unexpected(reader.error());
-    auto migrated = MigratorRegistry::instance().migrate(reader->header(), reader->commits());
-    if (!migrated) return std::unexpected(migrated.error());
-    auto loaded = loadState(sessionDir, migrated->header, migrated->commits);
+    auto loaded = loadState(sessionDir, reader->header(), reader->commits(), reader->baseSeq());
     if (!loaded) return std::unexpected(loaded.error());
     Session session;
     session.m_sessionDir = std::string(sessionDir);
-    session.m_header = migrated->header;
-    session.m_commits = std::make_shared<std::vector<LogCommit>>(std::move(migrated->commits));
+    session.m_header = reader->header();
+    session.m_commits = std::make_shared<std::vector<LogCommit>>(reader->commits());
     session.m_usedSnapshot = loaded->usedSnapshot;
     session.m_snapshotSeq = loaded->snapshotSeq;
     session.m_latestValidSnapshotSeq = loaded->latestValidSnapshotSeq;
@@ -255,23 +281,29 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
                                                     SnapshotConfig snapshotConfig) {
     auto writer = LogWriter::open(sessionDir, config);
     if (!writer) return std::unexpected(writer.error());
-    auto migrated =
-        MigratorRegistry::instance().migrate((*writer)->header(), (*writer)->existingCommits());
-    if (!migrated) return std::unexpected(migrated.error());
-    const LogHeader header = migrated->header;
-    auto loaded = loadState(sessionDir, header, migrated->commits);
+    const LogHeader header = (*writer)->header();
+    auto loaded = loadState(sessionDir, header, (*writer)->existingCommits(), (*writer)->baseSeq());
     if (!loaded) return std::unexpected(loaded.error());
     const std::uint64_t stateSeq = loaded->state.seq;
+    std::set<std::string> referencedBlobs;
     auto snap =
         maybeWriteSnapshot(sessionDir, header, loaded->state, loaded->latestValidSnapshotSeq,
-                           loaded->validSnapshotAtStateSeq, snapshotConfig);
+                           loaded->validSnapshotAtStateSeq, snapshotConfig, &referencedBlobs);
     if (!snap) return std::unexpected(snap.error());
     const bool wroteSnapshot = *snap;
+    auto commits = std::make_shared<std::vector<LogCommit>>((*writer)->existingCommits());
+    const bool recoverBase =
+        loaded->usedSnapshot && loaded->validSnapshotAtStateSeq && (*writer)->baseSeq() < stateSeq;
+    if (wroteSnapshot || recoverBase) {
+        auto compact = compactLogsAfterCheckpoint(sessionDir, **writer, stateSeq,
+                                                  wroteSnapshot ? &referencedBlobs : nullptr);
+        if (!compact) return std::unexpected(compact.error());
+    }
 
     Session session;
     session.m_sessionDir = std::string(sessionDir);
     session.m_header = header;
-    session.m_commits = std::make_shared<std::vector<LogCommit>>(std::move(migrated->commits));
+    session.m_commits = std::move(commits);
     session.m_usedSnapshot = loaded->usedSnapshot || wroteSnapshot;
     session.m_snapshotSeq =
         wroteSnapshot ? std::optional<std::uint64_t>(stateSeq) : loaded->snapshotSeq;
@@ -382,7 +414,7 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
     }
     const std::string dir = sessionPath(sessionId);
     auto diskHeader = readHeader(dir);
-    if (diskHeader && diskHeader->format == MigratorRegistry::kCurrentFormat) {
+    if (diskHeader && diskHeader->format == kLogFormat) {
         auto lock = WriteLock::acquire(dir);
         if (!lock) return std::unexpected(lock.error());
         auto fingerprint = fingerprintSessionDir(dir);
@@ -398,23 +430,37 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
             }
             if (cached) {
                 const std::uint64_t stateSeq = cached->state->seq;
-                auto snap = maybeWriteSnapshot(dir, *diskHeader, *cached->state,
-                                               cached->latestValidSnapshotSeq,
-                                               cached->validSnapshotAtStateSeq, snapshotConfig);
+                std::set<std::string> referencedBlobs;
+                auto snap = maybeWriteSnapshot(
+                    dir, *diskHeader, *cached->state, cached->latestValidSnapshotSeq,
+                    cached->validSnapshotAtStateSeq, snapshotConfig, &referencedBlobs);
                 if (!snap) return std::unexpected(snap.error());
                 const bool wroteSnapshot = *snap;
                 const std::uint64_t segmentIndex = maxLogSegment(*fingerprint);
+                auto base = readBaseSeq(dir);
+                if (!base) return std::unexpected(base.error());
 
                 auto writer = std::make_unique<LogWriter>();
                 writer->m_config = config;
                 writer->m_sessionDir = dir;
+                writer->m_blobs = BlobStore(dir, true);
                 writer->m_header = *diskHeader;
                 writer->m_existing = cached->commits;
                 writer->m_lock = std::move(*lock);
+                writer->m_baseSeq = base->value_or(0);
                 writer->m_segmentIndex = segmentIndex == 0 ? 1 : segmentIndex;
                 writer->m_truncated = cached->truncated;
-                auto segment = writer->openSegment(writer->m_segmentIndex);
-                if (!segment) return std::unexpected(segment.error());
+                const bool recoverBase = cached->usedSnapshot && cached->validSnapshotAtStateSeq &&
+                                         writer->m_baseSeq < stateSeq;
+                if (wroteSnapshot || recoverBase) {
+                    auto compact = compactLogsAfterCheckpoint(
+                        dir, *writer, stateSeq, wroteSnapshot ? &referencedBlobs : nullptr);
+                    if (!compact) return std::unexpected(compact.error());
+                    writer->m_truncated = false;
+                } else {
+                    auto segment = writer->openSegment(writer->m_segmentIndex);
+                    if (!segment) return std::unexpected(segment.error());
+                }
 
                 Session session;
                 session.m_sessionDir = dir;

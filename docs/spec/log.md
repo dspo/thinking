@@ -1,4 +1,4 @@
-# 日志与提交规范（format v1）
+# 日志与存储规范（单格式）
 
 实现位置：`src/kernel/log/`、`src/kernel/state/`、`src/kernel/commit/`。对应 plan S1。
 
@@ -11,8 +11,9 @@
   header.json          # {"format":1,"sessionId":"<uuidv7>","createdAt":<ms>}
   write.lock           # 仅可写打开期间 flock(LOCK_EX)；只读打开不碰
   log-000001.seg       # 段文件，行式 UTF-8 JSON（见 §2）
-  log-000002.seg
-  snap-<seq>.snap      # 快照（见 §5）
+  base.json            # checkpoint 基线标记 {"seq":<seq>}（见 §5）
+  snap-<seq>.snap      # checkpoint/快照（单份，见 §5）
+  blobs/<hash>         # 内容寻址大值 blob（见 §2.1）
 ```
 
 - `header.json` 用 `writeAtomic`（同目录临时文件 + fsync + rename）写入；`format` 是日志记录编码版本（当前 1）。
@@ -34,6 +35,13 @@
   - **中间损坏**（无效行之后还有非空数据）：可写打开失败 `log_corrupt{seq?}`；只读打开在首个无效行停止（不猜测后续）。
   - 空行非法；非 `kind:"commit"` 的行非法（快照在单独文件）。
 
+### 2.1 大值 blob 与日志/快照编码
+
+- `BlobStore` 对大于阈值的字符串（`kBlobStringThreshold = 1024`）以及序列化后超过 `kBlobContainerThreshold = 4096` 的容器，写入 `blobs/<xxh3_hex>`（canonical JSON），日志/快照的 wire 值只保留 `{"$blob":"<16hex>","$size":<n>}` 引用。
+- 原对象若包含保留键 `$blob`/`$size` 会整体外置，避免引用结构碰撞；blob 按内容寻址自动去重，重复模型目录/文件读取/事件 payload 只存一份。
+- CRC 对 wire ops（含引用）计算；读取/折叠前解析引用并校验 blob hash/size，缺失或 hash 不匹配返回 `blob_missing` / `blob_corrupt`（fail-closed）。只读打开绝不创建 blob。
+- checkpoint 成功后按 snapshot 引用集合 GC 未被引用的 blob。
+
 ## 3. 提交（Commit）与 op 词汇
 
 一个提交是 ops 列表，校验通过后原子生效。通用校验：未知 op `kind` → `unsupported_op`；未知字段忽略；枚举值非法 → `invalid_op`；所有数字必须整数。
@@ -48,14 +56,16 @@
 - id 派生 `e-<seq>-<i>`（i 为本 commit 内 entry op 的 0 起序号）。
 - entry 不可变；`body` 形状见 `kernel.md` §2。
 
-### 3.2 `doc`
+### 3.2 `doc` / `doc_patch`
 
 ```json
 {"op":"doc","name":"meta","v":1,"value":{...}}
+{"op":"doc_patch","name":"live","v":1,"patch":{"d":{"status":{"r":"idle"}}}}
 ```
 
-- 整体替换（latest-wins）；读取按最新 `doc` op 折叠。`v` 必须等于该 name 当前已知版本（内核核心文档 v1，见 kernel.md §3）；未知 v → `doc_version_unsupported`。
-- 扩展私有文档 `x.<ext>.<name>` 同样整体替换，由扩展负责内容形状。
+- `doc` 为整值替换（latest-wins）；`v` 必须等于该 name 当前已知版本（内核核心文档 v1，见 kernel.md §3）；未知 v → `doc_version_unsupported`。
+- 写入磁盘时，Builder 对已有文档自动把更新编码为 `doc_patch` 差分（`{"r":新值}` 替换，`{"d":{key:子差分},"x":[删除key]}` 对象字段增量，`{}` 无变化）；`fold` 按当前文档值应用差分，文档状态始终为当前值，不保留完整旧版本历史。
+- 扩展私有文档 `x.<ext>.<name>` 同样适用，由扩展负责内容形状。
 
 ### 3.3 `task`
 
@@ -77,7 +87,7 @@
 
 校验失败（前置状态不符/未知 type/字段缺失）→ `invalid_task_op`，整条 commit 拒绝。
 
-### 3.4 `effect`
+### 3.4 `effect`（task-scoped journal）
 
 ```json
 {"op":"effect","phase":"intent","key":"t-3-0:run:0","class":"atMostOnce","kind":"process.exec","args":{...}}
@@ -86,8 +96,9 @@
 ```
 
 - `class ∈ pure|idempotent|atMostOnce`；`intent` 必须在首调用前提交（仅 `atMostOnce` 强制；`pure/idempotent` 可省 intent，但实现可统一写 intent 以便审计）。
-- `result` 只能对应已有 intent，或 class 为 pure/idempotent 的任意 key（同 key 重复 result → 忽略？拒绝：`duplicate_effect_result`）。
+- `result` 只能对应已有 intent，或 class 为 pure/idempotent 的任意 key（同 key 重复 result 拒绝：`duplicate_effect_result`）。
 - `uncertain:true` 仅由内核在恢复时推导或显式记录；见 kernel.md §5。
+- effect journal 是 task 作用域的：任务进入 `done`/`failed` 后，内核在该迁移的同一折叠过程中删除所有 `<taskId>:*` effect 记录；终态任务无需重放，结果已由 transcript entry/task outcome 承载。
 
 ### 3.5 `signal`
 
@@ -127,25 +138,24 @@ class SessionWriter {                                 // 单写者；线程安�
 - 并发调用按到达序串行；group commit 合并 fsync（默认最多等 5ms 或队列空即刷）。
 - 注入崩溃点（编译期/环境变量 `THINKING_CHAOS_KILL_AT`）见 testing.md。
 
-## 5. 快照（snap）
+## 5. Checkpoint（快照）与日志回收
 
-`snap-<seq>.snap` 单文件 canonical JSON：
+`snap-<seq>.snap` 单文件 canonical JSON（checkpoint 基线，默认只保留最新一份）：
 
 ```json
 {"kind":"snapshot","v":1,"format":1,"sessionId":"...","seq":7,"stateHash":"<16hex>","state":{...展开的 SessionState...}}
 ```
 
-- `state` 含：`seq`、`entries`（id→entry + 插入序）、`head`、`docs`(name→{v,value})、`tasks`(id→TaskRecord)、`effects`(key→EffectRecord)、`signals`(key→SignalRecord)、`recipes`(id→Recipe)、`counters`。
-- `seq` 为最后一个包含的提交；`stateHash = xxh3_64(canonical(state))`。
-- 写快照时机（D12 实现自定，起步策略）：每 256 个提交写一次；无有效快照且日志累计 ≥8 MiB 时先建底一次（已有快照后不再按日志总字节重复重写，避免大日志下每个新提交都会重写数 MiB 快照）；写后保留最新 2 份，旧的在**可写打开**时清理；只读打开绝不删除/写入。
-- 打开算法：列 `snap-*.snap`，按 seq 降序找第一个校验（JSON、`stateHash`、`seq` ≤ 日志尾 seq）通过的；从该快照起折叠其后的 commit 行；若无有效快照则从头折叠全部段。日志尾 seq < 快照 seq 时忽略该快照。
+- `state` 按 blob-ref 编码（大值外置），解码后校验 `stateHash = xxh3_64(canonical(resolvedState))`；`seq` 为 checkpoint 基线提交；`state` 不包含已退休的终态 task effect。
+- 写 checkpoint 时机：当前活跃日志达到 `intervalCommits`（默认 256）或 `bytesThreshold`（默认 8 MiB）时；写 `snap-<seq>.snap` 并 fsync，随后写 `base.json {"seq":<seq>}`，再删除旧 `log-*.seg`（回收所有 ≤baseSeq 的提交）并 GC 未引用 blob。崩溃安全顺序保证：base marker 前旧日志仍在；base 后旧日志被跳过/清理。
+- 打开算法：`LogReader` 读取 `base.json` 的 `baseSeq`（缺省 0）；日志中 `seq ≤ baseSeq` 的行视为旧日志跳过，保留的提交必须从 `baseSeq+1` 连续。`loadState` 以日志尾（无保留日志时为 baseSeq）为 tail，选择校验通过的 `snap-*` 并从该快照折叠保留尾部提交；无有效快照则从头折叠保留日志。只读打开不清理/不写盘。
 
-## 6. 打开模式与迁移
+## 6. 打开模式
 
-- `openReadOnly(sessionId)`：只取 `write.lock` 之外的一切只读；不截断、不写快照、不清理；迁移只在内存进行；不执行任务、不启动运行时。
-- `openWritable(sessionId)`：获取 `write.lock`（flock 非阻塞失败 → `session_busy`）；处理尾部撕裂截断；加载/校验快照；允许写。
-- `format` 升级：`header.format` 为记录编码版本；未来版本变更实现 `Migrator` 链（`format N → N+1`，纯函数作用于内存中的 records/state），只读打开只在内存升到当前版本；可写打开可在迁移后写一份新快照（旧段保留，不原地改写）。当前 v1 无迁移；必须提供「打开旧 fixture」的测试入口（fixture 目录 `tests/fixtures/logfmt/`）。
-- 所有打开失败返回 `Error{code,message}`，code 列表：`not_found`、`session_busy`、`log_corrupt`、`unsupported_op`、`invalid_op`、`doc_version_unsupported`、`snapshot_mismatch`、`io_error`。
+- `openReadOnly(sessionId)`：只读；不截断、不写 checkpoint、不清理、不创建 blob/write.lock；不执行任务、不启动运行时。
+- `openWritable(sessionId)`：获取 `write.lock`（失败 `session_busy`）；处理尾部撕裂截断；加载/校验 checkpoint 与尾部日志；达到阈值时写新 checkpoint 并回收旧日志与无效 blob。
+- 本项目尚未发布：**只有当前单一存储格式**，不设计旧格式解码、迁移器或兼容分支；未知/非法格式字段直接 fail-closed。
+- 错误码：`not_found`、`session_busy`、`log_corrupt`、`unsupported_op`、`invalid_op`、`doc_version_unsupported`、`snapshot_mismatch`、`blob_missing`、`blob_corrupt`、`io_error`。
 
 ## 7. 状态哈希与折叠确定性
 

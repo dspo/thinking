@@ -282,6 +282,20 @@ std::expected<Op, Error> parseOp(const Json &json) {
         result.value = *value;
         return Op{std::move(result)};
     }
+    if (*opName == "doc_patch") {
+        auto name = requireString(json, "name");
+        const Json *version = json.find("v");
+        const Json *patch = json.find("patch");
+        if (!name || !version || !version->isInt() || version->asInt() < 1 || !patch ||
+            !patch->isObject()) {
+            return std::unexpected(Error{"invalid_op", "doc_patch fields invalid"});
+        }
+        DocPatchOp result;
+        result.name = *name;
+        result.v = static_cast<int>(version->asInt());
+        result.patch = *patch;
+        return Op{std::move(result)};
+    }
     if (*opName == "task") {
         auto type = requireString(json, "type", "invalid_task_op");
         auto id = requireString(json, "id", "invalid_task_op");
@@ -457,6 +471,80 @@ std::expected<Op, Error> parseOp(const Json &json) {
     return std::unexpected(Error{"unsupported_op", "unknown op " + *opName});
 }
 
+namespace {
+
+Json makeReplacePatch(const Json &value) { return objectOf({{"r", value}}); }
+
+}  // namespace
+
+Json diffDocPatch(const Json &oldValue, const Json &newValue) {
+    if (oldValue == newValue) return Json::object();
+    if (!oldValue.isObject() || !newValue.isObject()) {
+        return makeReplacePatch(newValue);
+    }
+    Json::Array removed;
+    for (const auto &[key, value] : oldValue.asObject()) {
+        (void)value;
+        if (!newValue.asObject().contains(key)) removed.emplace_back(key);
+    }
+    Json::Object changed;
+    for (const auto &[key, value] : newValue.asObject()) {
+        const auto oldIt = oldValue.asObject().find(key);
+        if (oldIt == oldValue.asObject().end()) {
+            changed.emplace(key, makeReplacePatch(value));
+            continue;
+        }
+        if (oldIt->second == value) continue;
+        Json child = diffDocPatch(oldIt->second, value);
+        if (child.isObject() && child.asObject().empty()) continue;
+        changed.emplace(key, std::move(child));
+    }
+    Json::Object patch;
+    if (!removed.empty()) patch.emplace("x", Json(std::move(removed)));
+    if (!changed.empty()) patch.emplace("d", Json(std::move(changed)));
+    return Json(std::move(patch));
+}
+
+std::expected<Json, Error> applyDocPatch(const Json &oldValue, const Json &patch) {
+    if (!patch.isObject()) return std::unexpected(Error{"invalid_op", "doc patch not object"});
+    if (const Json *replace = patch.find("r"); replace != nullptr && patch.asObject().size() == 1) {
+        return *replace;
+    }
+    if (!oldValue.isObject()) {
+        return std::unexpected(Error{"invalid_op", "doc patch target not object"});
+    }
+    Json::Object result = oldValue.asObject();
+    if (const Json *removed = patch.find("x"); removed != nullptr) {
+        if (!removed->isArray()) {
+            return std::unexpected(Error{"invalid_op", "doc patch remove list invalid"});
+        }
+        for (const auto &item : removed->asArray()) {
+            if (!item.isString()) {
+                return std::unexpected(Error{"invalid_op", "doc patch remove key invalid"});
+            }
+            result.erase(item.asString());
+        }
+    }
+    if (const Json *changed = patch.find("d"); changed != nullptr) {
+        if (!changed->isObject()) {
+            return std::unexpected(Error{"invalid_op", "doc patch delta invalid"});
+        }
+        for (const auto &[key, child] : changed->asObject()) {
+            const auto oldIt = result.find(key);
+            const Json oldChild = oldIt == result.end() ? Json() : oldIt->second;
+            auto applied = applyDocPatch(oldChild, child);
+            if (!applied) return std::unexpected(applied.error());
+            result.insert_or_assign(key, std::move(*applied));
+        }
+    }
+    for (const auto &[key, value] : patch.asObject()) {
+        (void)value;
+        if (key != "x" && key != "d") {
+            return std::unexpected(Error{"invalid_op", "doc patch unknown field"});
+        }
+    }
+    return Json(std::move(result));
+}
 std::expected<std::vector<Op>, Error> parseOps(const Json &array) {
     if (!array.isArray()) return std::unexpected(Error{"invalid_op", "ops must be array"});
     std::vector<Op> ops;
@@ -483,6 +571,11 @@ Json opToJson(const Op &op) {
                                  {"name", Json(value.name)},
                                  {"v", Json(value.v)},
                                  {"value", value.value}});
+            } else if constexpr (std::is_same_v<T, DocPatchOp>) {
+                return objectOf({{"op", Json("doc_patch")},
+                                 {"name", Json(value.name)},
+                                 {"v", Json(value.v)},
+                                 {"patch", value.patch}});
             } else if constexpr (std::is_same_v<T, TaskOp>) {
                 Json::Object obj{
                     {"op", Json("task")}, {"type", Json(value.type)}, {"id", Json(value.id)}};

@@ -33,6 +33,7 @@ using thinking::kernel::objectOf;
 using thinking::kernel::Op;
 
 static int g_fail = 0;
+static std::vector<Json> gObservedEvents;
 static void check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
@@ -363,6 +364,15 @@ static bool pollLiveIdle(Host &host, std::chrono::milliseconds timeout) {
         auto events = host.poll(128, 20);
         if (!events) return false;
         for (const auto &event : *events) {
+            if (event.find("type") != nullptr && event.find("type")->asString() == "event" &&
+                event.find("name") != nullptr) {
+                gObservedEvents.push_back(
+                    objectOf({{"name", *event.find("name")},
+                              {"payload", event.find("payload") != nullptr ? *event.find("payload")
+                                                                           : Json(nullptr)}}));
+            }
+        }
+        for (const auto &event : *events) {
             if (event.find("type") == nullptr || event.find("type")->asString() != "view.commit") {
                 continue;
             }
@@ -421,15 +431,14 @@ static bool hasTaskError(const thinking::kernel::SessionState &state, const std:
     });
 }
 
-static bool hasCustomEvent(const thinking::kernel::SessionState &state, const std::string &type,
-                           const std::string &field, const std::string &value) {
-    const auto customs = entriesByKind(state, "custom");
-    return std::ranges::any_of(customs, [&type, &field, &value](const Json &entry) {
-        if (entry.find("customType") == nullptr ||
-            entry.find("customType")->asString() != "event:" + type) {
+static bool hasObservedEvent(const std::string &type, const std::string &field,
+                             const std::string &value) {
+    return std::ranges::any_of(gObservedEvents, [&](const Json &event) {
+        if (event.find("name") == nullptr || !event.find("name")->isString() ||
+            event.find("name")->asString() != type) {
             return false;
         }
-        const Json *data = entry.find("data");
+        const Json *data = event.find("payload");
         return data != nullptr && data->isObject() && data->find(field) != nullptr &&
                data->find(field)->isString() && data->find(field)->asString() == value;
     });
@@ -448,6 +457,7 @@ static std::string runOne(const std::string &tag, MockSseServer &server, const s
     writeConfig(root, sessionId, server.url(path), provider);
     auto host = makeHost(root);
     if (!host) return "";
+    gObservedEvents.clear();
     check(host->submit(CommandEnvelope{2, "openView", objectOf({{"session", Json(sessionId)}})})
               .has_value(),
           (tag + ".open_view").c_str());
@@ -523,7 +533,7 @@ int main() {
             const auto &state = ro->state();
             check(hasTaskError(state, "generation", "STREAMED_OUTPUT_NOT_RETRIED"),
                   "resilience.streamed.error_prefix");
-            check(hasCustomEvent(state, "retry_suppressed", "reason", "streamed_output"),
+            check(hasObservedEvent("retry_suppressed", "reason", "streamed_output"),
                   "resilience.streamed.retry_suppressed_event");
             check(entriesByKind(state, "assistant").empty(),
                   "resilience.streamed.partial_not_persisted");
@@ -584,7 +594,7 @@ int main() {
             const auto &state = ro->state();
             check(lastAssistantText(state) == "after refresh",
                   "resilience.auth.assistant_after_refresh");
-            check(!hasCustomEvent(state, "login", "state", "expired"),
+            check(!hasObservedEvent("login", "state", "expired"),
                   "resilience.auth.no_expired_event_on_success");
         }
     }
@@ -597,7 +607,7 @@ int main() {
         if (ro) {
             const auto &state = ro->state();
             check(entriesByKind(state, "assistant").empty(), "resilience.authfail.no_assistant");
-            check(hasCustomEvent(state, "login", "state", "expired"),
+            check(hasObservedEvent("login", "state", "expired"),
                   "resilience.authfail.login_expired_event");
             const Json live = docOf(state, "live");
             check(live.isObject() && live.find("runFailure")->asString() == "model_error",

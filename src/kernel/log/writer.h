@@ -38,8 +38,13 @@ public:
     [[nodiscard]] const LogHeader &header() const { return m_header; }
     [[nodiscard]] const std::vector<LogCommit> &existingCommits() const { return *m_existing; }
     [[nodiscard]] std::uint64_t lastSeq() const;
+    [[nodiscard]] std::uint64_t baseSeq() const { return m_baseSeq; }
+    // checkpoint 在 tail 落盘后调用：清空旧日志段并从 baseSeq+1 继续追加。
+    [[nodiscard]] std::expected<void, Error> resetForBase(std::uint64_t baseSeq);
     [[nodiscard]] std::uint64_t currentSegmentIndex() const { return m_segmentIndex; }
     [[nodiscard]] bool wasTruncated() const { return m_truncated; }
+    [[nodiscard]] const BlobStore *blobs() const { return &m_blobs; }
+    BlobStore &mutableBlobs() { return m_blobs; }
 
 private:
     friend class SessionStore;
@@ -67,6 +72,8 @@ private:
     int m_fd = -1;
     bool m_closed = false;
     bool m_truncated = false;
+    std::uint64_t m_baseSeq = 0;
+    BlobStore m_blobs;
 
     std::mutex m_mutex;
     std::condition_variable m_cv;

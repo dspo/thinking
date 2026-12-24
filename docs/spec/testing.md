@@ -27,15 +27,15 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 | I4 | 字节相等 | `recipe_bytes_test`：mock wire 下构造多轮场景（工具增删/system 变更/compaction/retry/steering/resume/fork/模型切换），每次请求校验 `render(projection, recipe)` 的 `bodyHash == recipe.bodyHash` | 零 mismatch；同 log 重算一致 |
 | I5 | 无隐藏状态 | `step_isolation_test`：同一任务连续两次 step 后检查 QuickJS 全局/模块缓存被丢弃（新 context；计数 `JS_FreeRuntime` 后 gc 断言）；随机杀 context 重跑 | 无跨 step JS 状态依赖；无泄漏 |
 | I6 | 只读纯净 | `readonly_purity_test`：对 fixture 会话做 `openReadOnly` + `openView` + `export`，比较目录内文件列表/mtime/内容 hash 前后 | 完全不变（含不新建快照/不截断） |
-| I7 | 数据即迁移 | `migration_test`：`tests/fixtures/logfmt/v0/…` 打开→内存迁移→折叠断言；未知版本/未知 op fail-closed | 通过/拒绝符合预期 |
+| I7 | 未发布单格式 | `kernel_storage_optimization_test`：blob 去重/GC、doc delta、task effect 退休、checkpoint 回收旧日志 | 通过；不保留旧格式迁移/兼容测试 |
 
 ## 3. 混沌/确定性测试基础设施
 
 - `tests/support/chaos.ts` / C++ `Chaos`：子进程运行被测 CLI/测试二进制，注入 `THINKING_CHAOS_KILL_AT=<point>`（points 见 `runtime.md` §7），父进程收集退出码并重开验证；循环 N 次（默认 50）随机点。
 - 假时钟：HostOptions `clock` 可注入；`THINKING_VIRTUAL_TIME=1` 使 `ctx.sleep` 不真实等待只推进（测试模式）。真实定时器时序/取消/abort 由 `runtime_js_test` 的 `js.timer.*` 覆盖；流式请求进行中 `submit(steer/abort)` 立即返回由 `runtime_inbox_test` 的 `inbox.concurrent_*` 覆盖。
 - mock 服务：Bun `Bun.serve` 或 Python `http.server` 提供 mock console/models/usage/Anthropic SSE/OpenAI SSE（参考已移植 opencode 测试的 handler 写法）。
-- fixture 会话：`tests/fixtures/sessions/`（日志/v1 小会话、带 compaction/context_edit、带 waiting task/uncertain effect）；
-  `tests/fixtures/logfmt/`（迁移用）。
+- fixture 会话：`tests/fixtures/sessions/`（当前日志格式小会话、带 compaction/context_edit、带 waiting task/uncertain effect）。
+- 存储优化回归：`tests/kernel_storage_optimization_test.cpp`（大值 blob 去重/解析/GC、日志 doc_patch 编码、task-scoped effect 退休、checkpoint 后旧日志回收）。
 
 ## 4. 各阶段验收清单
 
@@ -45,7 +45,6 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - [x] `fold_test`：逐 op 折叠、CAS 校验、未知 op/版本 fail-closed。
 - [x] `snapshot_test`：快照写/校验/选择最新有效/stateHash 不符回退全量；只读不清理旧快照。
 - [x] `readonly_test`（I6）。
-- [x] `migration_test`（I7 骨架）。
 - 退出：`ctest` 含以上全绿；`thinking_kernel` 无 QuickJS/libuv 依赖（link 检查）。
 
 ### S2（Task · Signal · Effect · Recipe · View）
@@ -100,7 +99,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 tests/
   kernel_*_test.cpp            # C++ 单测（ctest，命名 <area>_<what>_test）
   runtime_*_test.cpp / .py     # 运行时/CLI/混沌（Python 驱动可，用 tests/_bin.py 定位 CLI）
-  fixtures/{sessions,logfmt,mock}/
+  fixtures/{sessions,mock}/
   support/engine/*.ts          # Bun 垫片（已存在）
   opencode/*.test.ts           # Bun 单测（已存在）
   tui_prototype_test.cpp       # TUI --demo UI（RTXUI TimelineScreen 键盘/鼠标/流式/审批/弹层）
