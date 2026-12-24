@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { createElement } from "react";
 import { render } from "ink";
 import { CapiClient, findThinkingLibrary } from "./ffi.ts";
+import { acquireTuiInstanceLock } from "./instance_lock.ts";
 import { App } from "./views/App.tsx";
 
 export interface TuiCliOptions {
@@ -58,20 +59,35 @@ export async function runTui(options: TuiCliOptions): Promise<void> {
   if (libPath === null) {
     throw new Error("libthinking_c not found; build project or set --lib / THINKING_LIB");
   }
-  const client = new CapiClient({ sessionsRoot: options.sessionsRoot }, libPath);
-  const instance = render(
-    createElement(App, {
-      client,
-      cwd: options.cwd,
-      model: options.model,
-      provider: options.provider,
-      pollMs: options.pollMs,
-    }),
-  );
+  // 同一 sessionsRoot 只允许一个 TUI Host：否则多个进程会争抢同一批会话任务/事件。
+  const lock = acquireTuiInstanceLock(options.sessionsRoot);
+  const releaseOnExit = (): void => lock.release();
+  process.once("exit", releaseOnExit);
+  process.once("SIGINT", () => {
+    lock.release();
+    process.exit(130);
+  });
+  process.once("SIGTERM", () => {
+    lock.release();
+    process.exit(143);
+  });
+  let client: CapiClient | null = null;
   try {
+    client = new CapiClient({ sessionsRoot: options.sessionsRoot }, libPath);
+    const instance = render(
+      createElement(App, {
+        client,
+        cwd: options.cwd,
+        model: options.model,
+        provider: options.provider,
+        pollMs: options.pollMs,
+      }),
+    );
     await instance.waitUntilExit();
   } finally {
-    client.close();
+    client?.close();
+    lock.release();
+    process.removeListener("exit", releaseOnExit);
   }
 }
 

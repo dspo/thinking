@@ -8,6 +8,7 @@
 - 不做 socket/HTTP/WS；C ABI 的 `submit`/`poll` 是唯一通道。
 - 轮询：`setInterval(poll, 16–33ms)`（对齐 D10 ≤20Hz live 合帧）；事件入本地 store；空闲时可降频到 50ms；所有 UI 更新由事件驱动。
 - 启动参数：`bun tui/src/main.ts [--sessions-root DIR] [--lib PATH] [--model M] [--provider P] [--cwd DIR]`；`THINKING_LIB` 指定共享库路径（默认同目录/构建目录查找 `libthinking_c.{dylib,so,dll}`）。
+- **单实例锁**：同一 `sessionsRoot` 只允许一个 TUI 进程（`<sessionsRoot>/.thinking-tui.lock`，写 PID；已存活持有者则 fail-closed 并提示 PID，陈旧锁自动清理）。Host runtime 线程会 pump root 下全部会话，多 TUI 共享 root 会互相抢占任务、混用各进程启动时加载的扩展版本并丢失对方事件。
 - 构建（可选单文件）：`bun build tui/src/main.ts --compile --outfile dist/thinking_tui`（原生库嵌入能力 S3 spike 验证；不可行则同目录随附）。
 - 依赖（MIT）：`ink`、`react`、`marked`、`cli-highlight`（+ 可选 `ink-text-input`? 自行用 `useInput` 实现 composer 以控 IME/多行）。
 
