@@ -43,6 +43,8 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> snapshotSeq() const { return m_snapshotSeq; }
     [[nodiscard]] bool truncated() const { return m_truncated; }
     [[nodiscard]] bool readOnly() const { return m_readOnly; }
+    // 只读降级打开：快照无效且 baseSeq>0，仅从 entries.log 重建 transcript 供导出。
+    [[nodiscard]] bool degraded() const { return m_degraded; }
     [[nodiscard]] LogWriter *writer() const { return m_writer.get(); }
 
     [[nodiscard]] std::expected<CommitInfo, Error> commit(std::vector<Op> ops,
@@ -60,6 +62,7 @@ private:
     bool m_validSnapshotAtStateSeq = false;
     bool m_truncated = false;
     bool m_readOnly = true;
+    bool m_degraded = false;
     std::shared_ptr<SessionState> m_readState;
     std::unique_ptr<LogWriter> m_writer;
     std::unique_ptr<CommitBuilder> m_builder;

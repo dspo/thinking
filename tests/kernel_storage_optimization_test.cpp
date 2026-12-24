@@ -435,6 +435,41 @@ static void testCachedTruncatedFlagCleared() {
           "storage.cache_trunc.flag_cleared_after_cache_compaction");
 }
 
+static void testDegradedReadOnlyAfterSnapshotLoss() {
+    const auto root = tempDir("degraded");
+    SessionStore store(root.string());
+    const std::string id = "0190f0e0-0000-7000-8000-0000000000c5";
+    check(store.createSession(id, 1700000000000).has_value(), "storage.degraded.create");
+    {
+        auto session = store.openWritable(id);
+        check(session.has_value(), "storage.degraded.seed_open");
+        if (session) {
+            check(session->commit({entryOpFor("degraded-one")}).has_value(),
+                  "storage.degraded.seed1");
+            check(session->commit({entryOpFor("degraded-two")}).has_value(),
+                  "storage.degraded.seed2");
+        }
+    }
+    {
+        auto compacted =
+            store.openWritable(id, LogConfig{1U << 20U, false}, SnapshotConfig{1, 1ULL << 40, 1});
+        check(compacted.has_value() && compacted->state().seq == 2, "storage.degraded.checkpoint");
+    }
+    const auto snapPath = root / id / "snap-2.snap";
+    check(std::filesystem::exists(snapPath), "storage.degraded.snapshot_written");
+    check(thinking::kernel::writeAtomicFile(snapPath.string(), "garbage").has_value(),
+          "storage.degraded.corrupt_snapshot");
+    auto ro = store.openReadOnly(id);
+    check(ro.has_value() && ro->readOnly() && ro->degraded() && ro->state().seq == 2 &&
+              ro->state().entries.size() == 2,
+          "storage.degraded.readonly_transcript");
+    auto roCached = store.openReadOnly(id);
+    check(roCached.has_value() && roCached->degraded() && roCached->state().entries.size() == 2,
+          "storage.degraded.readonly_cached");
+    auto rw = store.openWritable(id);
+    check(!rw.has_value() && rw.error().code == "log_corrupt", "storage.degraded.writable_refused");
+}
+
 int main() {
     testBlobDedupAndEffectRetirement();
     testDocHistoryAndCheckpoint();
@@ -442,5 +477,6 @@ int main() {
     testDocEncodingDeclaration();
     testCachedReopenAfterSegmentRoll();
     testCachedTruncatedFlagCleared();
+    testDegradedReadOnlyAfterSnapshotLoss();
     return g_fail == 0 ? 0 : 1;
 }

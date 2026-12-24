@@ -46,6 +46,7 @@ struct SessionStoreCache {
         std::uint64_t latestValidSnapshotSeq = 0;
         bool validSnapshotAtStateSeq = false;
         bool truncated = false;
+        bool degraded = false;
     };
     std::mutex mutex;
     std::map<std::string, Entry> entries;
@@ -59,11 +60,12 @@ struct LoadedState {
     std::optional<std::uint64_t> snapshotSeq;
     std::uint64_t latestValidSnapshotSeq = 0;
     bool validSnapshotAtStateSeq = false;
+    bool degraded = false;
 };
 
 std::expected<LoadedState, Error> loadState(std::string_view sessionDir, const LogHeader &header,
                                             const std::vector<LogCommit> &commits,
-                                            std::uint64_t baseSeq) {
+                                            std::uint64_t baseSeq, bool allowDegraded) {
     const std::uint64_t tailSeq = commits.empty() ? baseSeq : commits.back().seq;
     auto snapshotSeqs = listSnapshotSeqs(sessionDir);
     std::ranges::reverse(snapshotSeqs);
@@ -90,7 +92,21 @@ std::expected<LoadedState, Error> loadState(std::string_view sessionDir, const L
         return loaded;
     }
     if (baseSeq > 0) {
-        return std::unexpected(Error{"log_corrupt", "no valid snapshot for reclaimed log"});
+        if (!allowDegraded) {
+            return std::unexpected(Error{"log_corrupt", "no valid snapshot for reclaimed log"});
+        }
+        const std::filesystem::path entriesPath = std::filesystem::path(sessionDir) / "entries.log";
+        std::error_code existsEc;
+        if (!std::filesystem::is_regular_file(entriesPath, existsEc)) {
+            return std::unexpected(
+                Error{"log_corrupt", "no valid snapshot and entries.log missing"});
+        }
+        auto entries = split::loadEntries(sessionDir, tailSeq);
+        if (!entries) return std::unexpected(entries.error());
+        entries->seq = tailSeq;
+        loaded.state = std::move(*entries);
+        loaded.degraded = true;
+        return loaded;
     }
     auto folded = fold(commits);
     if (!folded) return std::unexpected(folded.error());
@@ -265,7 +281,8 @@ std::expected<CommitInfo, Error> Session::commit(std::vector<Op> ops, CommitOpti
 std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir, LogConfig config) {
     auto reader = LogReader::openReadOnly(sessionDir, config);
     if (!reader) return std::unexpected(reader.error());
-    auto loaded = loadState(sessionDir, reader->header(), reader->commits(), reader->baseSeq());
+    auto loaded =
+        loadState(sessionDir, reader->header(), reader->commits(), reader->baseSeq(), true);
     if (!loaded) return std::unexpected(loaded.error());
     Session session;
     session.m_sessionDir = std::string(sessionDir);
@@ -277,6 +294,7 @@ std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir,
     session.m_validSnapshotAtStateSeq = loaded->validSnapshotAtStateSeq;
     session.m_truncated = reader->truncated();
     session.m_readOnly = true;
+    session.m_degraded = loaded->degraded;
     session.m_readState = std::make_shared<SessionState>(std::move(loaded->state));
     return session;
 }
@@ -287,7 +305,8 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
     auto writer = LogWriter::open(sessionDir, config);
     if (!writer) return std::unexpected(writer.error());
     const LogHeader header = (*writer)->header();
-    auto loaded = loadState(sessionDir, header, (*writer)->existingCommits(), (*writer)->baseSeq());
+    auto loaded =
+        loadState(sessionDir, header, (*writer)->existingCommits(), (*writer)->baseSeq(), false);
     if (!loaded) return std::unexpected(loaded.error());
     const std::uint64_t stateSeq = loaded->state.seq;
     std::set<std::string> referencedBlobs;
@@ -385,6 +404,7 @@ std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessio
             session.m_validSnapshotAtStateSeq = it->second.validSnapshotAtStateSeq;
             session.m_truncated = it->second.truncated;
             session.m_readOnly = true;
+            session.m_degraded = it->second.degraded;
             session.m_readState = it->second.state;
             session.m_cache = m_cache;
             return session;
@@ -406,6 +426,7 @@ std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessio
         entry.latestValidSnapshotSeq = loaded->m_latestValidSnapshotSeq;
         entry.validSnapshotAtStateSeq = loaded->m_validSnapshotAtStateSeq;
         entry.truncated = loaded->m_truncated;
+        entry.degraded = loaded->m_degraded;
         rememberCacheEntry(m_cache, dir, std::move(entry));
     }
     return loaded;
@@ -440,7 +461,7 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
                 std::scoped_lock cacheLock(m_cache->mutex);
                 const auto it = m_cache->entries.find(dir);
                 if (it != m_cache->entries.end() && it->second.fingerprint == *fingerprint &&
-                    it->second.state && it->second.commits) {
+                    it->second.state && it->second.commits && !it->second.degraded) {
                     cached = it->second;
                 }
             }

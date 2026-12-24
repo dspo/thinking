@@ -205,9 +205,34 @@ std::expected<std::map<std::string, std::string>, Error> prepareOps(std::string_
 
 std::expected<void, Error> writeRecords(const std::map<std::string, std::string> &byFile,
                                         bool fsync) {
+    std::set<std::filesystem::path> dirsToSync;
     for (const auto &[path, content] : byFile) {
-        auto appended = appendFile(path, content, fsync);
+        const std::filesystem::path target(path);
+        if (fsync) {
+            std::error_code existsEc;
+            const bool fileExisted = std::filesystem::exists(target, existsEc);
+            if (existsEc || !fileExisted) {
+                // 新建文件或新建子目录时，对缺失目录链与首个已存在祖先目录 fsync，
+                // 保证 marker 落盘前记录文件的目录项已持久化。
+                std::filesystem::path cur = target.parent_path();
+                while (!cur.empty()) {
+                    std::error_code ec;
+                    const bool exists = std::filesystem::exists(cur, ec);
+                    if (!ec && exists) break;
+                    dirsToSync.insert(cur);
+                    cur = cur.parent_path();
+                }
+                if (!cur.empty()) dirsToSync.insert(cur);
+            }
+        }
+        auto appended = appendFile(target, content, fsync);
         if (!appended) return std::unexpected(appended.error());
+    }
+    if (fsync) {
+        for (const auto &dir : dirsToSync) {
+            auto synced = fsyncDir(dir.string());
+            if (!synced) return std::unexpected(synced.error());
+        }
     }
     return {};
 }
