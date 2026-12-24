@@ -168,6 +168,11 @@ interface CommandDef {
   ): Promise<{ result?: unknown } | void> | { result?: unknown } | void;
 }
 
+interface DocDef {
+  name: string;
+  encoding?: "full" | "delta";
+}
+
 interface ExtensionDefinition {
   name: string;
   version: string;
@@ -177,6 +182,7 @@ interface ExtensionDefinition {
   wraps?: WrapDef[];
   signals?: SignalDef[];
   commands?: CommandDef[];
+  documents?: DocDef[];
   descriptions?: Record<string, unknown>;
 }
 

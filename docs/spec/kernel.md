@@ -62,7 +62,7 @@ SessionState {
 
 扩展私有文档：`x.<ext>.<name>`，v1。
 
-文档历史策略（存储层 `docHistoryOf(name)`）：`live`/`usage`/`inbox`/`routes`/`prompt`/`approvals`/`textfile` 为 **latest**（只保留当前值，checkpoint 后回收 tail delta）；`meta`/`agent`/`todo` 与扩展私有文档为 **rewindable**（保留 base+delta 历史，checkpoint 不丢弃增量流）。
+文档编码由 `DocCatalog` 文档定义声明：核心表在 `kernel/state/doc.h` 逐文档声明 `Full`/`Delta`（`inbox` 为 `Full`，其余核心文档为 `Delta`），扩展通过 `ExtensionDefinition.documents` 声明私有文档编码；`CommitBuilder` 只按声明编码，不内置按名规则。所有文档仅保留当前值（快照 + tail 记录），不保留无读取方的 rewindable 历史。
 
 ## 4. 任务引擎
 

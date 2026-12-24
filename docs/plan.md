@@ -67,16 +67,16 @@
 <sessionId>/
   header.json                # { format: 1, sessionId, createdAt }
   commits-000001.log         # marker 帧段（seq/ts/crc + 分类 descriptor）
-  entries.log tasks.log tasks.json misc.log
-  docs/latest/ docs/history/ # latest 当前值；rewindable base+delta 历史
+  entries.log tasks.log misc.log
+  docs/<name>.log            # 文档 tail 记录（checkpoint 后回收）
   journals/<taskId>.jsonl    # task-scoped effect 记录（终态退休）
-  snap-<seq>.snap base.json  # 单份 checkpoint + 基线
+  snap-<seq>.snap base.json  # 单份 checkpoint（只存可变状态）+ 基线
   blobs/<hash>               # 内容寻址大值
 ```
 
 - **记录帧**：分类记录先追加落盘，随后写 marker 行（`kind:"marker"`, `seq`, `ts`, descriptor `[{k,i}]`, `crc`）；marker 行 fsync 为提交点。支持 group commit 合并写/fsync。
 - **读取**：顺序扫 marker 段；按 `(k,seq,i)` 取分类记录、校验 crc、解析 blob 引用；任意行损坏/末尾撕裂 → 只读视作日志终点（不修盘）；可写截断撕裂尾并清理未提交分类记录后追加。
-- **快照**：`snap-<seq>.snap` 为 `SessionState` 的规范化 JSON + `stateHash`；打开 = 校验通过的 checkpoint + 折叠其后提交；`stateHash` 不符拒绝打开。
+- **快照**：`snap-<seq>.snap` 只存可变状态（`docs`/`tasks`/`effects`/`signals`/`recipes`/`counters`）的规范化 JSON + `stateHash` + `entriesHash`；`entries.log` 为唯一转录存储（仅追加，checkpoint 不重写）。打开 = 校验通过的 checkpoint + 从 `entries.log` 重建 entries（`entriesHash` 校验）+ 折叠其后提交；失配拒绝打开。
 - **只读纯净**：`openReadOnly(session)` 绝不写盘、绝不截断、不清理、不创建 blob/write.lock。
 - **单格式**：未发布，无迁移器/兼容分支；未知/非法字段 fail-closed。
 

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,9 +10,13 @@
 #include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "kernel/log/open.h"
+#include "kernel/log/reader.h"
 #include "kernel/state/fold.h"
 
+using thinking::kernel::arrayOf;
 using thinking::kernel::createSessionDir;
+using thinking::kernel::DocCatalog;
+using thinking::kernel::DocEncoding;
 using thinking::kernel::DocOp;
 using thinking::kernel::EffectOp;
 using thinking::kernel::EntryOp;
@@ -21,6 +26,7 @@ using thinking::kernel::LogHeader;
 using thinking::kernel::objectOf;
 using thinking::kernel::Op;
 using thinking::kernel::Session;
+using thinking::kernel::SessionStore;
 using thinking::kernel::SnapshotConfig;
 using thinking::kernel::taskId;
 using thinking::kernel::TaskOp;
@@ -112,6 +118,8 @@ static void testBlobDedupAndEffectRetirement() {
         check(std::filesystem::exists(dir / "tasks.log"), "storage.split.tasks_log");
         check(!std::filesystem::exists(dir / "documents"), "storage.split.no_documents_dir");
     }
+    const auto entriesBeforeCompact =
+        thinking::kernel::readWholeFile((dir / "entries.log").string());
     {
         auto compacted = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
                                                SnapshotConfig{1, 1ULL << 40, 1});
@@ -128,26 +136,41 @@ static void testBlobDedupAndEffectRetirement() {
         }
     }
     check(countBlobs(dir) == 1, "storage.compact.gc_retired_effect_blob");
-    check(std::filesystem::exists(dir / "entries.log"), "storage.split.entries_log_after_cp");
-    check(std::filesystem::exists(dir / "tasks.json"), "storage.split.tasks_current");
+    const auto entryLog = dir / "entries.log";
+    check(std::filesystem::exists(entryLog), "storage.split.entries_log_after_cp");
+    const auto entryLogRaw = thinking::kernel::readWholeFile(entryLog.string());
+    check(entryLogRaw.has_value() && lineCount(*entryLogRaw) == 2 &&
+              entriesBeforeCompact.has_value() && *entryLogRaw == *entriesBeforeCompact,
+          "storage.split.entries_log_not_rewritten");
+    check(!std::filesystem::exists(dir / "tasks.json"), "storage.split.no_tasks_json");
+    check(!std::filesystem::exists(dir / "docs" / "history"), "storage.split.no_history_dir");
+    check(!std::filesystem::exists(dir / "docs" / "latest"), "storage.split.no_latest_dir");
     check(!std::filesystem::exists(dir / "journals" / (task + ".jsonl")),
           "storage.journal.retired_at_checkpoint");
     check(!std::filesystem::exists(dir / "log-000001.seg"), "storage.split.no_legacy_segment");
+    const auto snapRaw = thinking::kernel::readWholeFile((dir / "snap-5.snap").string());
+    std::optional<Json> snapParsed;
+    if (snapRaw) {
+        auto parsed = thinking::kernel::parseJson(*snapRaw);
+        if (parsed) snapParsed = std::move(*parsed);
+    }
+    bool snapshotOk = false;
+    if (snapParsed) {
+        const Json *snapState = snapParsed->find("state");
+        snapshotOk = snapState != nullptr && snapState->isObject() &&
+                     snapState->find("entries") == nullptr &&
+                     snapParsed->find("entriesHash") != nullptr;
+    }
+    check(snapshotOk, "storage.split.snapshot_excludes_entries");
     auto ro = Session::openReadOnly(dir.string());
     check(ro.has_value() && ro->state().seq == 5 && ro->state().effects.empty(),
           "storage.compact.readonly_from_checkpoint");
     if (ro) {
-        const auto tasksJson = thinking::kernel::readWholeFile((dir / "tasks.json").string());
-        std::optional<Json> parsed;
-        if (tasksJson) {
-            auto value = thinking::kernel::parseJson(*tasksJson);
-            if (value) parsed = std::move(*value);
-        }
-        const Json *taskObj =
-            parsed && parsed->find("tasks") ? parsed->find("tasks")->find(task) : nullptr;
-        check(taskObj != nullptr && taskObj->find("status") != nullptr &&
-                  taskObj->find("status")->asString() == "done",
-              "storage.split.tasks_current_value");
+        check(ro->state().entries.size() == 2 && ro->state().entryOrder.size() == 2,
+              "storage.compact.entries_from_entries_log");
+        const auto taskIt = ro->state().tasks.find(task);
+        check(taskIt != ro->state().tasks.end() && taskIt->second.status == "done",
+              "storage.checkpoint.task_state_preserved");
     }
 }
 
@@ -172,11 +195,10 @@ static void testDocHistoryAndCheckpoint() {
         Json meta = objectOf({{"title", Json("t1")},
                               {"accessMode", Json("full")},
                               {"padding", Json(std::string(6000, 'm'))}});
-        check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
-              "storage.doc.rewindable_base_commit");
+        check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(), "storage.doc.base_commit");
         meta.asObject().insert_or_assign("title", Json("t2"));
         check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
-              "storage.doc.rewindable_delta_commit");
+              "storage.doc.delta_commit");
     }
     {
         check(std::filesystem::exists(dir / "commits-000001.log"), "storage.split.markers_file");
@@ -185,11 +207,11 @@ static void testDocHistoryAndCheckpoint() {
         check(markersRaw.has_value() && markersRaw->size() < 3000,
               "storage.split.marker_log_small");
 
-        const auto latestPath = dir / "docs" / "latest" / "live.log";
-        check(std::filesystem::exists(latestPath), "storage.split.latest_doc_log");
+        const auto latestPath = dir / "docs" / "live.log";
+        check(std::filesystem::exists(latestPath), "storage.split.doc_log");
         const auto latestRaw = thinking::kernel::readWholeFile(latestPath.string());
         check(latestRaw.has_value() && lineCount(*latestRaw) == 2,
-              "storage.split.latest_doc_tail_two_records");
+              "storage.split.doc_tail_two_records");
         if (latestRaw) {
             const auto firstNl = latestRaw->find('\n');
             const auto secondNl = firstNl == std::string::npos ? std::string::npos
@@ -207,11 +229,11 @@ static void testDocHistoryAndCheckpoint() {
                       "storage.doc.delta_encoded_in_log");
             }
         }
-        const auto historyPath = dir / "docs" / "history" / "meta.log";
+        const auto historyPath = dir / "docs" / "meta.log";
         const auto historyRaw = thinking::kernel::readWholeFile(historyPath.string());
         check(historyRaw.has_value() && lineCount(*historyRaw) == 2 &&
                   historyRaw->contains("\"op\":\"doc_patch\""),
-              "storage.split.rewindable_base_delta");
+              "storage.split.doc_base_delta");
     }
     {
         auto compacted = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
@@ -220,22 +242,13 @@ static void testDocHistoryAndCheckpoint() {
               "storage.checkpoint.snapshot_written");
         check(std::filesystem::exists(dir / "base.json"), "storage.checkpoint.base_marker_written");
         check(std::filesystem::exists(dir / "snap-4.snap"), "storage.checkpoint.snapshot_file");
-        const auto latestLive =
-            thinking::kernel::readWholeFile((dir / "docs" / "latest" / "live.json").string());
-        std::optional<Json> latestParsed;
-        if (latestLive) {
-            auto value = thinking::kernel::parseJson(*latestLive);
-            if (value) latestParsed = std::move(*value);
-        }
-        check(latestParsed && latestParsed->find("value") != nullptr &&
-                  latestParsed->find("value")->find("status") != nullptr &&
-                  latestParsed->find("value")->find("status")->asString() == "idle",
-              "storage.split.latest_current_json_after_checkpoint");
-        check(!std::filesystem::exists(dir / "docs" / "latest" / "live.log"),
-              "storage.split.latest_log_compacted");
-        check(std::filesystem::exists(dir / "docs" / "history" / "meta.log"),
-              "storage.split.rewindable_history_retained");
-        check(countBlobs(dir) == 2, "storage.split.rewindable_history_blob_gc_kept");
+        check(!std::filesystem::exists(dir / "docs"),
+              "storage.split.docs_tail_compacted_at_checkpoint");
+        check(!std::filesystem::exists(dir / "docs" / "latest" / "live.json"),
+              "storage.split.no_latest_doc_json");
+        check(!std::filesystem::exists(dir / "docs" / "history" / "meta.log"),
+              "storage.split.no_history_log");
+        check(countBlobs(dir) == 2, "storage.split.snapshot_blob_gc_kept");
         std::error_code ec;
         bool oldLogs = false;
         for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
@@ -265,8 +278,169 @@ static void testDocHistoryAndCheckpoint() {
           "storage.checkpoint.readonly_snapshot_plus_tail");
 }
 
+static Op entryOpFor(const std::string &text) {
+    EntryOp op;
+    op.kind = "user";
+    op.body = objectOf({{"message", objectOf({{"role", Json("user")}, {"content", Json(text)}})}});
+    return Op{op};
+}
+
+static void appendRaw(const std::filesystem::path &path, std::string_view content) {
+    std::ofstream file(path, std::ios::binary | std::ios::app);
+    file.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+static void testNonObjectDocRepeat() {
+    const auto dir = tempDir("non-object-doc");
+    seedSession(dir, "0190f0e0-0000-7000-8000-0000000000c1");
+    {
+        auto session = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
+                                             SnapshotConfig{1000000, 1ULL << 40, 1});
+        check(session.has_value(), "storage.nonobject.open");
+        if (!session) return;
+        const Json list = arrayOf({Json(1), Json(2), Json(3)});
+        check(session->commit({Op{DocOp{"x.list", 1, list}}}).has_value(),
+              "storage.nonobject.array_first");
+        check(session->commit({Op{DocOp{"x.list", 1, list}}}).has_value(),
+              "storage.nonobject.array_repeat");
+        check(session->commit({Op{DocOp{"x.text", 1, Json("hello")}}}).has_value(),
+              "storage.nonobject.scalar_first");
+        check(session->commit({Op{DocOp{"x.text", 1, Json("hello")}}}).has_value(),
+              "storage.nonobject.scalar_repeat");
+    }
+    {
+        auto ro = Session::openReadOnly(dir.string());
+        check(ro.has_value(), "storage.nonobject.reopen_readonly");
+        if (ro) {
+            const auto listIt = ro->state().docs.find("x.list");
+            const auto textIt = ro->state().docs.find("x.text");
+            check(listIt != ro->state().docs.end() && listIt->second.value.isArray() &&
+                      listIt->second.value.asArray().size() == 3,
+                  "storage.nonobject.array_preserved");
+            check(textIt != ro->state().docs.end() && textIt->second.value.isString() &&
+                      textIt->second.value.asString() == "hello",
+                  "storage.nonobject.scalar_preserved");
+        }
+    }
+    {
+        auto rw = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
+                                        SnapshotConfig{1000000, 1ULL << 40, 1});
+        check(rw.has_value(), "storage.nonobject.reopen_writable");
+        if (rw) {
+            const Json next = arrayOf({Json(4), Json(5)});
+            check(rw->commit({Op{DocOp{"x.list", 1, next}}}).has_value(),
+                  "storage.nonobject.array_update");
+        }
+    }
+    auto ro2 = Session::openReadOnly(dir.string());
+    check(ro2.has_value() && ro2->state().docs.at("x.list").value.asArray().size() == 2,
+          "storage.nonobject.array_updated");
+}
+
+static void testDocEncodingDeclaration() {
+    const auto dir = tempDir("doc-encoding");
+    seedSession(dir, "0190f0e0-0000-7000-8000-0000000000c2");
+    DocCatalog catalog;
+    catalog.declare("x.full", DocEncoding::Full);
+    {
+        auto session = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
+                                             SnapshotConfig{1000000, 1ULL << 40, 1}, catalog);
+        check(session.has_value(), "storage.encoding.open");
+        if (!session) return;
+        Json meta = objectOf({{"title", Json("a")}});
+        check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
+              "storage.encoding.meta_first");
+        meta.asObject().insert_or_assign("title", Json("b"));
+        check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
+              "storage.encoding.meta_second");
+        const Json inbox = arrayOf({Json(1)});
+        check(session->commit({Op{DocOp{"inbox", 1, inbox}}}).has_value(),
+              "storage.encoding.inbox_first");
+        check(session->commit({Op{DocOp{"inbox", 1, inbox}}}).has_value(),
+              "storage.encoding.inbox_second");
+        const Json custom = objectOf({{"n", Json(1)}});
+        check(session->commit({Op{DocOp{"x.full", 1, custom}}}).has_value(),
+              "storage.encoding.custom_first");
+        check(session->commit({Op{DocOp{"x.full", 1, custom}}}).has_value(),
+              "storage.encoding.custom_second");
+    }
+    const auto metaRaw = thinking::kernel::readWholeFile((dir / "docs" / "meta.log").string());
+    check(metaRaw.has_value() && metaRaw->contains("\"op\":\"doc_patch\""),
+          "storage.encoding.core_delta");
+    const auto inboxRaw = thinking::kernel::readWholeFile((dir / "docs" / "inbox.log").string());
+    check(inboxRaw.has_value() && lineCount(*inboxRaw) == 2 &&
+              !inboxRaw->contains("\"op\":\"doc_patch\""),
+          "storage.encoding.core_full");
+    const auto customRaw = thinking::kernel::readWholeFile((dir / "docs" / "x.full.log").string());
+    check(customRaw.has_value() && lineCount(*customRaw) == 2 &&
+              !customRaw->contains("\"op\":\"doc_patch\""),
+          "storage.encoding.extension_full_declared");
+}
+
+static void testCachedReopenAfterSegmentRoll() {
+    const auto root = tempDir("cache-roll");
+    SessionStore store(root.string());
+    const std::string id = "0190f0e0-0000-7000-8000-0000000000c3";
+    check(store.createSession(id, 1700000000000).has_value(), "storage.cache_roll.create");
+    {
+        auto session = store.openWritable(id, LogConfig{320, false});
+        check(session.has_value(), "storage.cache_roll.first_open");
+        if (!session) return;
+        for (int i = 0; i < 12; ++i) {
+            check(session->commit({entryOpFor("roll-" + std::to_string(i))}).has_value(),
+                  "storage.cache_roll.commit");
+        }
+        check(session->writer()->currentSegmentIndex() >= 2, "storage.cache_roll.rolled");
+    }
+    {
+        auto session = store.openWritable(id, LogConfig{320, false});
+        check(session.has_value(), "storage.cache_roll.reopen_cached");
+        if (session) {
+            check(session->state().seq == 12, "storage.cache_roll.cached_state");
+            auto committed = session->commit({entryOpFor("after-cache-reopen")});
+            check(committed.has_value() && committed->seq == 13,
+                  "storage.cache_roll.commit_after_cache_reopen");
+        }
+    }
+    auto ro = store.openReadOnly(id);
+    check(ro.has_value() && ro->state().seq == 13 && ro->state().entries.size() == 13,
+          "storage.cache_roll.reopen_after_cache_valid");
+    auto reader = thinking::kernel::LogReader::openReadOnly(store.sessionPath(id));
+    check(reader.has_value() && reader->commits().size() == 13 && !reader->truncated(),
+          "storage.cache_roll.reader_contiguous");
+}
+
+static void testCachedTruncatedFlagCleared() {
+    const auto root = tempDir("cache-truncated");
+    SessionStore store(root.string());
+    const std::string id = "0190f0e0-0000-7000-8000-0000000000c4";
+    check(store.createSession(id, 1700000000000).has_value(), "storage.cache_trunc.create");
+    {
+        auto session = store.openWritable(id);
+        check(session.has_value(), "storage.cache_trunc.seed_open");
+        if (session) {
+            check(session->commit({entryOpFor("one")}).has_value(), "storage.cache_trunc.seed1");
+            check(session->commit({entryOpFor("two")}).has_value(), "storage.cache_trunc.seed2");
+        }
+    }
+    appendRaw(root / id / "commits-000001.log", "{\"kind\":\"marker\",\"seq\":3");
+    {
+        auto session = store.openWritable(id);
+        check(session.has_value() && session->truncated(),
+              "storage.cache_trunc.repaired_truncated");
+    }
+    auto compacted =
+        store.openWritable(id, LogConfig{1U << 20U, false}, SnapshotConfig{1, 1ULL << 40, 1});
+    check(compacted.has_value() && !compacted->truncated(),
+          "storage.cache_trunc.flag_cleared_after_cache_compaction");
+}
+
 int main() {
     testBlobDedupAndEffectRetirement();
     testDocHistoryAndCheckpoint();
+    testNonObjectDocRepeat();
+    testDocEncodingDeclaration();
+    testCachedReopenAfterSegmentRoll();
+    testCachedTruncatedFlagCleared();
     return g_fail == 0 ? 0 : 1;
 }

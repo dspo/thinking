@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@
 #include "kernel/common/error.h"
 #include "kernel/log/format.h"
 #include "kernel/log/snapshot.h"
+#include "kernel/state/doc.h"
 #include "kernel/state/state.h"
 
 namespace thinking::kernel {
@@ -30,7 +32,8 @@ public:
     [[nodiscard]] static std::expected<Session, Error> openReadOnly(std::string_view sessionDir,
                                                                     LogConfig config = {});
     [[nodiscard]] static std::expected<Session, Error> openWritable(
-        std::string_view sessionDir, LogConfig config = {}, SnapshotConfig snapshotConfig = {});
+        std::string_view sessionDir, LogConfig config = {}, SnapshotConfig snapshotConfig = {},
+        DocCatalog docs = {});
 
     [[nodiscard]] const LogHeader &header() const { return m_header; }
     [[nodiscard]] const SessionState &state() const;
@@ -77,10 +80,16 @@ public:
     [[nodiscard]] std::expected<Session, Error> openWritable(
         std::string_view sessionId, LogConfig config = {},
         SnapshotConfig snapshotConfig = {}) const;
+    // 扩展注册后声明其私有文档的持久化编码；此后打开的会话按声明编码。
+    void setDocCatalog(DocCatalog docs);
 
 private:
+    [[nodiscard]] DocCatalog docCatalog() const;
+
     std::string m_root;
     std::shared_ptr<SessionStoreCache> m_cache;
+    mutable std::mutex m_docMutex;
+    DocCatalog m_docs;
 };
 
 }  // namespace thinking::kernel

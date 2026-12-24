@@ -28,6 +28,7 @@ std::expected<Registry, Error> Registry::fromExtensions(std::vector<ExtensionMet
     std::set<std::string> sectionNames;
     std::set<std::string> signalKeys;
     std::set<std::string> commandNames;
+    std::set<std::string> documentNames;
 
     for (auto &extension : extensions) {
         const auto existing = extensionNames.find(extension.name);
@@ -69,6 +70,12 @@ std::expected<Registry, Error> Registry::fromExtensions(std::vector<ExtensionMet
             if (!commandNames.insert(command.name).second) {
                 return std::unexpected(
                     Error{"duplicate_extension_def", "duplicate command " + command.name});
+            }
+        }
+        for (const auto &document : extension.definition.documents) {
+            if (!documentNames.insert(document.name).second) {
+                return std::unexpected(
+                    Error{"duplicate_extension_def", "duplicate document " + document.name});
             }
         }
         registry.m_extensions.push_back(std::move(extension));

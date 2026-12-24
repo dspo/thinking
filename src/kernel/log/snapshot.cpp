@@ -33,8 +33,9 @@ std::string snapshotFileName(std::uint64_t seq) { return std::format("snap-{}.sn
 
 std::expected<std::string, Error> encodeSnapshot(const LogHeader &header, const SessionState &state,
                                                  const BlobStore *blobs) {
-    const Json stateJson = stateToJson(state);
+    const Json stateJson = mutableStateToJson(state);
     const std::string stateHash = xxh3_hex(canonical(stateJson));
+    const std::string entriesHash = entriesStateHash(state);
     Json wireState = stateJson;
     if (blobs != nullptr) {
         auto encoded = blobs->encode(stateJson);
@@ -47,6 +48,7 @@ std::expected<std::string, Error> encodeSnapshot(const LogHeader &header, const 
                                    {"sessionId", Json(header.sessionId)},
                                    {"seq", Json(static_cast<std::int64_t>(state.seq))},
                                    {"stateHash", Json(stateHash)},
+                                   {"entriesHash", Json(entriesHash)},
                                    {"state", std::move(wireState)}});
     return canonical(wrapper);
 }
@@ -83,12 +85,13 @@ std::expected<SnapshotData, Error> decodeSnapshot(const LogHeader &header, std::
     const Json *sessionId = obj.find("sessionId");
     const Json *seq = obj.find("seq");
     const Json *hash = obj.find("stateHash");
+    const Json *entriesHash = obj.find("entriesHash");
     const Json *stateJson = obj.find("state");
     if (!kind || !kind->isString() || kind->asString() != "snapshot" || !v || !v->isInt() ||
         v->asInt() != 1 || !format || !format->isInt() || format->asInt() != header.format ||
         !sessionId || !sessionId->isString() || sessionId->asString() != header.sessionId || !seq ||
-        !seq->isInt() || seq->asInt() < 0 || !hash || !hash->isString() || !stateJson ||
-        !stateJson->isObject()) {
+        !seq->isInt() || seq->asInt() < 0 || !hash || !hash->isString() || !entriesHash ||
+        !entriesHash->isString() || !stateJson || !stateJson->isObject()) {
         return std::unexpected(Error{"snapshot_mismatch", "snapshot envelope invalid"});
     }
     Json resolvedState = *stateJson;
@@ -101,13 +104,13 @@ std::expected<SnapshotData, Error> decodeSnapshot(const LogHeader &header, std::
     if (hash->asString() != expectedHash) {
         return std::unexpected(Error{"snapshot_mismatch", "snapshot stateHash mismatch"});
     }
-    auto state = stateFromJson(resolvedState);
+    auto state = mutableStateFromJson(resolvedState);
     if (!state) return std::unexpected(Error{"snapshot_mismatch", "snapshot state invalid"});
     const std::uint64_t seqValue = static_cast<std::uint64_t>(seq->asInt());
     if (state->seq != seqValue) {
         return std::unexpected(Error{"snapshot_mismatch", "snapshot seq mismatch"});
     }
-    return SnapshotData{seqValue, expectedHash, std::move(*state)};
+    return SnapshotData{seqValue, expectedHash, entriesHash->asString(), std::move(*state)};
 }
 
 std::expected<SnapshotData, Error> readSnapshotFile(std::string_view sessionDir,

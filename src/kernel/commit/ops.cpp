@@ -507,6 +507,7 @@ Json diffDocPatch(const Json &oldValue, const Json &newValue) {
 
 std::expected<Json, Error> applyDocPatch(const Json &oldValue, const Json &patch) {
     if (!patch.isObject()) return std::unexpected(Error{"invalid_op", "doc patch not object"});
+    if (patch.asObject().empty()) return oldValue;
     if (const Json *replace = patch.find("r"); replace != nullptr && patch.asObject().size() == 1) {
         return *replace;
     }

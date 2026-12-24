@@ -17,6 +17,7 @@ export interface ExtensionDefinition {
   wraps?: WrapDef[];
   signals?: SignalDef[];
   commands?: CommandDef[];
+  documents?: DocDef[];   // 声明扩展私有文档 x.<ext>.<name> 的持久化编码（full|delta，默认 delta）
   descriptions?: Record<string, unknown>;   // 可选文档/元数据
 }
 export interface TaskDef { name: string; version: string;
@@ -35,6 +36,7 @@ export interface WrapDef { target: "generation"|"tool"; hook:
   run(ctx: StepCtx, payload: any, next: () => any): Promise<any> | any; }
 export interface SignalDef { name: string; version: number; schema?: JsonSchema; }
 export interface CommandDef { name: string; run(ctx: StepCtx, args: unknown): Promise<{ result?: unknown } | void> | { result?: unknown } | void; }
+export interface DocDef { name: string; encoding?: "full" | "delta"; }
 ```
 
 - 构建：`script/build-extensions.ts`（Bun）用 esbuild 把 `extensions/<name>/src/index.ts` 打成单文件（目标 es2023、format iife、platform neutral；注入 `globalThis.defineExtension`）；输出 `extensions/dist/<name>-<version>.js`，sha256 写入 `extensions/dist/manifest.json`（`[{name,version,sha256,file}]`）。内建清单由同一脚本生成并随 CMake `THINKING_BUILD_EXTENSIONS` 构建；正式发布为独立 `thinking-extensions` 数据制品（`share/thinking/extensions`），消费方通过 `HostOptions.builtinsBundlePath`/`extensionsDir` 注入，不需要 Bun。

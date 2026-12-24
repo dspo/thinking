@@ -1,6 +1,7 @@
 #include "kernel/log/split.h"
 
 #include <algorithm>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -15,9 +16,10 @@
 #include <unistd.h>
 #endif
 
+#include "kernel/commit/ops.h"
 #include "kernel/common/io.h"
 #include "kernel/log/blob.h"
-#include "kernel/state/fold.h"
+#include "kernel/state/apply.h"
 
 namespace thinking::kernel::split {
 
@@ -26,11 +28,6 @@ namespace {
 constexpr char kEntriesFile[] = "entries.log";
 constexpr char kTasksFile[] = "tasks.log";
 constexpr char kMiscFile[] = "misc.log";
-constexpr char kTasksCurrentFile[] = "tasks.json";
-
-bool isDocHistoryName(std::string_view name) {
-    return docHistoryOf(name) == DocHistory::Rewindable;
-}
 
 std::string recordLine(std::uint64_t seq, std::uint64_t index, const Json &op) {
     return canonical(objectOf({{"seq", Json(static_cast<std::int64_t>(seq))},
@@ -39,8 +36,8 @@ std::string recordLine(std::uint64_t seq, std::uint64_t index, const Json &op) {
            "\n";
 }
 
-std::expected<void, Error> appendDurable(std::string_view path, std::string_view content) {
-    const std::filesystem::path target(path);
+std::expected<void, Error> appendFile(const std::filesystem::path &target, std::string_view content,
+                                      bool fsync) {
     std::error_code ec;
     if (!target.parent_path().empty()) {
         std::filesystem::create_directories(target.parent_path(), ec);
@@ -51,19 +48,17 @@ std::expected<void, Error> appendDurable(std::string_view path, std::string_view
                            _S_IREAD | _S_IWRITE);
     if (fd < 0) return std::unexpected(Error{"io_error", "open append file"});
     const auto written = writeAll(fd, content);
-    const auto synced = written ? fsyncFd(fd) : written;
+    const auto synced = written && fsync ? fsyncFd(fd) : written;
     ::_close(fd);
-    if (!written) return std::unexpected(written.error());
-    return synced;
 #else
     const int fd = ::open(target.string().c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return std::unexpected(Error{"io_error", "open append file"});
     const auto written = writeAll(fd, content);
-    const auto synced = written ? fsyncFd(fd) : written;
+    const auto synced = written && fsync ? fsyncFd(fd) : written;
     ::close(fd);
+#endif
     if (!written) return std::unexpected(written.error());
     return synced;
-#endif
 }
 
 std::string charKind(std::string_view opKind) {
@@ -74,10 +69,8 @@ std::string charKind(std::string_view opKind) {
     return "m";
 }
 
-std::string docFilePath(std::string_view sessionDir, std::string_view name, bool history) {
-    const std::filesystem::path base(sessionDir);
-    return (base / "docs" / (history ? "history" : "latest") / (std::string(name) + ".log"))
-        .string();
+std::string docFilePath(std::string_view sessionDir, std::string_view name) {
+    return (std::filesystem::path(sessionDir) / "docs" / (std::string(name) + ".log")).string();
 }
 
 std::string journalFilePath(std::string_view sessionDir, std::string_view taskId) {
@@ -91,7 +84,7 @@ void forEachRecordFile(std::string_view sessionDir, Fn fn) {
     fn((base / kEntriesFile).string(), 'e');
     fn((base / kTasksFile).string(), 't');
     fn((base / kMiscFile).string(), 'm');
-    for (const char *sub : {"docs/latest", "docs/history", "journals"}) {
+    for (const char *sub : {"docs", "journals"}) {
         std::error_code ec;
         const std::filesystem::path dir = base / sub;
         if (!std::filesystem::is_directory(dir, ec)) continue;
@@ -137,13 +130,32 @@ bool isMarkerFileName(std::string_view name) {
     return name.starts_with("commits-") && name.ends_with(".log");
 }
 
-std::expected<std::string, Error> appendOps(std::string_view sessionDir, std::uint64_t seq,
-                                            const Json &wireOps, Json *descriptorsOut) {
+std::expected<std::uint64_t, Error> maxSegmentIndex(std::string_view sessionDir) {
+    std::uint64_t maxIndex = 0;
+    std::error_code ec;
+    for (const auto &entry :
+         std::filesystem::directory_iterator(std::filesystem::path(sessionDir), ec)) {
+        const std::string name = entry.path().filename().string();
+        if (!isMarkerFileName(name) || name.size() <= 12) continue;
+        const std::string digits = name.substr(8, name.size() - 12);
+        if (digits.empty()) continue;
+        std::uint64_t index = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), index);
+        if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size()) continue;
+        maxIndex = std::max(maxIndex, index);
+    }
+    if (ec) return std::unexpected(Error{"io_error", "list segments: " + ec.message()});
+    return maxIndex;
+}
+
+std::expected<std::map<std::string, std::string>, Error> prepareOps(std::string_view sessionDir,
+                                                                    std::uint64_t seq,
+                                                                    const Json &wireOps,
+                                                                    Json *descriptorsOut) {
     if (!wireOps.isArray()) return std::unexpected(Error{"invalid_op", "ops must be an array"});
     std::map<std::string, std::string> byFile;
-    Json::Array descriptors;
-    descriptors.reserve(wireOps.asArray().size());
-    BlobStore blobs(std::string(sessionDir), true);
+    Json descriptors = Json::array();
+    BlobStore blobs(std::string(sessionDir), false);
     for (std::size_t i = 0; i < wireOps.asArray().size(); ++i) {
         const Json &op = wireOps.asArray()[i];
         Json resolved;
@@ -169,7 +181,7 @@ std::expected<std::string, Error> appendOps(std::string_view sessionDir, std::ui
             if (name == nullptr || !name->isString()) {
                 return std::unexpected(Error{"invalid_op", "doc op missing name"});
             }
-            path = docFilePath(sessionDir, name->asString(), isDocHistoryName(name->asString()));
+            path = docFilePath(sessionDir, name->asString());
         } else if (opKind == "effect") {
             const Json *key = view->find("key");
             if (key == nullptr || !key->isString()) {
@@ -183,19 +195,21 @@ std::expected<std::string, Error> appendOps(std::string_view sessionDir, std::ui
         } else {
             path = (std::filesystem::path(sessionDir) / kMiscFile).string();
         }
-        Json encodedOp = op;
-        // 记录本身只保留 wire 值（CommitBuilder 已对 ops 做过 blob 编码）。
-        byFile[path] += recordLine(seq, i, encodedOp);
-        descriptors.emplace_back(
+        byFile[path] += recordLine(seq, i, op);
+        descriptors.asArray().emplace_back(
             objectOf({{"k", Json(kind)}, {"i", Json(static_cast<std::int64_t>(i))}}));
-        (void)blobs;
     }
+    if (descriptorsOut != nullptr) *descriptorsOut = std::move(descriptors);
+    return byFile;
+}
+
+std::expected<void, Error> writeRecords(const std::map<std::string, std::string> &byFile,
+                                        bool fsync) {
     for (const auto &[path, content] : byFile) {
-        auto appended = appendDurable(path, content);
+        auto appended = appendFile(path, content, fsync);
         if (!appended) return std::unexpected(appended.error());
     }
-    if (descriptorsOut != nullptr) *descriptorsOut = Json(std::move(descriptors));
-    return std::string();
+    return {};
 }
 
 std::expected<std::string, Error> encodeMarker(std::uint64_t seq, std::int64_t ts,
@@ -247,11 +261,60 @@ std::expected<LoadedRecords, Error> loadRecords(std::string_view sessionDir,
     return loaded;
 }
 
+std::expected<SessionState, Error> loadEntries(std::string_view sessionDir, std::uint64_t maxSeq) {
+    const std::string path = (std::filesystem::path(sessionDir) / kEntriesFile).string();
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        if (!std::filesystem::exists(path)) {
+            SessionState empty;
+            empty.seq = maxSeq;
+            return empty;
+        }
+        return std::unexpected(Error{"io_error", "cannot open entries.log"});
+    }
+    BlobStore blobs(std::string(sessionDir), false);
+    std::map<std::uint64_t, std::vector<std::pair<std::uint64_t, Op>>> grouped;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.empty()) continue;
+        auto parsed = parseJson(line);
+        if (!parsed || !parsed->isObject()) continue;
+        const Json *seqField = parsed->find("seq");
+        const Json *indexField = parsed->find("i");
+        const Json *opField = parsed->find("op");
+        if (seqField == nullptr || !seqField->isInt() || seqField->asInt() <= 0 ||
+            indexField == nullptr || !indexField->isInt() || indexField->asInt() < 0 ||
+            opField == nullptr) {
+            continue;
+        }
+        const auto seq = static_cast<std::uint64_t>(seqField->asInt());
+        if (seq > maxSeq) continue;
+        auto decoded = blobs.decode(*opField);
+        if (!decoded) return std::unexpected(decoded.error());
+        auto op = parseOp(*decoded);
+        if (!op) return std::unexpected(op.error());
+        if (!std::holds_alternative<EntryOp>(*op)) {
+            return std::unexpected(Error{"log_corrupt", "non-entry record in entries.log"});
+        }
+        grouped[seq].emplace_back(static_cast<std::uint64_t>(indexField->asInt()), std::move(*op));
+    }
+    SessionState state;
+    for (auto &[seq, items] : grouped) {
+        std::ranges::stable_sort(items,
+                                 [](const auto &a, const auto &b) { return a.first < b.first; });
+        std::vector<Op> ops;
+        ops.reserve(items.size());
+        for (auto &item : items) ops.push_back(std::move(item.second));
+        auto applied = applyCommit(&state, seq, ops);
+        if (!applied) return std::unexpected(applied.error());
+    }
+    state.seq = maxSeq;
+    return state;
+}
+
 std::set<std::string> collectRecordRefs(std::string_view sessionDir, const BlobStore &blobs) {
     std::set<std::string> refs;
     forEachRecordFile(sessionDir, [&refs, &blobs](const std::string &path, char) {
-        auto content = readWholeFile(path);
-        if (!content) return;
         std::ifstream file(path, std::ios::binary);
         if (!file) return;
         std::string line;
@@ -341,8 +404,8 @@ std::expected<void, Error> pruneRecordsAfter(std::string_view sessionDir, std::u
     return result;
 }
 
-std::expected<void, Error> resetCheckpoint(std::string_view sessionDir, std::uint64_t baseSeq,
-                                           const SessionState &state) {
+std::expected<void, Error> resetCheckpoint(std::string_view sessionDir, std::uint64_t baseSeq) {
+    (void)baseSeq;
     const std::filesystem::path base(sessionDir);
     std::error_code ec;
     auto removeFile = [](const std::filesystem::path &path) {
@@ -361,75 +424,9 @@ std::expected<void, Error> resetCheckpoint(std::string_view sessionDir, std::uin
             }
         }
     }
-    // entries.log：重写为当前全部 entries（保持独立持久化的不可变历史）。
-    {
-        BlobStore blobs(std::string(sessionDir), true);
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> order;
-        order.reserve(state.entries.size());
-        for (const auto &[id, entry] : state.entries) {
-            const std::size_t lastDash = id.rfind('-');
-            std::uint64_t index = 0;
-            if (lastDash != std::string::npos) {
-                const std::string digits = id.substr(lastDash + 1);
-                bool ok = !digits.empty();
-                for (const char c : digits) {
-                    if (c < '0' || c > '9') {
-                        ok = false;
-                        break;
-                    }
-                    index = index * 10U + static_cast<std::uint64_t>(c - '0');
-                }
-                if (!ok) index = 0;
-            }
-            order.emplace_back(entry.seq, index);
-        }
-        std::ranges::sort(order);
-        std::string content;
-        for (const auto &[seq, index] : order) {
-            const std::string id = "e-" + std::to_string(seq) + "-" + std::to_string(index);
-            const auto it = state.entries.find(id);
-            if (it == state.entries.end()) continue;
-            Json op = objectOf({{"op", Json("entry")},
-                                {"kind", Json(it->second.kind)},
-                                {"body", it->second.body}});
-            if (it->second.parentId) op.asObject().emplace("parent", Json(*it->second.parentId));
-            auto encoded = blobs.encode(op);
-            if (!encoded) return std::unexpected(encoded.error());
-            content += recordLine(seq, index, *encoded);
-        }
-        auto written = writeAtomicFile((base / kEntriesFile).string(), content);
-        if (!written) return std::unexpected(written.error());
-    }
-    // tasks.json：当前 TaskRecord 值；tasks.log 只保留 checkpoint 之后增量。
-    {
-        const Json stateJson = stateToJson(state);
-        const Json *tasks = stateJson.find("tasks");
-        if (tasks == nullptr) return std::unexpected(Error{"io_error", "state tasks missing"});
-        const Json current =
-            objectOf({{"seq", Json(static_cast<std::int64_t>(baseSeq))}, {"tasks", *tasks}});
-        auto written =
-            writeAtomicFile((base / kTasksCurrentFile).string(), canonical(current) + "\n");
-        if (!written) return std::unexpected(written.error());
-    }
-    // docs/latest：写当前 JSON 值并清掉 tail delta log；rewindable 保留 history base+delta。
-    {
-        std::error_code dirEc;
-        const auto latestDir = base / "docs" / "latest";
-        if (std::filesystem::is_directory(latestDir, dirEc)) {
-            for (const auto &entry : std::filesystem::directory_iterator(latestDir, dirEc)) {
-                if (entry.is_regular_file(dirEc)) removeFile(entry.path());
-            }
-        }
-        for (const auto &[name, doc] : state.docs) {
-            if (docHistoryOf(name) != DocHistory::Latest) continue;
-            const std::filesystem::path path = latestDir / (name + ".json");
-            const Json current = objectOf({{"seq", Json(static_cast<std::int64_t>(baseSeq))},
-                                           {"v", Json(doc.v)},
-                                           {"value", doc.value}});
-            auto written = writeAtomicFile(path.string(), canonical(current) + "\n");
-            if (!written) return std::unexpected(written.error());
-        }
-    }
+    // docs：快照保存当前文档值；旧 tail 记录可回收（entries.log 不回收，是唯一转录存储）。
+    std::filesystem::remove_all(base / "docs", ec);
+    if (ec) return std::unexpected(Error{"io_error", "cleanup docs: " + ec.message()});
     return {};
 }
 

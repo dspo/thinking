@@ -194,7 +194,7 @@ cmake --build build-smoke-fc -j 8
 
 | 注入项 | 位置 | 说明 |
 |---|---|---|
-| 会话根目录 | `HostOptions.sessionsRoot`（C ABI `sessionsRoot`） | 每会话一个子目录（`header.json`、`commits-*.log`、`entries.log`/`tasks.log`/`tasks.json`/`misc.log`、`docs/{latest,history}/`、`journals/`、`base.json`、`snap-*.snap` checkpoint、`blobs/` 内容寻址大值）；宿主选择可写持久路径 |
+| 会话根目录 | `HostOptions.sessionsRoot`（C ABI `sessionsRoot`） | 每会话一个子目录（`header.json`、`commits-*.log`、`entries.log`/`tasks.log`/`misc.log`、`docs/<name>.log`、`journals/`、`base.json`、`snap-*.snap` checkpoint、`blobs/` 内容寻址大值）；宿主选择可写持久路径 |
 | 扩展路径 | `HostOptions.extensionsDir`（单目录或 manifest.json）与 `HostOptions.builtinsBundlePath`（内建 manifest 或 bundle 路径） | 顶层开发构建可用编译期默认 manifest；正式宿主（尤其打包后）应显式传入 `thinking-extensions` 资源路径 |
 | 模型凭据/授予面 | `HostOptions.grantedFiles`、`HostOptions.grantedStores`（`name -> path`）或环境变量 `THINKING_GRANTED_STORE=name=path`；OpenCode 常用 `OPENCODE_DB`、`OPENCODE_AUTH_STORE`、`OPENCODE_*_BASE`、`OPENCODE_API_KEY` | `granted.*` effect 仅允许授予的路径/存储（未授予 fail-closed）；库不管理密钥生命周期 |
 | 时钟 | `HostOptions.clock`（C ABI 为 `clock` 数值固定时钟） | 测试注入固定/虚拟时钟保证确定性；生产用系统时钟 |

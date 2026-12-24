@@ -1,7 +1,6 @@
 #include "kernel/log/open.h"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -73,7 +72,15 @@ std::expected<LoadedState, Error> loadState(std::string_view sessionDir, const L
         if (seq > tailSeq) continue;
         auto snapshot = readSnapshotFile(sessionDir, header, seq);
         if (!snapshot) continue;
-        auto folded = foldFrom(snapshot->state, commits);
+        auto entries = split::loadEntries(sessionDir, seq);
+        if (!entries) return std::unexpected(entries.error());
+        if (entriesStateHash(*entries) != snapshot->entriesHash) continue;
+        SessionState initial = snapshot->state;
+        initial.entries = std::move(entries->entries);
+        initial.entryOrder = std::move(entries->entryOrder);
+        initial.head = std::move(entries->head);
+        initial.seq = seq;
+        auto folded = foldFrom(initial, commits);
         if (!folded) return std::unexpected(folded.error());
         loaded.state = std::move(*folded);
         loaded.usedSnapshot = true;
@@ -81,6 +88,9 @@ std::expected<LoadedState, Error> loadState(std::string_view sessionDir, const L
         loaded.latestValidSnapshotSeq = seq;
         loaded.validSnapshotAtStateSeq = (loaded.state.seq == seq);
         return loaded;
+    }
+    if (baseSeq > 0) {
+        return std::unexpected(Error{"log_corrupt", "no valid snapshot for reclaimed log"});
     }
     auto folded = fold(commits);
     if (!folded) return std::unexpected(folded.error());
@@ -177,8 +187,7 @@ std::optional<SessionFingerprint> fingerprintSessionDir(std::string_view session
         const std::string name = entry.path().filename().string();
         if (ec || relative.starts_with("blobs/")) continue;
         const bool relevant = name == "header.json" || name == "base.json" ||
-                              name == "entries.log" || name == "tasks.log" ||
-                              name == "tasks.json" || name == "misc.log" ||
+                              name == "entries.log" || name == "tasks.log" || name == "misc.log" ||
                               (name.starts_with("commits-") && name.ends_with(".log")) ||
                               (name.starts_with("snap-") && name.ends_with(".snap")) ||
                               relative.starts_with("docs/") || relative.starts_with("journals/");
@@ -196,20 +205,6 @@ std::optional<SessionFingerprint> fingerprintSessionDir(std::string_view session
     std::ranges::sort(result.files, [](const auto &a, const auto &b) { return a.name < b.name; });
     return result;
 }
-std::uint64_t maxLogSegment(const SessionFingerprint &fingerprint) {
-    std::uint64_t maxIndex = 0;
-    for (const auto &stamp : fingerprint.files) {
-        if (!stamp.name.starts_with("log-") || !stamp.name.ends_with(".seg")) continue;
-        const std::string_view digits(stamp.name.data() + 4, stamp.name.size() - 8);
-        std::uint64_t index = 0;
-        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), index);
-        if (parsed.ec == std::errc{} && parsed.ptr == digits.data() + digits.size()) {
-            maxIndex = std::max(maxIndex, index);
-        }
-    }
-    return maxIndex;
-}
-
 void rememberCacheEntry(const std::shared_ptr<SessionStoreCache> &cache, const std::string &key,
                         SessionStoreCache::Entry entry) {
     if (!cache) return;
@@ -287,7 +282,8 @@ std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir,
 }
 
 std::expected<Session, Error> Session::openWritable(std::string_view sessionDir, LogConfig config,
-                                                    SnapshotConfig snapshotConfig) {
+                                                    SnapshotConfig snapshotConfig,
+                                                    DocCatalog docs) {
     auto writer = LogWriter::open(sessionDir, config);
     if (!writer) return std::unexpected(writer.error());
     const LogHeader header = (*writer)->header();
@@ -321,8 +317,8 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
     session.m_truncated = (*writer)->wasTruncated();
     session.m_readOnly = false;
     session.m_writer = std::move(*writer);
-    session.m_builder =
-        std::make_unique<CommitBuilder>(*session.m_writer, std::move(loaded->state));
+    session.m_builder = std::make_unique<CommitBuilder>(*session.m_writer, std::move(loaded->state),
+                                                        ClockFn{}, std::move(docs));
     return session;
 }
 
@@ -415,6 +411,16 @@ std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessio
     return loaded;
 }
 
+void SessionStore::setDocCatalog(DocCatalog docs) {
+    std::scoped_lock lock(m_docMutex);
+    m_docs = std::move(docs);
+}
+
+DocCatalog SessionStore::docCatalog() const {
+    std::scoped_lock lock(m_docMutex);
+    return m_docs;
+}
+
 std::expected<Session, Error> SessionStore::openWritable(std::string_view sessionId,
                                                          LogConfig config,
                                                          SnapshotConfig snapshotConfig) const {
@@ -422,6 +428,7 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
         return std::unexpected(Error{"invalid_session_id", "invalid session id"});
     }
     const std::string dir = sessionPath(sessionId);
+    const DocCatalog docs = docCatalog();
     auto diskHeader = readHeader(dir);
     if (diskHeader && diskHeader->format == kLogFormat) {
         auto lock = WriteLock::acquire(dir);
@@ -445,7 +452,8 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
                     cached->validSnapshotAtStateSeq, snapshotConfig, &referencedBlobs);
                 if (!snap) return std::unexpected(snap.error());
                 const bool wroteSnapshot = *snap;
-                const std::uint64_t segmentIndex = maxLogSegment(*fingerprint);
+                auto segmentIndex = split::maxSegmentIndex(dir);
+                if (!segmentIndex) return std::unexpected(segmentIndex.error());
                 auto base = readBaseSeq(dir);
                 if (!base) return std::unexpected(base.error());
 
@@ -457,7 +465,7 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
                 writer->m_existing = cached->commits;
                 writer->m_lock = std::move(*lock);
                 writer->m_baseSeq = base->value_or(0);
-                writer->m_segmentIndex = segmentIndex == 0 ? 1 : segmentIndex;
+                writer->m_segmentIndex = *segmentIndex == 0 ? 1 : *segmentIndex;
                 writer->m_truncated = cached->truncated;
                 const bool recoverBase = cached->usedSnapshot && cached->validSnapshotAtStateSeq &&
                                          writer->m_baseSeq < stateSeq;
@@ -483,11 +491,11 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
                     wroteSnapshot ? stateSeq : cached->latestValidSnapshotSeq;
                 session.m_validSnapshotAtStateSeq =
                     wroteSnapshot || cached->validSnapshotAtStateSeq;
-                session.m_truncated = cached->truncated;
+                session.m_truncated = writer->m_truncated;
                 session.m_readOnly = false;
                 session.m_writer = std::move(writer);
-                session.m_builder =
-                    std::make_unique<CommitBuilder>(*session.m_writer, *cached->state);
+                session.m_builder = std::make_unique<CommitBuilder>(
+                    *session.m_writer, *cached->state, ClockFn{}, docs);
                 session.m_cache = m_cache;
                 return session;
             }
@@ -495,7 +503,7 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
         // 未命中缓存：释放临时锁，走完整校验/加载路径。
         lock->reset();
     }
-    auto loaded = Session::openWritable(dir, config, snapshotConfig);
+    auto loaded = Session::openWritable(dir, config, snapshotConfig, docs);
     if (!loaded) return std::unexpected(loaded.error());
     loaded->m_cache = m_cache;
     return loaded;

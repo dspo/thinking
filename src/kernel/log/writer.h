@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -53,7 +54,8 @@ private:
     friend class SessionStore;
 
     struct Request {
-        std::string line;
+        std::map<std::string, std::string> records;
+        std::string marker;
         std::expected<void, Error> result;
         bool done = false;
     };

@@ -11,13 +11,10 @@
   header.json                # {"format":1,"sessionId":"<uuidv7>","createdAt":<ms>}
   write.lock                 # 仅可写打开期间 flock(LOCK_EX)；只读打开不碰
   commits-000001.log         # 提交 marker 文件（段文件；行式 UTF-8 JSON，见 §2）
-  entries.log                # entry 记录（不可变 entry wire op，按 (seq,i) 定位）
-  tasks.log                  # checkpoint 之后新增 task 记录
-  tasks.json                 # checkpoint 当前任务值 {"seq":<baseSeq>,"tasks":{...}}
-  misc.log                   # signal/recipe/其它 op 记录
-  docs/latest/<name>.json    # latest 文档 checkpoint 当前值 {"seq","v","value"}
-  docs/latest/<name>.log     # latest 文档 checkpoint 之后的 doc_patch 记录
-  docs/history/<name>.log    # rewindable 文档 base+delta 全量历史记录
+  entries.log                # entry 记录（唯一转录存储；仅追加，checkpoint 不重写）
+  tasks.log                  # checkpoint 之后新增 task 记录（checkpoint 后回收）
+  misc.log                   # signal/recipe/其它 op 记录（checkpoint 后回收）
+  docs/<name>.log            # 文档 doc/doc_patch 记录（checkpoint 后回收；当前值在快照中）
   journals/<taskId>.jsonl    # task-scoped effect 记录（终态任务退休；checkpoint 后旧 tail 可回收）
   blobs/<hash>               # 内容寻址大值 blob（见 §2.1）
   base.json                  # checkpoint 基线标记 {"seq":<seq>}（见 §5）
@@ -26,8 +23,8 @@
 
 - `header.json` 用 `writeAtomic`（同目录临时文件 + fsync + rename）写入；`format` 是日志记录编码版本（当前 1）。
 - marker 段文件编号 6 位零填充，从 1 递增；默认单段上限 64 MiB（`log.segmentBytes` 可配），超过后新开下一段。只读打开按编号顺序扫所有段。
-- 记录文件按 op 类别拆分：`entry` → `entries.log`；`task` → `tasks.log`（checkpoint 时把当前任务值固化到 `tasks.json` 并回收已消费 tail）；`doc`/`doc_patch` → 按 `docHistoryOf(name)` 写入 `docs/latest/<name>.log` 或 `docs/history/<name>.log`；`effect` → 按 key 前缀 `<taskId>:` 写入 `journals/<taskId>.jsonl`；其余 op → `misc.log`。
-- 文档历史策略：`latest`（`live`/`usage`/`inbox`/`routes`/`prompt`/`approvals`/`textfile`）只保留当前值，checkpoint 时写 `<name>.json` 并回收 tail delta；`rewindable`（`meta`/`agent`/`todo` 及扩展私有文档 `x.*`）保留 base（首个完整 `doc` 值或 checkpoint base）+ 后续 `doc_patch` 增量流，用于历史重放/回退。
+- 记录文件按 op 类别拆分：`entry` → `entries.log`；`task` → `tasks.log`；`doc`/`doc_patch` → `docs/<name>.log`；`effect` → 按 key 前缀 `<taskId>:` 写入 `journals/<taskId>.jsonl`；其余 op → `misc.log`。
+- 文档均为当前值语义；文档写入编码由文档定义（`DocCatalog`）声明（见 §3.2），不保留需要 as-of 读取方的 rewindable 历史文件。
 - 会话目录只在 `createSession` 时创建；其他路径**不得创建占位会话**。只读打开绝不创建/改写任何文件（含记录文件修复）。
 
 ## 2. 记录帧（marker 与分类记录）
@@ -46,7 +43,7 @@
 ```
 
 - `seq` 从 1 起严格 +1；`ts` 毫秒整数；`desc.k` 为记录类别（`e` entry / `t` task / `d` doc / `f` effect / `m` 其它），`desc.i` 为该提交内 op 序号；`crc = xxh3_64(canonical({"seq":<seq>,"ts":<ts>,"ops":<wire ops>}))`，其中 wire ops 按 descriptor 顺序从分类记录取出。
-- 写：分类记录追加（`write + fsync` 落盘）后追加 marker 行（整行一次写满 + `fsync`）。实现 group commit：并发提交排队，一次 `write + fsync` 写多条完整 marker/记录行。单写者由 `write.lock` 保证。
+- 写：group commit 批内先聚合写入所有受影响分类记录文件（每文件一次 `write`），`fsync=true` 时每个受影响记录文件 flush 一次，再写所有 marker 行（整行写满）并 flush marker 段；`fsync=false` 关闭全部 fsync（普通进程崩溃一致性）。marker 落盘是提交点，顺序保证 marker 不先于其记录持久化。单写者由 `write.lock` 保证。
 - 读：按段扫 marker，逐行校验 JSON、字段、`crc` 与 `seq` 连续；按 `(k,seq,i)` 从分类文件取记录并解析 blob 引用。
   - **尾部撕裂**（最后一条记录/marker 无换行或 JSON 不完整）：只读打开视作日志终点（不修盘）；可写打开修复尾部残行、截断 marker 文件到最后一个有效提交末尾，并清理 `seq > lastValidSeq` 的未提交分类记录后再追加。
   - **中间损坏**（无效行/CRC 不符之后还有非空数据）：可写打开失败 `log_corrupt{seq?}`；只读打开在首个无效行停止（不猜测后续）。
@@ -57,7 +54,7 @@
 - `BlobStore` 对大于阈值的字符串（`kBlobStringThreshold = 1024`）以及序列化后超过 `kBlobContainerThreshold = 4096` 的容器，写入 `blobs/<xxh3_hex>`（canonical JSON），日志/快照的 wire 值只保留 `{"$blob":"<16hex>","$size":<n>}` 引用。
 - 原对象若包含保留键 `$blob`/`$size` 会整体外置，避免引用结构碰撞；blob 按内容寻址自动去重，重复模型目录/文件读取/事件 payload 只存一份。
 - CRC 对 wire ops（含引用）计算；读取/折叠前解析引用并校验 blob hash/size，缺失或 hash 不匹配返回 `blob_missing` / `blob_corrupt`（fail-closed）。只读打开绝不创建 blob。
-- checkpoint 成功后按 snapshot 引用集合 GC 未被引用的 blob。
+- checkpoint 成功后按保留 snapshot 与记录文件引用集合 GC 未被引用的 blob。
 
 ## 3. 提交（Commit）与 op 词汇
 
@@ -81,9 +78,9 @@
 ```
 
 - `doc` 为整值替换（latest-wins）；`v` 必须等于该 name 当前已知版本（内核核心文档 v1，见 kernel.md §3）；未知 v → `doc_version_unsupported`。
-- 写入磁盘时，Builder 对已有文档自动把更新编码为 `doc_patch` 差分（`{"r":新值}` 替换，`{"d":{key:子差分},"x":[删除key]}` 对象字段增量，`{}` 无变化）；`fold` 按当前文档值应用差分，文档状态始终为当前值；历史是否保留按 rewindable/latest 策略落盘（见 §1）。
+- 写入磁盘时，`CommitBuilder` 只按文档定义声明的编码执行：`Delta` 文档对已有文档把更新编码为 `doc_patch` 差分（`{"r":新值}` 替换，`{"d":{key:子差分},"x":[删除key]}` 对象字段增量，`{}` 无变化且对任意 JSON 形状都是 no-op）；`Full` 文档始终写整值 `doc`。核心文档编码在 `kernel/state/doc.h` 定义表中逐一声明（数组形状的 `inbox` 为 `Full`，其余核心对象文档为 `Delta`），扩展通过 `ExtensionDefinition.documents` 声明私有文档编码。
 - 扩展私有文档 `x.<ext>.<name>` 同样适用，由扩展负责内容形状。
-- 文档持久化历史策略由 `docHistoryOf(name)` 决定：latest 仅当前值（checkpoint 后 tail 回收）；rewindable 保留 base+delta 历史流。`fold` 对所有文档均为纯函数应用（`doc` 整值替换、`doc_patch` 增量应用），不改变状态语义。
+- `fold` 对所有文档均为纯函数应用（`doc` 整值替换、`doc_patch` 增量应用），不改变状态语义；所有文档只保留当前值，checkpoint 后 tail 记录回收。
 
 ### 3.3 `task`
 
@@ -161,12 +158,12 @@ class SessionWriter {                                 // 单写者；线程安�
 `snap-<seq>.snap` 单文件 canonical JSON（checkpoint 基线，默认只保留最新一份）：
 
 ```json
-{"kind":"snapshot","v":1,"format":1,"sessionId":"...","seq":7,"stateHash":"<16hex>","state":{...展开的 SessionState...}}
+{"kind":"snapshot","v":1,"format":1,"sessionId":"...","seq":7,"stateHash":"<16hex>","entriesHash":"<16hex>","state":{"seq":7,"docs":{...},"tasks":{...},"effects":{...},"signals":{...},"recipes":{...},"counters":{...}}}
 ```
 
-- `state` 按 blob-ref 编码（大值外置），解码后校验 `stateHash = xxh3_64(canonical(resolvedState))`；`seq` 为 checkpoint 基线提交；`state` 不包含已退休的终态 task effect。
-- 写 checkpoint 时机：当前活跃日志达到 `intervalCommits`（默认 256）或 `bytesThreshold`（默认 8 MiB）时；写 `snap-<seq>.snap` 并 fsync，随后写 `base.json {"seq":<seq>}`，再删除旧 `commits-*.log`（回收所有 ≤baseSeq 的提交）、把 `tasks.json` 固化为当前任务值、把 latest 文档固化为 `<name>.json` 并回收其 tail log、回收旧 tail `journals/*`，最后 GC 未引用 blob。崩溃安全顺序保证：base marker 前旧日志仍在；base 后旧日志被跳过/清理。rewindable 文档的 base+delta 历史保留。
-- 打开算法：`LogReader` 读取 `base.json` 的 `baseSeq`（缺省 0）；日志中 `seq ≤ baseSeq` 的行视为旧日志跳过，保留的提交必须从 `baseSeq+1` 连续。`loadState` 以日志尾（无保留日志时为 baseSeq）为 tail，选择校验通过的 `snap-*` 并从该快照折叠保留尾部提交；无有效快照则从头折叠保留日志。只读打开不清理/不写盘。
+- `state` 只含可变状态（`docs`/`tasks`/`effects`/`signals`/`recipes`/`counters`），不内联 entries；按 blob-ref 编码（大值外置），解码后校验 `stateHash = xxh3_64(canonical(resolvedState))`；`entriesHash = xxh3_64(canonical(entries/entryOrder/head))` 用于校验从 `entries.log` 重建的 entries；`seq` 为 checkpoint 基线提交。
+- 写 checkpoint 时机：当前活跃日志达到 `intervalCommits`（默认 256）或 `bytesThreshold`（默认 8 MiB）时；写 `snap-<seq>.snap` 并 fsync，随后写 `base.json {"seq":<seq>}`，再删除旧 `commits-*.log`（回收所有 ≤baseSeq 的提交）、清空 tail `tasks.log`/`misc.log`/`docs/`/`journals/`（`entries.log` 保持仅追加不重写），最后按保留 snapshot 与记录文件的引用集合 GC 未引用 blob。崩溃安全顺序保证：base marker 前旧日志仍在；base 后旧日志被跳过/清理。
+- 打开算法：`LogReader` 读取 `base.json` 的 `baseSeq`（缺省 0）；日志中 `seq ≤ baseSeq` 的行视为旧日志跳过，保留的提交必须从 `baseSeq+1` 连续。`loadState` 以日志尾（无保留日志时为 baseSeq）为 tail，按 seq 降序选择 `stateHash` 有效且从 `entries.log` 重建 entries 的 `entriesHash` 相符的 `snap-*`，附加 entries 后折叠保留尾部提交；无有效快照时仅在 `baseSeq == 0` 从头折叠保留日志，`baseSeq > 0` 缺失有效快照 fail-closed（`log_corrupt`）。只读打开不清理/不写盘。
 
 ## 6. 打开模式
 
@@ -177,6 +174,6 @@ class SessionWriter {                                 // 单写者；线程安�
 
 ## 7. 状态哈希与折叠确定性
 
-- `fold(header, records) -> SessionState` 纯函数；同样输入任何进程逐字段相同；快照 `state` 与全量折叠结果 `canonical` 字节相等（I1）。
+- `fold(header, records) -> SessionState` 纯函数；同样输入任何进程逐字段相同；快照可变状态与折叠结果的可变部分 canonical 一致，entries 由 `entries.log` 唯一承载（I1）。
 - SessionState 规范化序列化：键序按 canonical 排序；不包含派生缓存（调度队列、wakeState、投影缓存）。
 - 每个 commit 只在其全部 ops 折叠成功后可见；读侧（视图/状态查询）看到的 `seq` 永远对应完整提交。

@@ -18,6 +18,7 @@
 using thinking::kernel::CommitBuilder;
 using thinking::kernel::createSessionDir;
 using thinking::kernel::DocOp;
+using thinking::kernel::entriesStateHash;
 using thinking::kernel::EntryOp;
 using thinking::kernel::Error;
 using thinking::kernel::fold;
@@ -28,6 +29,8 @@ using thinking::kernel::LogConfig;
 using thinking::kernel::LogHeader;
 using thinking::kernel::LogReader;
 using thinking::kernel::LogWriter;
+using thinking::kernel::mutableStateHash;
+using thinking::kernel::mutableStateToJson;
 using thinking::kernel::objectOf;
 using thinking::kernel::Op;
 using thinking::kernel::readSnapshotFile;
@@ -117,20 +120,25 @@ static void testSnapshotEncodeAndValidate() {
     check(encoded.has_value(), "snap.encode.ok");
     if (encoded) {
         auto json = thinking::kernel::parseJson(*encoded);
+        const Json *snapState = json ? json->find("state") : nullptr;
         check(json.has_value() && json->find("kind")->asString() == "snapshot" &&
                   json->find("v")->asInt() == 1 && json->find("format")->asInt() == 1 &&
                   json->find("sessionId")->asString() == header.sessionId &&
                   json->find("seq")->asInt() == 2 &&
-                  json->find("stateHash")->asString() == stateHash(*state) &&
-                  json->find("state")->isObject(),
+                  json->find("stateHash")->asString() == mutableStateHash(*state) &&
+                  json->find("entriesHash")->asString() == entriesStateHash(*state) &&
+                  snapState != nullptr && snapState->isObject() &&
+                  snapState->find("entries") == nullptr &&
+                  snapState->find("entryOrder") == nullptr && snapState->find("head") == nullptr,
               "snap.encode.fields");
         auto decoded = thinking::kernel::decodeSnapshot(header, *encoded);
         check(decoded.has_value() && decoded->seq == 2 &&
-                  thinking::kernel::canonicalState(decoded->state) ==
-                      thinking::kernel::canonicalState(*state),
+                  thinking::kernel::canonical(mutableStateToJson(decoded->state)) ==
+                      thinking::kernel::canonical(mutableStateToJson(*state)) &&
+                  decoded->entriesHash == entriesStateHash(*state),
               "snap.decode.roundtrip");
         std::string tampered = *encoded;
-        const std::size_t pos = tampered.find(stateHash(*state));
+        const std::size_t pos = tampered.find(mutableStateHash(*state));
         if (pos != std::string::npos) tampered[pos] = tampered[pos] == '0' ? '1' : '0';
         auto badHash = thinking::kernel::decodeSnapshot(header, tampered);
         check(!badHash.has_value() && badHash.error().code == "snapshot_mismatch",
@@ -148,8 +156,9 @@ static void testSnapshotEncodeAndValidate() {
     check(writeSnapshotFile(dir, header, *state).has_value(), "snap.write.file");
     auto readBack = readSnapshotFile(dir, header, 2);
     check(readBack.has_value() && readBack->seq == 2 &&
-              thinking::kernel::canonicalState(readBack->state) ==
-                  thinking::kernel::canonicalState(*state),
+              thinking::kernel::canonical(mutableStateToJson(readBack->state)) ==
+                  thinking::kernel::canonical(mutableStateToJson(*state)) &&
+              readBack->entriesHash == entriesStateHash(*state),
           "snap.read.file_roundtrip");
     // filename seq mismatch
     const std::string wrongName = (std::filesystem::path(dir) / "snap-9.snap").string();
@@ -188,7 +197,7 @@ static void testOpenUsesSnapshotAndFallback() {
         check(encoded3.has_value(), "snap.open.encode3");
         if (encoded3) {
             std::string bad = *encoded3;
-            const std::size_t pos = bad.find(stateHash(*state3));
+            const std::size_t pos = bad.find(mutableStateHash(*state3));
             if (pos != std::string::npos) bad[pos] = bad[pos] == '0' ? '1' : '0';
             check(writeAtomicFile((std::filesystem::path(dir) / "snap-3.snap").string(), bad)
                       .has_value(),

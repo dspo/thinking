@@ -8,6 +8,7 @@
 
 #include "kernel/commit/ops.h"
 #include "kernel/common/ids.h"
+#include "kernel/state/doc.h"
 #include "kernel/task/abort.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/view/messages.h"
@@ -101,7 +102,7 @@ std::expected<Json, Error> createSessionCommand(HostCommandContext &context, con
     }
     auto created = context.store->createSession(sessionId, createdAt);
     if (!created) return std::unexpected(created.error());
-    auto session = kernel::Session::openWritable(context.store->sessionPath(sessionId));
+    auto session = context.store->openWritable(sessionId);
     if (!session) return std::unexpected(session.error());
     const Json meta = objectOf({{"sessionId", Json(sessionId)},
                                 {"title", Json(title)},
@@ -697,6 +698,14 @@ std::expected<Json, Error> applyRegistryCommand(HostCommandContext &context, con
     auto loaded = runtime::loadRegistry(loadOptions);
     if (!loaded) return std::unexpected(loaded.error());
     context.registry = std::move(*loaded);
+    kernel::DocCatalog docs;
+    for (const auto &extension : context.registry.extensions()) {
+        for (const auto &document : extension.definition.documents) {
+            docs.declare(document.name, document.encoding == "full" ? kernel::DocEncoding::Full
+                                                                    : kernel::DocEncoding::Delta);
+        }
+    }
+    if (context.store != nullptr) context.store->setDocCatalog(std::move(docs));
     context.extensionsDir = extensionsDir;
     context.builtinsBundlePath = builtinsBundlePath;
     return objectOf({{"registryHash", Json(context.registry.hash())}});

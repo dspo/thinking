@@ -23,6 +23,8 @@ struct SnapshotConfig {
 struct SnapshotData {
     std::uint64_t seq = 0;
     std::string stateHash;
+    std::string entriesHash;
+    // 只含可变状态（docs/tasks/effects/signals/recipes/counters）。
     SessionState state;
 };
 

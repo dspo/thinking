@@ -25,35 +25,6 @@
 
 namespace thinking::kernel {
 
-namespace {
-
-std::expected<std::uint64_t, Error> maxSegmentIndex(const std::filesystem::path &dir) {
-    std::uint64_t maxIndex = 0;
-    std::error_code ec;
-    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!split::isMarkerFileName(name)) continue;
-        const std::string digits = name.substr(8, name.size() - 12);
-        bool allDigits = !digits.empty();
-        for (const char c : digits) {
-            if (c < '0' || c > '9') {
-                allDigits = false;
-                break;
-            }
-        }
-        if (!allDigits) continue;
-        std::uint64_t index = 0;
-        for (const char c : digits) {
-            index = index * 10U + static_cast<std::uint64_t>(c - '0');
-        }
-        maxIndex = std::max(maxIndex, index);
-    }
-    if (ec) return std::unexpected(Error{"io_error", "list segments: " + ec.message()});
-    return maxIndex;
-}
-
-}  // namespace
-
 LogWriter::~LogWriter() { close(); }
 
 std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::open(std::string_view sessionDir,
@@ -76,8 +47,7 @@ std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::openInternal(
     writer->m_truncated = reader->truncated();
     writer->m_lock = reader->releaseLock();
 
-    const std::filesystem::path dir(sessionDir);
-    auto maxIndex = maxSegmentIndex(dir);
+    auto maxIndex = split::maxSegmentIndex(sessionDir);
     if (!maxIndex) return std::unexpected(maxIndex.error());
     writer->m_segmentIndex = *maxIndex == 0 ? 1 : *maxIndex;
     const auto openResult = writer->openSegment(writer->m_segmentIndex);
@@ -143,6 +113,13 @@ std::expected<void, Error> LogWriter::rollSegment() {
 
 std::expected<void, Error> LogWriter::writeBatch(
     const std::vector<std::shared_ptr<Request>> &batch) {
+    std::map<std::string, std::string> records;
+    for (const auto &request : batch) {
+        for (const auto &[path, content] : request->records) records[path] += content;
+    }
+    auto recordsWritten = split::writeRecords(records, m_config.fsync);
+    if (!recordsWritten) return recordsWritten;
+
     std::string buffer;
     auto flush = [this, &buffer]() -> std::expected<void, Error> {
         if (buffer.empty()) return {};
@@ -162,7 +139,7 @@ std::expected<void, Error> LogWriter::writeBatch(
     };
 
     for (const auto &request : batch) {
-        std::string one = request->line;
+        std::string one = request->marker;
         one.push_back('\n');
         const std::size_t buffered = buffer.size();
         if (m_currentSize > 0 && m_currentSize + buffered + one.size() > m_config.segmentBytes) {
@@ -209,14 +186,14 @@ std::expected<void, Error> LogWriter::appendCommit(std::string_view line) {
     const std::uint64_t seq = static_cast<std::uint64_t>(seqField->asInt());
     const std::int64_t ts = tsField->asInt();
     Json descriptors;
-    auto appended = split::appendOps(m_sessionDir, seq, *opsField, &descriptors);
-    if (!appended) return std::unexpected(appended.error());
+    auto records = split::prepareOps(m_sessionDir, seq, *opsField, &descriptors);
+    if (!records) return std::unexpected(records.error());
     auto marker = split::encodeMarker(seq, ts, crcField->asString(), descriptors);
     if (!marker) return std::unexpected(marker.error());
-    normalized = *marker;
 
     auto request = std::make_shared<Request>();
-    request->line = std::move(normalized);
+    request->records = std::move(*records);
+    request->marker = std::move(*marker);
 
     std::unique_lock<std::mutex> lock(m_mutex);
     if (m_closed) return std::unexpected(Error{"io_error", "log writer closed"});
@@ -299,7 +276,8 @@ std::expected<void, Error> LogWriter::resetForBase(std::uint64_t baseSeq,
         std::filesystem::remove(entry.path(), rmEc);
     }
     if (ec) return std::unexpected(Error{"io_error", "cleanup logs: " + ec.message()});
-    auto resetData = split::resetCheckpoint(m_sessionDir, baseSeq, state);
+    (void)state;
+    auto resetData = split::resetCheckpoint(m_sessionDir, baseSeq);
     if (!resetData) return std::unexpected(resetData.error());
     m_baseSeq = baseSeq;
     m_existing = std::make_shared<std::vector<LogCommit>>();

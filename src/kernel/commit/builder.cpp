@@ -15,8 +15,12 @@ std::int64_t systemNowMs() {
         .count();
 }
 
-CommitBuilder::CommitBuilder(LogWriter &writer, SessionState initial, ClockFn clock)
-    : m_writer(writer), m_state(std::move(initial)), m_clock(std::move(clock)) {}
+CommitBuilder::CommitBuilder(LogWriter &writer, SessionState initial, ClockFn clock,
+                             DocCatalog docs)
+    : m_writer(writer),
+      m_state(std::move(initial)),
+      m_clock(std::move(clock)),
+      m_docs(std::move(docs)) {}
 
 std::expected<CommitInfo, Error> CommitBuilder::commit(std::vector<Op> ops, CommitOptions opts) {
     std::scoped_lock lock(m_mutex);
@@ -32,6 +36,7 @@ std::expected<CommitInfo, Error> CommitBuilder::commit(std::vector<Op> ops, Comm
     for (auto &storageOp : storageOps) {
         if (!std::holds_alternative<DocOp>(storageOp)) continue;
         const DocOp &doc = std::get<DocOp>(storageOp);
+        if (m_docs.encodingOf(doc.name) != DocEncoding::Delta) continue;
         const auto oldIt = m_state.docs.find(doc.name);
         if (oldIt == m_state.docs.end() || oldIt->second.v != doc.v) continue;
         storageOp = DocPatchOp{doc.name, doc.v, diffDocPatch(oldIt->second.value, doc.value)};
