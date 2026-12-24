@@ -23,6 +23,7 @@
 #include "kernel/log/open.h"
 #include "kernel/state/fold.h"
 #include "runtime/boundary/ffi.h"
+#include "support/timeout.h"
 #include "thinking/host.h"
 
 using thinking::CommandEnvelope;
@@ -569,9 +570,9 @@ int main() {
                                                     objectOf({{"session", Json(noCredSession)},
                                                               {"text", Json("hello")},
                                                               {"mode", Json("prompt")}})});
-    check(
-        noCredInput.has_value() && pollIdle(*host, noCredSession, std::chrono::milliseconds(5000)),
-        "opencode.nocred.idle");
+    check(noCredInput.has_value() &&
+              pollIdle(*host, noCredSession, thinking::test::scaledTimeout(5000)),
+          "opencode.nocred.idle");
     {
         SessionStore store(root);
         auto ro = store.openReadOnly(noCredSession);
@@ -673,7 +674,7 @@ int main() {
                                               objectOf({{"session", Json(sessionId)},
                                                         {"text", Json("hello opencode")},
                                                         {"mode", Json("prompt")}})});
-    check(input.has_value() && pollIdle(*host, sessionId, std::chrono::milliseconds(8000)),
+    check(input.has_value() && pollIdle(*host, sessionId, thinking::test::scaledTimeout(8000)),
           "opencode.route.idle");
     const auto messages = server.requestsFor("/anthropic/v1/messages");
     check(messages.size() == 2 && server.refreshCalls() == 1,
@@ -740,7 +741,7 @@ int main() {
                                                   objectOf({{"session", Json(sessionId)},
                                                             {"text", Json("unauthorized run")},
                                                             {"mode", Json("prompt")}})});
-    check(failInput.has_value() && pollIdle(*host, sessionId, std::chrono::milliseconds(8000)),
+    check(failInput.has_value() && pollIdle(*host, sessionId, thinking::test::scaledTimeout(8000)),
           "opencode.authfail.idle");
     const auto failMessages = server.requestsFor("/anthropic/v1/messages");
     check(failMessages.size() == 2 && server.refreshCalls() == 1,
@@ -839,9 +840,9 @@ int main() {
                                                       objectOf({{"session", Json(toolSession)},
                                                                 {"text", Json("TOOL_LOOP_MARKER")},
                                                                 {"mode", Json("prompt")}})});
-        check(
-            toolInput.has_value() && pollIdle(*host, toolSession, std::chrono::milliseconds(8000)),
-            "opencode.toolloop.idle");
+        check(toolInput.has_value() &&
+                  pollIdle(*host, toolSession, thinking::test::scaledTimeout(8000)),
+              "opencode.toolloop.idle");
         check(server.requestsFor("/anthropic/v1/messages").size() == 3,
               "opencode.toolloop.three_requests");
         SessionStore toolStore(root);
@@ -876,7 +877,8 @@ int main() {
             host->submit(CommandEnvelope{5, "compact", objectOf({{"session", Json(toolSession)}})});
         check(compact.has_value(), "opencode.compact.command");
         bool compacted = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        const auto deadline =
+            std::chrono::steady_clock::now() + thinking::test::scaledTimeout(5000);
         while (std::chrono::steady_clock::now() < deadline) {
             SessionStore compactStore(root);
             auto compactRo = compactStore.openReadOnly(toolSession);
