@@ -22,7 +22,7 @@ template <typename T>
 }
 
 [[nodiscard]] inline std::span<const std::uint8_t> bytesOf(std::string_view data) noexcept {
-    return {reinterpret_cast<const std::uint8_t *>(data.begin()), data.size()};
+    return {reinterpret_cast<const std::uint8_t *>(data.data()), data.size()};
 }
 
 template <typename T, typename... Args>
@@ -37,7 +37,8 @@ void destroyCallbackState(T *state) noexcept {
 
 // BND-FFI：C ABI 返回字符串的分配/释放收口（调用方用 thinking_free 释放）。
 [[nodiscard]] inline char *dupCString(std::string_view text) {
-    char *out = static_cast<char *>(std::malloc(text.size() + 1));  // NOLINT(cppcoreguidelines-no-malloc)
+    char *out =
+        static_cast<char *>(std::malloc(text.size() + 1));  // NOLINT(cppcoreguidelines-no-malloc)
     if (out == nullptr) return nullptr;
     std::memcpy(out, text.data(), text.size());
     out[text.size()] = '\0';

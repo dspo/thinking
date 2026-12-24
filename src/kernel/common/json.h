@@ -1,10 +1,12 @@
 #pragma once
 
+#include <concepts>
 #include <cstdint>
 #include <expected>
 #include <map>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -24,6 +26,12 @@ public:
     explicit Json(bool v) : m_value(v) {}
     explicit Json(int v) : m_value(static_cast<std::int64_t>(v)) {}
     explicit Json(std::int64_t v) : m_value(v) {}
+    // LP64（Linux）上 long long 与 int64_t（long）是两个等秩整型，Json(1700LL)
+    // 会在 int/int64_t 间二义；显式模板承接其它整型（含 long long/long）。
+    template <typename T>
+        requires(std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, int> &&
+                 !std::is_same_v<T, std::int64_t>)
+    explicit Json(T v) : m_value(static_cast<std::int64_t>(v)) {}
     explicit Json(std::string v) : m_value(std::move(v)) {}
     explicit Json(std::string_view v) : m_value(std::string(v)) {}
     explicit Json(const char *v) : m_value(std::string(v)) {}

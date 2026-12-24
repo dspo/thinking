@@ -21,9 +21,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// file_time_type → Epoch 毫秒（file_clock::to_sys 为 C++20 标准接口；本 libc++ 无 clock_cast）。
+// file_time_type → Epoch 毫秒（不依赖各标准库对 file_clock::to_sys/clock_cast 的差异）。
 [[nodiscard]] std::int64_t MtimeMs(const fs::file_time_type &tp) {
-    const auto sys = std::chrono::file_clock::to_sys(tp);
+    const auto sys = std::chrono::system_clock::now() +
+                     std::chrono::duration_cast<std::chrono::system_clock::duration>(
+                         tp - fs::file_time_type::clock::now());
     return std::chrono::duration_cast<std::chrono::milliseconds>(sys.time_since_epoch()).count();
 }
 
