@@ -3,8 +3,9 @@
 > 状态：**v0.1.0 定稿（2026-12-24）**。S1–S5 全部任务已实施并通过验收；完成态架构索引见 `docs/architecture.md`，冻结规格见 `docs/spec/`，任务状态见 `docs/tasks/README.md`，发布记录见 `CHANGELOG.md`。仓库：本地 `~/projects/dspo/thinking`，发展期直接在 `main` 上开发（无 MR 概念）。
 > 定位：做一个 **C++ + QuickJS 的 durable agent kernel**——通用、独立维护；
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
-> 在此之前自带 CLI 与 TUI（Bun + Ink 视图客户端，**单进程**：进程内经 bun:ffi 加载 C ABI 共享库 `libthinking_c`，见 §6），**在仓库内即可体验完整 agent**，不必等宿主集成。
+> 在此之前自带 CLI 与 TUI（**C++23 + RTXUI** 单进程视图客户端，见 §6；2026-12-24 裁决由 Bun+Ink 切换，ADR 0024），**在仓库内即可体验完整 agent**，不必等宿主集成。
 > **实施级规格见 `docs/spec/`**（索引 `docs/spec/README.md`：现状、命令、日志/内核/运行时/扩展/TUI/测试规格）。
+> **2026-12-24 用户裁决（ADR 0024）**：TUI 选型从 Bun + Ink 切换为 **C++23 + RTXUI**；旧 `tui/` 已删除，`src/tui/` 先交付可交互原型供审批，批准后接线 `thinking_runtime` 的 Host 命令/事件通道（§6 与 D8 已按此更新；旧 ADR 0015 为历史记录）。
 > **可委托任务卡见 `docs/tasks/`**（索引 `docs/tasks/README.md`：S1–S5 共 48 个任务，含目标/依赖/范围/要点/验收 + 状态表 + 委托模板）。
 > 设计出处：语义对齐参考实现的公开文档与行为，实现原创（见 `README.md` 致意与 `AGENTS.md` 出处纪律）；仅在关键决策处引用。
 
@@ -215,7 +216,7 @@ Recipe = { id, seq, model, effort,
 |---|---|---|---|
 | **S1** | Durable Log & Fold | kernel（C++） | 日志格式/原子提交/快照/只读打开/折叠/迁移框架 + 测试 |
 | **S2** | Task Engine · Signal · Effect Journal | kernel（C++） | 任务状态机/调度/所有权/等待/wake/信号/效应重放/版本闸门 + 测试 |
-| **S3** | Runtime · View · CLI · 最小 TUI | runtime（C++）+ CLI（C++）+ TUI（Bun + Ink，同进程加载 native 核心） | 可弃求值池、确定性 step 环境、效应执行器与围栏、C ABI / 宿主通道（进程内 poll + 可选 stdio）、会话门面与视图协议、新 CLI、最小 TUI（单进程 Bun + Ink）+ 混沌测试 |
+| **S3** | Runtime · View · CLI · 最小 TUI | runtime（C++）+ CLI（C++）+ TUI（C++23 + RTXUI 单进程） | 可弃求值池、确定性 step 环境、效应执行器与围栏、C ABI / 宿主通道（进程内 poll + 可选 stdio）、会话门面与视图协议、新 CLI、最小 TUI（C++23 + RTXUI）+ 混沌测试 |
 | **S4** | Extensions & Agent as Tasks · 完整体验 TUI | extensions（TS）+ TUI | 扩展模型与全部内建扩展（generation/tool/coding/codemode/subagent/approvals/…）+ recipe 定理回归 + 完整 TUI 体验 |
 | **S5** | 导出 · 收尾 · 发布 v0.1 | 全仓 | 会话导出、fork/只读视图、跨端构建、文档/CI、TUI 收尾、库消费指南、tag |
 
@@ -301,7 +302,7 @@ Recipe = { id, seq, model, effort,
 4. **公开会话门面与视图协议**（`include/thinking/session.h`、`view.h`、`host.h`、`version.h`）：
    - `createSession/openSession/openReadOnly/listSessions/forkSession`（fork 完整语义在 S5 收尾）；`openView/commits/resume/loadEarlier/fillGap`、`live` 补丁通道；只读视图不启运行时。
 5. CLI（`thinking_cli`）：`init/open/fold/log/show/step/chaos …`，足以驱动测试与手工排查。
-6. **最小 TUI（Bun + Ink，单进程）**：见 §6 与 `docs/spec/tui.md`——Bun 进程内经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`（`runtime.md` §3），事件经 `poll()` 泵取；界面覆盖会话列表、新建/打开、发送消息、流式 Markdown、工具卡（玩具扩展）、审批卡、退出。
+6. **最小 TUI（C++23 + RTXUI，单进程）**：见 §6 与 `docs/spec/tui.md`——`thinking_tui` 同进程链接 `thinking_runtime`（Host 命令/事件 + `rtxui::PostTask`）；界面覆盖会话列表、新建/打开、发送消息、流式纯文本、工具卡、审批卡、退出。
 7. 测试：
    - 混沌：随机 kill -9（step 前后、效应意图后/结果前、提交前后）循环 N 次 → 恢复后状态与账本满足 I1–I3。
    - 确定性：同日志 + 同 registry 重放 → 相同 step 调用序列与结果。
@@ -368,63 +369,23 @@ Recipe = { id, seq, model, effort,
 
 ---
 
-## 6. TUI（Bun + Ink）
+## 6. TUI（C++23 + RTXUI）
 
 **定位**：仓库内的第一消费方与体验入口，也是视图协议/宿主通道的活体验收测试——不是第二产品。
 所有业务逻辑在内核/运行时/扩展；TUI 只做「渲染视图协议 + 发送命令」两件事。
 
-### 6.1 选型分析（记录）
+> 2026-12-24 用户裁决（ADR 0024）：原 Bun + Ink（TS/React）实现已删除；改用 **C++23 + RTXUI**（MIT，v0.1.5，FetchContent 固定版本，HTML/CSS 模板 + 响应式绑定，零第三方依赖）重写生产级 TUI Agent；暂不要求 stream Markdown，按流式纯文本输出/显示即可；**先交付可交互原型供用户过目，批准后再将原型接线真实功能**。冻结/实施规格见 `docs/spec/tui.md`，原型截图与复核入口见 `docs/tui-prototype.md`。
 
-| 候选 | 事实 | 优点 | 代价/风险 |
-|---|---|---|---|
-| **FTXUI**（C++） | MIT，~11k★，成熟稳定（v6.x）；C++20 | 编译期检查、体积小、与 C++ runtime 同进程直连 | 盒子靠函数手搭；无内建 Markdown，stream Markdown + 代码高亮/表格/嵌套列表全要手写；迭代慢（无热重载） |
-| **RTXUI**（C++23） | MIT、FTXUI 同作者、零第三方依赖（仅 stdlib）、HTML+CSS（flexbox/grid/动画/热重载/虚拟列表/鼠标/文本选区/CJK 宽度）；`<markdown>` 内建；800+ 测试 + fuzz + ASan/UBSan；跨 macOS/Linux/Windows | 布局与样式能力最强、开发体验最好、仍是 C++、可与 runtime 同进程 | **v0.1.5（2026-11），~50★，pre-1.0**，API 可能变动，与「偏好社区认可稳定版」相悖；内建 `<markdown>` 语法有限（列表不嵌套、无删除线/任务列表、代码块无逐 token 高亮，只能整段 CSS 上色），要满足「五脏俱全的 stream Markdown」须自行扩展/改其内部 |
-| **bun + Ink**（TS/React） | Ink 8.0.0 MIT，~40k★，React 19.3；已验证 Bun 1.4.5 下 `ink + react + marked + cli-highlight` 可运行；仓内已有 Bun（测试/构建） | 生态成熟稳定；React 组件模型；`<Static>` 渲染已提交条目 + 动态区渲染流式尾部，天然契合视图协议；Markdown 用 `marked` token → 自绘 Ink 组件、`cli-highlight`（highlight.js）做 ANSI 语法高亮、嵌套列表/任务列表/删除线/表格都容易；可直接复用 `extensions/providers/opencode/login_ui.ts`（同语言） | 采用**单进程**方案：Bun 进程内经 Node-API addon / bun:ffi 加载 C++ 核心（C ABI + `poll()` 事件泵，见 §6.2；stdio 通道仅留作调试）；Bun 运行期依赖（可用 `bun build --compile` 出单文件）；C++ 核心需提供可嵌入的 C ABI/事件泵 |
-
-**结论（当前推荐，记入 §9 D8）：选 bun + Ink 作为 TUI 栈**，理由：
-1. TUI 的架构角色就是「视图协议的独立消费方」——用 JSON 行 stdio 通道与 C++ 宿主解耦后，不要求它必须 C++；`thinking::runtime` 仍是纯 C++ 库，零 UI 依赖。
-2. 「stream Markdown 必做、五脏俱全」是硬需求；JS Markdown 生态（marked/markdown-it + highlight.js）比 RTXUI 内建 `<markdown>` / 手写 C++ 渲染器成熟得多，能覆盖嵌套列表、任务列表、删除线、表格、未闭合围栏流式重渲染与 ANSI 高亮。
-3. 成熟度符合仓库偏好：Ink 40k★ / 稳定大版本，RTXUI 仍 v0.1.x 小社区；Bun 已是仓库既有构建/测试工具，新增面小。
-4. Ink `<Static>` + 动态区的模型与「提交态 = 不可变条目 / live 补丁 = 临时区」一一对应，流式更新天然不整屏闪烁；登录卡直接消费既有 `LoginViewModel` 状态机。
-
-（保留项：若后续要求 TUI 必须与 runtime 同进程的 C++ 二进制，可退回 RTXUI 并自扩 markdown，或 FTXUI 手写渲染器；当前不选。）
-
-### 6.2 架构与形态
-
-- `tui/` 为 **单进程** 的 TypeScript 应用（Bun + Ink + React）：同一 OS 进程内加载 C++ 核心库（**Node-API addon（`.node`）优先，或 `bun:ffi` + 稳定 C ABI `include/thinking/c_api.h`**）；**不监听端口、不用 HTTP/WebSocket**。进程内传输与 CLI stdio 传输共用同一套 JSON 消息协议（视图 `openView/commits/resume/live`、命令 `send/steer/follow_up/approval/login…`），只是传输层不同（函数调用 vs stdin/stdout 管道；后者保留给调试/未来旁观者）。
-- **C++ 核心的可嵌入形态（新约束，写进 S3 设计）**：
-  - 公开 C ABI 门面 `include/thinking/c_api.h`（opaque 句柄 + JSON 消息；C++ 公开头仍是宿主直连用面，C ABI 是 Bun/N-API/FFI 用面，两者共享同一实现）。
-  - 运行时不得假定自己拥有进程主事件循环：拆出 **`poll(events, max, timeoutMs=0)` 泵接口**（返回提交增量 / `live` 补丁 / `wakeState`），Bun 主线程用 `setInterval(~16–33ms)` 或按 D10 的 ≤20Hz 合帧节奏调用；命令提交为同步函数。C++ 后台线程（I/O、QuickJS step 执行、libuv 私有 loop）只向内部 MPSC 队列投递，绝不从别的线程直接回调 JS——因此不需要依赖 N-API threadsafe function 的兼容性，FFI 方案也成立。
-  - 独立 C++ CLI（`thinking_cli`）仍可自己拥有主循环（libuv 驱动 poll + 定时唤醒），与嵌入模式共用内核与 runtime。
-- 崩溃域：单进程下 C++/QuickJS 崩溃会带走 TUI（仅影响仓内体验工具；Qink 宿主各自进程不受影响）——接受此取舍换单进程交付。
-- 打包：`bun build --compile` 出单文件 TUI 并嵌入/随附 native 库（嵌入原生库的支持需在 S3 做一次 spike 验证；不可行则同目录随附 `libthinking`，仍是单进程交付）。开发态 `bun tui/src/main.ts`。`THINKING_BUILD_TUI` 控制是否构建/打包 TUI（顶层 ON、被库消费时 OFF）。
-- 渲染结构：`<Static>` 渲染已提交条目（窗口 + 加载更早 + gap）；动态区渲染 streaming 助手消息（`live.patch` → React state，≤20Hz 合帧）、Composer、审批/登录卡、状态栏；检查面板用 Ink 全屏/弹层或 `useInput` 切换。
-- **Stream Markdown 必做**（「麻雀虽小五脏俱全」）：`marked`（或 markdown-it）token 流 → 自定义 Ink 组件：标题、段落、强调/粗体/删除线、行内代码、围栏代码块（`cli-highlight` / highlight.js ANSI 语法高亮；未闭合围栏流式期间按代码块渲染并随闭合补全）、有序/无序/嵌套/任务列表、引用块、链接、水平线、表格；流式增量按稳定块解析、节流合帧、不整屏闪烁重排；数学公式 / Mermaid 作为增强项（终端友好降级）。
-- 依赖（均 MIT）：`ink`、`react`、`marked`（或 `markdown-it`）、`cli-highlight`；Bun 仅作运行/打包工具（MIT）。
-
-### 6.3 界面（S3 最小 → S4 完整）
-
-| 区域 | 内容 | 阶段 |
-|---|---|---|
-| 会话列表 | 新建（cwd 可选）/打开/重命名/删除；S5：export/fork | S3 / S5 |
-| 转录视图 | 条目窗口（自动 load earlier、缺口提示）、**stream Markdown 增量渲染**（标题/列表/表格/行内格式/围栏代码 ANSI 高亮/引用/链接）、流式思考（live 补丁）、工具卡（参数/输出/错误）、压缩/重置分隔、`effect_uncertain` 卡（重试/跳过） | S3 基础流式渲染；S4 完整 |
-| Composer | 输入框 + 发送模式（prompt / steer / follow_up）；`/model` `/effort` `/compact` `/access` `/fork` `/rename` `/export` `/quit` | S3 基础命令；S4 完整 |
-| 审批/提问卡 | allow / deny；选择题；输入题（prompt-card 语义） | S3 toy；S4 完整 |
-| 登录卡（opencode） | form（provider 列表 + API Key 入口）/ code（大号验证码 + 复制 + 打开验证链接 + 取消）/ success / error / cancelled / expired 六态；视图状态机 `extensions/providers/opencode/login_ui.ts`（已搬运，Ink 组件待 TUI 落地） | S4 |
-| 子代理 | 名册（状态/任务）+ 只读查看页签（openReadOnly） | S4 |
-| 检查面板 | 任务图（状态 / waitingOn / wakeAt / 所有权树）、文档（live/inbox/usage/approvals/prompt）、recipe 与缓存（bytesHash、cacheRead/Write） | S4 |
-| 状态栏 | model/effort、run 状态、context tokens、cache 命中、`wakeState`、key 提示 | S3 基础；S4 完整 |
-
-**键位与焦点**：Tab/Shift-Tab 切 pane；Enter 发送；Ctrl-C 取消/退出；`?` 帮助；Esc 关闭弹层。
-
-**凭证**：TUI 适配器负责取模型凭据（env 或 `~/.pi/agent` 的 BYOK），以宿主注入方式交给库；库不存密钥。
-
----
+- 形态：`src/tui/` 单进程 C++ `thinking_tui`；RTXUI 仅 `THINKING_BUILD_TUI=ON` 构建（消费库时默认 OFF）；接线后链接 `thinking_runtime`，UI 线程运行 `rtxui::Screen::Loop()`，runtime 线程运行 `Host`，经 `submit`/`poll` + `rtxui::PostTask` 传递事件，只有 UI 线程修改组件状态；不监听端口/不用 WebSocket。
+- 界面基线（参考 opencode TUI）：顶部状态栏（会话/模型/ctx/cache/run 状态）；可滚动转录（user/assistant/thinking 折叠/tool 卡可展开/compaction/uncertain 卡/流式纯文本草稿）；固定底部（失败条/队列/审批卡/slash 候选/composer/hint）；右侧栏（会话信息/Todo 点击切换/Tasks/子代理只读入口）；模态弹层（模型选择过滤刷新、会话列表过滤新建、命令面板、帮助、检查面板 4 标签、子代理只读、OpenCode 登录卡 form/code/success/error/cancelled/expired）；toast。
+- 键位：Enter 发送（busy=follow_up）、Shift+Enter 换行、Ctrl+G steer、Esc 关闭/拒绝/中止、Ctrl+C abort/清空/退出、Ctrl+P 命令面板、Ctrl+O 会话、Ctrl+B 侧栏、Ctrl+X leader（m/l/n/i/b/p/q/?）、F1 帮助、Tab slash 补全、PageUp/Down 滚动、↑/↓ 历史/选择；鼠标点击/滚轮/滚动条由 RTXUI 原生支持。
+- 单实例锁：接线后以 OS 建议锁（flock/LockFileEx）替代旧 stale-lock unlink，防 TOCTOU。
+- 原型验证：`tests/tui_prototype_test.cpp`（ctest `tui_prototype`，`TimelineScreen` 驱动键盘/鼠标）与 `RTXUI_STRICT=1 RTXUI_HEADLESS=108x34 thinking_tui --demo <state>`；接线后补 Host 端到端 UI 测试。
 
 ## 7. 对外契约与将来的宿主接入（Qink 侧，后续独立事项）
 
 - 公开头：`include/thinking/session.h`（会话门面）、`view.h`（视图协议）、`host.h`（命令/事件通道）、`version.h`。
-- 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking::c_api`（C ABI 门面，供 TUI / FFI / N-API 加载）、`thinking_cli`（C++ CLI）；TUI 为 `tui/` 下 Bun + Ink 单进程客户端（同进程加载 C++ 核心；可选，随仓体验）。
+- 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking::c_api`（C ABI 门面，供 TUI / FFI / N-API 加载）、`thinking_cli`（C++ CLI）；TUI 为 `src/tui/` 下 C++23 + RTXUI 单进程客户端（同进程链接 runtime；可选，随仓体验；原型先行，批准后接线）。
 - 运行期注入：会话根目录、扩展搜索路径、模型凭据、时钟/环境；会话目录布局是契约（§3.1）。
 - 版本：库 semver tag；日志 `format`、文档 `v`、signal/task `version`、宿主协议版本分层；Qink 侧钉精确 tag 并跑消费冒烟（打开 fixture 会话、视图快照、导出转录）。
 - Qink 切换（不在本仓范围）：删 `src/thinking/` 旧栈、`find_package(thinking)`、`Steer/thinking/*.qml` 改接视图协议由后续前端计划负责。
@@ -437,7 +398,7 @@ Recipe = { id, seq, model, effort,
 - 阶段 S1–S5 是验收门；每个阶段退出条件满足后再进入下一阶段。
 - 大块工作可派 subagent（独立 worktree/branch），主 agent 照单验收后合入 `main`；出处与提及纪律见 `AGENTS.md`。
 - 许可证已落盘：`LICENSE`（MITNC-1.0）+ `NOTICE`（第三方依赖与致意，v0.1.0）。
-- 依赖（免费商用）：quickjs-ng（MIT）、libuv（MIT）、simdjson（Apache-2.0）、xxhash（BSD-2）、libcurl（curl）、esbuild/bun（构建期/TUI 运行时）、Ink/React/marked/cli-highlight（TUI，MIT）、CMake/Ninja。
+- 依赖（免费商用）：quickjs-ng（MIT）、libuv（MIT）、simdjson（Apache-2.0）、xxhash（BSD-2）、libcurl（curl）、esbuild/bun（扩展构建/TS 测试）、RTXUI v0.1.5（TUI，MIT）、CMake/Ninja。
 
 ---
 
@@ -452,7 +413,7 @@ Recipe = { id, seq, model, effort,
 - D5 扩展 `name@version`、会话只存名字、registry 快照进 recipe。
 - D6 fork = 新日志 + 父指针 + 只读共享前缀。
 - D7 不做外部 agent 会话格式适配器（含 pi 会话格式）；只提供自有导出（Markdown / JSONL）。
-- D8 独立仓、main 直推、无 MR；**TUI 用 bun + Ink，单进程交付：Bun 进程内经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`（`poll()` 事件泵 + JSON 消息协议）**，作为视图协议第一消费方；C++ 核心零 UI 依赖；将来 Qink 以 lib 依赖接入。
+- D8 独立仓、main 直推、无 MR；**TUI 用 C++23 + RTXUI，单进程交付：`thinking_tui` 链接 `thinking_runtime`，经 Host 命令/事件通道（`submit`/`poll` + `rtxui::PostTask`）消费视图协议**，作为视图协议第一消费方；C++ 核心零 UI 依赖；原型先行、批准后接线（ADR 0024）；将来 Qink 以 lib 依赖接入。
 - D9 `effect_uncertain` 默认动作：扩展/工具可声明 `onUncertain: "ask" | "retry" | "skip"`，缺省 `"ask"`（一等结果交给模型/用户）；`"retry"` 须声明幂等安全；内核绝不隐式重试 `atMostOnce`（见 §3.5）。
 - D10 `live` 补丁消息形状与节流：见 §3.7（`live.patch`、≤20 Hz 合帧、提交前强制 flush、允许丢帧、不回补）。
 - D11 许可证：**MIT + NO CLAUDE License (MITNC-1.0)**，SPDX `LicenseRef-MITNC-1.0`（见 `LICENSE` 与 README 致意）：MIT 式宽松许可，除外 Anthropic, PBC 及其关联方（不授予任何权利、保留 TDM 权利）；无额外贡献者/生成工具署名。
@@ -501,6 +462,6 @@ Recipe = { id, seq, model, effort,
 │  ├─ compaction/ spill/ pruner/ tokenmeter/ warming/ title/ usage/
 │  ├─ mcp/ skills/ instructions/ structured-output/ todo/
 │  └─ shared/
-├─ tui/                          # Bun + Ink（TS/React；单进程加载 C++ 核心，poll 事件泵）
+├─ src/tui/                      # C++23 + RTXUI 单进程 TUI（原型 → 接线 Host 命令/事件通道）
 └─ tests/                        # 单元 / 属性 / 混沌 / 字节相等 / 迁移 / mock SSE 端到端
 ```

@@ -1,63 +1,91 @@
-# TUI 规格（Bun + Ink，单进程）
+# TUI 规格（C++23 + RTXUI，单进程）
 
-实现位置：`tui/`（TS/React）、`package.json`、`docs/plan.md` §6。对应 plan S3（最小）/S4（完整）。
+实现位置：`src/tui/`、`tests/tui_prototype_test.cpp`、`docs/plan.md` §6 / D8、ADR 0024。
+2026-12-24 用户裁决：删除原 `tui/`（Bun + Ink）实现，改用 [RTXUI](https://github.com/ArthurSonzogni/RTXUI) 重新实现生产级 TUI Agent；**先交付可交互原型，经用户批准后再接线真实 Host/视图协议**。
 
-## 1. 形态与加载
+## 0. 当前阶段
 
-- `tui/` 是 Bun + Ink（React 19）应用；**单进程**：Bun 进程经 `bun:ffi` 加载 `libthinking_c`（C ABI，`runtime.md` §3），Ink UI、C++ 内核/运行时、QuickJS 扩展共处同一 OS 进程。
-- 不做 socket/HTTP/WS；C ABI 的 `submit`/`poll` 是唯一通道。
-- 轮询：`setInterval(poll, 16–33ms)`（对齐 D10 ≤20Hz live 合帧）；事件入本地 store；空闲时可降频到 50ms；所有 UI 更新由事件驱动。
-- 启动参数：`bun tui/src/main.ts [--sessions-root DIR] [--lib PATH] [--model M] [--provider P] [--cwd DIR]`；`THINKING_LIB` 指定共享库路径（默认同目录/构建目录查找 `libthinking_c.{dylib,so,dll}`）。
-- **单实例锁**：同一 `sessionsRoot` 只允许一个 TUI 进程（`<sessionsRoot>/.thinking-tui.lock`，写 PID；已存活持有者则 fail-closed 并提示 PID，陈旧锁自动清理）。Host runtime 线程会 pump root 下全部会话，多 TUI 共享 root 会互相抢占任务、混用各进程启动时加载的扩展版本并丢失对方事件。
-- 构建（可选单文件）：`bun build tui/src/main.ts --compile --outfile dist/thinking_tui`（原生库嵌入能力 S3 spike 验证；不可行则同目录随附）。
-- 依赖（MIT）：`ink`、`react`、`marked`、`cli-highlight`（+ 可选 `ink-text-input`? 自行用 `useInput` 实现 composer 以控 IME/多行）。
+- 原 `tui/`（TS/React/Ink）与 `tests/tui/` 已删除；`package.json` 移除 `ink`/`react`/`marked`/`cli-highlight`/`@types/react`。Bun 仅保留用于扩展构建与 TS 测试。
+- 已交付**可交互原型** `thinking_tui`（RTXUI HTML/CSS 组件 + mock 数据 + 本地定时器模拟流式/审批/队列/登录），用于用户过目 UI 与交互；当前只链接 `rtxui::rtxui`，尚未接 Host。
+- 原型复核文档与文字截图：`docs/tui-prototype.md`。
+- 批准后接线真实功能（见 §5）；接线不改变已批准的视觉/键位结构，只替换状态来源与命令出口。
 
-## 2. 状态模型
+## 1. 形态与加载（目标态）
 
-- `store`：持有 `viewId`、`cursor`、窗口条目（不可变 entry 列表 + before/gap 标记）、`docs`（meta/agent/live/inbox/usage/approvals/prompt）、`tasks` 列表、按 `view.commit` 事件更新；`live.patch` 只更新 `livePartial`（按 `runId/target` 键，不写 entry）；收到 commit 时清理对应 partial。
-- 启动流程：`listSessions` → 有会话打开最近一个（`openView`），无则显示新建引导（`createSession {cwd: process.cwd()}`）。
-- 命令发送：`submit({id, cmd, ...})`；响应/事件分派：`view.commit`/`live.patch`/`wake`/`event` 更新 store 或触发 toast/弹层。
+- `src/tui/` 是 **C++23 + RTXUI** 应用：`thinking_tui` 可执行文件，单进程；RTXUI 经 CMake FetchContent 固定 **v0.1.5**（MIT）引入，仅在 `THINKING_BUILD_TUI=ON`（顶层默认 ON，被库消费时 OFF）构建。
+- 接线后同一 OS 进程内链接 `thinking_runtime`：
+  - **UI 线程**：`rtxui::Screen::Loop()`；只有 UI 线程修改 RTXUI 组件状态。
+  - **Host runtime 线程**：`thinking::Host` 自带后台线程；TUI 通过 `Host::submit` 发 JSON 命令，通过 `Host::poll` 拉事件；后台 poll 线程/定时器把事件用 `rtxui::PostTask` 投递回 UI 线程（绝不跨线程直接改组件状态）。
+  - 不监听端口、不用 HTTP/WebSocket；与 CLI/C ABI 共用同一套 JSON 命令/事件协议（`docs/spec/runtime.md` §4）。
+- 业务/状态机全部在内核/运行时/扩展；TUI 只渲染视图 + 发送命令，不重复实现 agent 逻辑。
+- 单实例锁（接线时启用）：同一 `sessionsRoot` 只允许一个 TUI 进程；实现用 OS 建议锁（POSIX `flock`/Windows `LockFileEx`）替代旧 Bun 版本的 stale-lock unlink，避免 TOCTOU；锁文件 `<sessionsRoot>/.thinking-tui.lock` 记录 PID 供错误提示，进程退出自动释放。
+- CLI 参数（接线后）：
+  `thinking_tui [--sessions-root DIR] [--cwd DIR] [--model M] [--provider P] [--demo STATE]`
+  - `THINKING_LIB` 等 C ABI 路径参数不再需要（直接链接 runtime）；保留 `--demo` 供 UI 冒烟/截图（原型与接线后可共存）。凭证按 CLI 约定从环境/`~/.pi` 注入，库不拥有密钥存储。v0.1 不要求 stream Markdown：助手与流式输出按纯文本（保留换行/缩进 `white-space: pre-wrap`）显示；后续可作为增强加 `<markdown>`。
 
-## 3. 屏幕与布局
+## 2. 屏幕与布局（对齐 opencode TUI 的视觉语言）
 
-顶部：状态栏（会话标题、model/effort、run 状态 `live.status`、上下文 tokens、cache 命中率（usage cacheRead/(cacheRead+input+cacheWrite)）、wake `active/at`、`?` 帮助）。
-主体（按视图切换）：
-1. **会话列表**：`listSessions`；j/k 选择、Enter 打开、n 新建、r 重命名、d 删除(归档待后续)、e 导出、f fork、q 退出。
-2. **对话**（默认）：
-   - `<Static>` 渲染已提交条目（窗口 + `before` 时顶部「↑ 加载更早」项；`loadEarlier` 结果前插）；条目渲染器：user 气泡、assistant（Markdown 流式渲染）、思考块（折叠/展开）、tool_use/tool_result 工具卡（参数摘要、输出折叠、is_error 红色）、compaction 分隔（`── compressed ──`+摘要折叠）、context_edit（标注）、custom 事件（隐藏；仅 `effect_uncertain` 显卡片）、`effect_uncertain` 卡（重试/跳过 prompt，按 §5 协议发信号/决定）。
-   - 动态区（`<Box>` 固定底部）：正在流式的 assistant 草稿（从 `livePartial` 渲染 stream Markdown）、队列/计划节（仅显示 `state=="queued"` 项，无排队则隐藏）、runFailure 错误提示（`live.runFailure` + `resilience.lastError`）、审批卡或登录卡（若 `live.pendingGate` / login 事件活跃）、Composer、状态提示。
-   - 滚动：Ink 无内建滚动，用「窗口偏移」状态 + PageUp/PageDown/Ctrl+U/Ctrl+D 调整当前对话视口（历史在 `<Static>` 中的显示通过切换 `window`/重开视图实现；v1 以 `loadEarlier` 追加 + 最大 200 条内存，超出丢最旧）。
-3. **子代理**（子会话只读页签）：`openView` 子会话（只读）渲染转录（隐藏 composer/审批），Esc 返回。
-4. **检查面板**（`Tab` 或 `/inspect`）：任务图（tasks 列表：状态/phase/waitingOn/owner/attempt）、文档（live/inbox/usage/approvals/prompt/textfile 摘要）、recipe（最近 recipe 的 sections/tools/hash/bytesHash）、事件日志。
-5. **登录卡**（模态/底部卡，opencode）：由 `event:login` 驱动 `LoginViewModel`（`extensions/providers/opencode/login_ui.ts`）：
-   - `form`：provider 列表（label + 状态「未登录 / 已登录（email @ org）」；j/k 选择，Enter 发起 device flow → `invoke {command:"login_select", args:{provider}}`；`a` 展开 API Key 输入（Enter 提交 → `invoke {command:"login_api_key", args:{provider, apiKey}}`；Esc 收起）；`r` 刷新表单（`invoke login`）。
-   - `code`：大号 userCode、验证链接（`o` 打开浏览器（通过宿主打印/剪贴板提示；TUI 用 OSC 8 链接或显示 URL）、`c` 复制验证码（用 OSC 52 剪贴板转义或系统 pbcopy？v1 用 OSC 52 写入终端剪贴板；失败提示手动复制）、`Esc` 取消 → `invoke login_cancel`）。
-   - `success`：显示 email @ org，任意键关闭；`error`：错误文本 + `r` 重试（回到 form/重新 select）；`cancelled`/`expired`：提示 + 重试或关闭。
-   - 不把 token 写进任何 TUI 状态/日志（`LoginViewModel` 只存非敏感字段；API Key 输入值提交后即清）。
-6. **导出/会话管理**：`/export [md|jsonl]` 调 `export` 命令，把内容写入当前目录 `thinking-export-<session>-<ts>.md|jsonl` 并提示路径。
+全屏（`Screen::SetInline(false)`）、深色主题、单屏三区：
 
-## 4. Composer 与命令
+1. **顶部状态栏（1 行）**：`◆ thinking` 品牌、会话标题（窄屏省略号）、右侧模型 pill（`provider/model`，点击打开模型选择）、`ctx 42.3k / 128k`、运行状态 `idle/running/waiting`（running 带脉动动画）、侧栏开关 `▤`、`?` 帮助。
+2. **主区**（左，flex 1）：
+   - **对话转录**（唯一滚动区 `#transcript`，`overflow-y: scroll`，隐藏滚动条）：已提交条目按顺序渲染；空会话显示 logo/标题/提示（What should we build? + 键位提示）。
+   - **条目类型**：user（青色左重边+底色）、assistant（绿色左线+正文 `pre-wrap`）、thinking（紫色左线，可折叠，meta 显示耗时）、tool/tool_error（可点击展开/折叠编号行/参数/输出/exit code；错误红色）、compaction（`── compressed ──` + 摘要可折叠）、system、effect_uncertain（黄色圆角卡 + `↻ retry` / `→ skip` 按钮）、custom 事件（隐藏，仅 uncertain 暴露）。
+   - **流式区**（fixed bottom of transcript）：live assistant 草稿 `● streaming`，可选 `✻ thinking` 行，stream text + `▍` 光标；不要求 Markdown 解析/高亮。
+   - **固定底部区**（从上到下，均为稳定 DOM 容器，空时用 `display:none` 隐藏，**避免在 composer 前用 `<if>` 插入/删除节点**——RTXUI 的 DOM 路径状态恢复会导致输入框绑定异常）：
+     - failure strip（`live.runFailure` + `resilience.lastError`，`no_model` 提示 `/login` + `/model`）；
+     - queue panel（`inbox.state=="queued"` 项 + kind `follow_up`/`steer`）；
+     - approval card（gate 存在时显示工具名、摘要、digest 短码、参数 JSON pre、允许/拒绝按钮与快捷键提示）；
+     - slash 候选面板（输入 `/` 且未空格时列出匹配命令，可点击/Tab 补全）；
+     - composer（`<textarea autofocus>`，圆角边框，聚焦时高亮；非激活时显示禁用占位，弹层关闭后通过重建 `composerActive` 条件分支恢复 autofocus）与底部 hint 行（左：当前模式提示；右：`Ctrl+P 面板 · F1 帮助`）。
+3. **右侧栏**（宽 34，`@media (max-width: 96)` 自动隐藏，`Ctrl+B`/`/sidebar` 可切）：会话标题/cwd、会话信息（model/effort/status/context/cache）、Todo（☑/◐/☐ 点击切换状态）、Tasks（名称/状态，含子代理只读入口）、底部 `RTXUI prototype · mock data` 标识（接线后改为真实环境标识或移除）。
+4. **模态弹层**（RTXUI `<dialog>`，内容宽度 78，Esc 关闭）：
+   - **模型选择**：筛选输入（autofocus）、滚动列表（当前模型 ●/选中高亮/无凭证 dim）、`↑/↓` 选择、`Enter` 切换、`Ctrl+R` 刷新、Esc 关闭。
+   - **会话列表**：筛选输入、标题/cwd/model/更新时间、选中高亮、`↑/↓`、`Enter` 打开、新建按钮（接线后调用 `createSession`）、Esc 关闭。
+   - **命令面板（Ctrl+P）**：筛选输入 + 命令列表（名称/说明），Enter 执行。
+   - **帮助（F1 / `/help`）**：键位/命令表，可滚动，Esc/Enter 关闭。
+   - **检查面板（Ctrl+X i / `/inspect`）**：4 个标签（任务/文档/Recipe/事件）+ 可滚动列表；接线后消费视图 `tasks`/`docs.prompt`/`live`/最近事件。
+   - **子代理只读**：标题 + 只读转录滚动区；Esc 返回父会话（接线后用 `openView {readOnly:true,asSubagent:true}` + 子会话事件路由）。
+   - **登录卡**（`/login`，provider 为 mock OpenCode 流程）：`form`（provider 列表 + API Key 入口/刷新）、`code`（大号验证码 + URI + 复制验证码/打开链接/模拟授权完成/取消）、`success`（账户 + email @ org）、`error`/`cancelled`/`expired`（重试/关闭）；API Key 输入 `type="password"` 且提交后立即清空，不落 UI 状态/日志。
+5. **Toast**：RTXUI `<toast>` 右上角，2.4s 自动关闭，用于复制验证码/审批结果/命令回执/错误提示。
 
-- 输入：多行文本（Enter 发送；Shift+Enter 换行； Esc 取消/失焦；Ctrl+C 空输入退出、运行中发 `abort`）。输入用 Ink `useInput` + 自绘 buffer（支持中文/粘贴；光标移动 Home/End/←/→；历史 ↑/↓）。
-- 发送模式：默认 `prompt`；busy（`live.status=="running"` 或 `wake.active`）时发送按钮变为模式选择：`Enter`=queue(follow_up? 约定：busy 时 Enter = steer? 参照旧 pitch：Enter 排队（follow_up）、Ctrl+Enter 引导（steer）、Esc/Ctrl+C 打断（abort）)。固定为：busy 时 `Enter`=follow_up，`Ctrl+G`=steer，`Ctrl+C`=abort；空闲时 `Enter`=prompt。
-- Slash 命令（输入以 `/` 开头且尚未有空格时弹出补全）：`/model [name]`（无参数打开模型选择面板：目录来自 `event:models`，支持输入筛选、↑/↓ 选择、Enter 切换、Ctrl+R 刷新；已加载目录时 `/model <routeKey|唯一 id/name>` 直接切换，多匹配则预填筛选打开面板）、`/effort <off|low|medium|high|max>`、`/compact [instructions]`、`/access <full|sandbox>` / `/approval <auto|ask>`、`/fork [entryId]`、`/rename <title>`、`/export [md|jsonl]`、`/login`（登录卡）、`/new`、`/sessions`、`/inspect`、`/quit`、`/help`。
-- 快捷键：Tab/Shift+Tab 切 pane；? 帮助覆盖层；Esc 关闭弹层；Ctrl+L 清屏重绘。
+## 3. 键位与交互（原型与生产一致）
 
-## 5. 审批 / 提问 / effect_uncertain 交互
+| 键位 | 行为 |
+|---|---|
+| `Enter` | 空闲发送 `prompt`；运行中 `follow_up` 入队；审批卡允许；弹层中确认/选择 |
+| `Shift+Enter`（终端支持时） | 输入框换行；粘贴多行保留换行 |
+| `Ctrl+G` | 运行中发送 `steer` |
+| `Esc` | 关闭弹层/退出 API Key 输入/拒绝审批/取消登录/运行中 abort/清空非空 draft；不直接退出应用 |
+| `Ctrl+C` | 运行中 abort；非空 draft 清空；空 draft 退出应用 |
+| `Ctrl+P` | 命令面板（模糊筛选命令） |
+| `Ctrl+O` | 会话列表 |
+| `Ctrl+B` | 切换右侧栏 |
+| `Ctrl+X` | leader 前缀：`m` 模型 · `l` 会话 · `n` 新建 · `i` 检查面板 · `b` 侧栏 · `p` 命令面板 · `q` 退出 · `?` 帮助 |
+| `F1` / `/help` | 帮助 |
+| `Tab` | 输入 `/` 开头时补全 slash 命令；否则 RTXUI 焦点移动 |
+| `PageUp` / `PageDown` | 滚动对话转录（每次 8 行） |
+| `↑` / `↓` | composer 为空时翻阅发送历史；弹层中移动选择 |
+| 鼠标 | 点击工具卡/thinking 展开折叠；点击 Todo 切换；点击行/按钮；滚轮/滚动条滚动（RTXUI 原生） |
+| `y`/`Enter` · `n`/`Esc` | 审批卡允许 / 拒绝 |
 
-- 审批卡（`live.pendingGate` 存在时置顶于 Composer 上方）：显示工具名 + 参数摘要 + digest key 短码；`y/Enter`=allow、`n/Esc`=deny → `approval {session, key, decision}`。
-- `effect_uncertain` 卡（assistant/tool 转录中的 uncertain 结果）：`r` 重试（host 命令 `retryUncertain` 由扩展定义；v0.1：重新发起工具调用由模型决策——卡片仅展示文本，用户可发消息指导）、`s` 跳过。若扩展 `onUncertain:"ask"` 已经把结果交给模型，卡片仅作高亮展示。
-- 登录/进度 toast：底部一行 2s 自动消失（`event` 通知）。
+- 输入历史：`↑/↓` 在 draft 为空时翻阅；程序化清空/回填 draft 时递增 `draft_epoch` 绑定，保证同一输入 burst 内 textarea 值也被刷新。
+- 命令（slash 与命令面板同源）：`/model [name]`、`/effort <off|low|medium|high|max>`、`/compact [instructions]`、`/access <full|sandbox>`、`/approval <auto|ask>`、`/fork [entryId]`、`/rename <title>`、`/export [md|jsonl]`、`/login`、`/new`、`/sessions`、`/inspect`、`/help`、`/sidebar`、`/quit`；非法参数就地 toast 提示。
+- 流式状态：发送后进入 running（状态栏脉动、`● streaming` 草稿逐段追加、自动滚底）；完成提交为不可变 assistant 条目；首次工具请求触发 approval gate（等待态）；`Enter` 排队 `follow_up`、`Ctrl+G` 排队 `steer`，当前轮结束后按 FIFO 投递并继续。
 
-## 6. Stream Markdown 渲染（必做）
+## 4. 原型复核状态（`--demo`）
 
-- 解析：`marked.lexer(text, {gfm:true})` 每次收到新 partial（节流 ≤30 次/秒或每 50ms）重解析当前未提交草稿；已提交条目按 entryId 缓存渲染结果（不可变）。
-- 支持节点（`docs/plan.md` §6 必做清单）：heading（#~###### 用颜色/粗体/下划线表层级）、paragraph、strong/em/del、inline code（背景色）、fenced code（`cli-highlight`/highlight.js 语言识别→ANSI 颜色；**未闭合围栏**按 code block 渲染并持续追加；未知语言按纯文本）、有序/无序/**嵌套**列表、任务列表 `[x]/[ ]`（✓/☐）、blockquote（│ 前缀+灰色）、link（文本+URL 灰显；OSC 8 可点）、hr（───）、table（边框对齐，按列宽计算，超宽截断/换行列）、br。
-- 流式体验：稳定块（已完整段落/代码块）用 memo 缓存；尾部未闭合块增量重渲染；不整屏闪烁（Ink 的 diff 渲染 + 稳定 key）；长代码块只渲染视口内行。
-- 数学/ Mermaid 降级：`$$…$$` 原样/简单 unicode 文本，```mermaid 代码块按 text 高亮显示（后续增强）。
+`thinking_tui --demo <state>` 可直达以下画面（`RTXUI_HEADLESS=108x34 RTXUI_STRICT=1` 可文字截图，见 `docs/tui-prototype.md`）：
 
-## 7. 验收（本机可手测）
+`chat`（默认）、`empty`、`streaming`、`queue`、`approval`、`uncertain`、`model`、`sessions`、`login`、`login-code`、`inspect`、`help`、`subagent`、`palette`。
 
-- `bun test` 中 TUI 相关纯逻辑单测：store 归约（view.commit/live.patch 应用）、Markdown token→Ink 组件快照（不依赖终端）、LoginViewModel 接入事件流。
-- 手工：启动 → 新建会话 → 发消息（模拟/真实 provider）看到流式 Markdown（标题、列表、表格、代码高亮）→ 触发审批卡 y/n → `/compact` → `/export` 写文件 → 子代理只读打开 → 登录卡 form→code→success。
-- 无终端环境用 `tests/tui/*.test.ts` 的 store/渲染纯函数验收；不要求 CI 跑真实 Ink 终端。
+原型验证测试：`tests/tui_prototype_test.cpp`（ctest `tui_prototype`）用 `TimelineScreen` 驱动键盘/鼠标，覆盖流式→审批→允许/拒绝、队列 follow_up/steer、abort、slash 命令、模型筛选/切换、命令面板、会话列表、登录卡各状态、检查面板标签、帮助、子代理只读、ctrl+g/c、点击展开工具卡、弹层关闭后 composer 重获焦点、同 burst 输入清空等。
+
+## 5. 接线计划（用户批准原型后）
+
+1. `thinking_tui` 链接 `thinking_runtime`；启动解析 `--sessions-root/--cwd/--model/--provider`，构造 `HostOptions`（`builtinsBundlePath` 默认构建/安装路径、`extensionsDir`、凭据注入），`Host::create` 失败打印错误并退出 2。
+2. 启动：单实例 OS 锁 → `listSessions`（有则 `openView` 最近会话，无则引导新建）；`openView` 结果填充当前 viewId/cursor/entries/docs/tasks/wake；订阅/轮询 `view.commit`、`live.patch/close`、`wake`、`task.changed`、`event`、`error` 归约到 UI 状态（纯函数可单测）。
+3. 命令接线：`sendInput`（prompt/steer/follow_up）、`abort`、`approval`、`setModel/setEffort/setAccess`、`rename`、`compact`、`fork`、`export`（写 cwd 文件并 toast 路径）、`login*` invoke、`openView/loadEarlier/fillGap/resume/closeView`、`listSessions`、`createSession`、`archive` 等；延迟命令 `deferred:true` 与 `error` 事件（带 `commandId`）用于回执。
+4. 事件/登录归约：`event:login` 驱动登录卡（复用 `extensions/providers/opencode/login_ui.ts` 语义或 C++ 等价状态机）；`event:models` 填模型目录；`opencode_usage`、`title`、`usage` 文档更新状态栏；`live.partial`（`partial:*`/`tools.*.output`）驱动流式纯文本与工具输出；提交后清除对应 partial。
+5. 原型 `--demo` 数据保留仅用于 UI 冒烟测试（不读取/伪造 state 写盘），生产路径完全由 Host 驱动；移除 `mock` 标识/时间文案；如发现 Thinking harness 缺陷按 `docs/plan.md` 设计精神修复并补测试。
+6. 验收：`tui_prototype` + 新增 Host 接线测试；全量 ctest / sanitizers / boundaries / lint-cpp 绿；手工真实会话：新建→发消息流式→工具/审批→/compact→/export→/fork→登录→模型切换→子代理只读查看。

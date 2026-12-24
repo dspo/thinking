@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — 2026-12-24
+
+- **评审第二轮修复（ADR 0023）**：活动会话延迟命令回执统一带 `deferred:true` 且不再伪造 `inboxId`/`taskId`；`drainPending` 失败转 `error` 事件（`command`/`commandId`）；`StepCtx.nextEffectOrdinal(phase?)` 精确给出下一 effect ordinal，generation 移除 `effectBase +32` 启发式；`todo_write` 已知条目保留原 title 与 pi-harness 对齐；补充 `runtime_inbox`/`runtime_js`/`runtime_coding` 回归与规格/ADR 0023 文档。
+- **TUI 选型切换（ADR 0024）**：删除旧 `tui/`（Bun + Ink）与 `tests/tui/`；`package.json` 移除 Ink/React/marked/cli-highlight；新增 `src/tui/` C++23 + RTXUI 可交互原型（顶部状态栏/转录/流式纯文本/工具卡/审批卡/队列/侧栏 Todo/模型与会话列表/命令面板/帮助/检查面板/子代理只读/登录卡/toast；键盘+鼠标）与 `tui_prototype` 测试；RTXUI v0.1.5 经 FetchContent 引入（仅 `THINKING_BUILD_TUI`）；正式功能接线待用户批准原型后进行。规格见 `docs/spec/tui.md`，原型复核见 `docs/tui-prototype.md`。
+
 ## v0.1.0 — 2026-12-24
 
 首个可发布版本：C++23 + QuickJS 的 durable agent kernel（S1–S5 全部完成）。

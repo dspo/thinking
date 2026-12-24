@@ -219,6 +219,27 @@ if(THINKING_BUILD_CLI)
     thinking_enable_strict_warnings(thinking_cli)
 endif()
 
+# ---- RTXUI 生产 TUI（单进程 C++；依赖 RTXUI 仅随本仓构建启用） ----
+if(THINKING_BUILD_TUI)
+    set(RTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(RTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(RTXUI_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+    set(RTXUI_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+    set(RTXUI_BUILD_MODULE OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(rtxui
+        URL https://github.com/ArthurSonzogni/RTXUI/archive/refs/tags/v0.1.5.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(rtxui)
+
+    add_executable(thinking_tui
+        src/tui/main.cpp
+        src/tui/app.cpp)
+    target_include_directories(thinking_tui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_features(thinking_tui PRIVATE cxx_std_23)
+    target_link_libraries(thinking_tui PRIVATE rtxui::rtxui)
+    thinking_enable_strict_warnings(thinking_tui)
+endif()
+
 add_library(thinking_c SHARED src/runtime/c_api/c_api.cpp)
 add_library(thinking::c ALIAS thinking_c)
 target_include_directories(thinking_c PUBLIC
@@ -693,6 +714,15 @@ if(THINKING_BUILD_TESTS)
         add_test(NAME cli_test
             COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.py
                     $<TARGET_FILE:thinking_cli>)
+    endif()
+
+    if(THINKING_BUILD_TUI)
+        add_executable(tui_prototype_test tests/tui_prototype_test.cpp src/tui/app.cpp)
+        target_include_directories(tui_prototype_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_features(tui_prototype_test PRIVATE cxx_std_23)
+        target_link_libraries(tui_prototype_test PRIVATE rtxui::rtxui)
+        thinking_enable_strict_warnings(tui_prototype_test)
+        add_test(NAME tui_prototype COMMAND tui_prototype_test)
     endif()
 
     add_executable(runtime_export_test tests/runtime_export_test.cpp)

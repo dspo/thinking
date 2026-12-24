@@ -11,12 +11,12 @@
 - **Durable kernel（零 QuickJS/libuv 依赖）**：追加式提交日志（crc/fsync/撕裂容忍/快照/只读游标/迁移）、确定性 fold、任务状态机与调度、所有权/abort、effect journal（pure/idempotent/atMostOnce + 一等 `effect_uncertain`）、typed signal、recipe 校验/投影、视图窗口/分页/gap/resume、fork 父链合并。
 - **Runtime**：QuickJS 池（每 step 全新上下文、确定性时钟/随机/限额/超时/GC 断言）、`engine:*` 模块桥、fs/textfile hashline/process/net/crypto/granted/llm-stream（Anthropic + OpenAI Chat Completions + Responses）、ExecutionWorld 围栏、MCP stdio/HTTP 动态工具、Host 命令/事件通道、C ABI `libthinking_c`。
 - **内建扩展**：`generation`（流式循环/工具批/重试/401/overflow/steering/follow_up）、`tool`/`approvals`（审批 gate）、`coding`（Read/Write/Edit hashline/Bash/Ls/Grep/Glob/read-image/todo）、`codemode`+`spill`（沙箱 journal/replay/spill）、`subagent`（fresh/history_seeded/background + abort 级联）、`compaction`（阈值/microcompact/熔断）、`reminders`、`instructions`、`skills`、`mcp`、`providers-opencode`、`misc`（title/usage/structured/warming）。
-- **Surfaces**：`thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version）；`tui/`（Bun+Ink 单进程通过 `bun:ffi` 加载 `libthinking_c`，Stream Markdown 全部件、登录卡/审批卡/检查面板/子代理只读页签/队列/命令补全/OSC52/OSC8）。
+- **Surfaces**：`thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version）；`src/tui/`（C++23 + RTXUI 单进程 TUI；当前为可交互原型 mock 数据，批准后接线 `thinking_runtime` Host 命令/事件通道，流式纯文本；见 `docs/spec/tui.md` / `docs/tui-prototype.md`）。
 - **导出/消费**：确定性 Markdown/JSONL 导出；`cmake --install` 安装头/库/C ABI/扩展 bundles/CMake 配置；`find_package(thinking CONFIG)` 与 `FetchContent` 两种消费方式。
 
 ## 快速开始
 
-依赖：macOS/Linux（Windows 分支已备，CI 见 `.github/workflows/ci.yml`）、CMake ≥ 3.24、Ninja、vcpkg（`vcpkg.json` 声明 xxhash/curl/libuv/simdjson/sqlite3；QuickJS-ng v0.18.0 经 FetchContent 获取）、Bun（构建内建扩展与 TUI 测试/运行）。
+依赖：macOS/Linux（Windows 分支已备，CI 见 `.github/workflows/ci.yml`）、CMake ≥ 3.24、Ninja、vcpkg（`vcpkg.json` 声明 xxhash/curl/libuv/simdjson/sqlite3；QuickJS-ng v0.18.0 与 RTXUI v0.1.5 经 FetchContent 获取）、Bun（仅构建内建扩展与 TS 测试）。
 
 ```sh
 # 配置 + 构建（使用本机 vcpkg 根）
@@ -26,8 +26,8 @@ cmake -S . -B build -G Ninja \
 cmake --build build -j 8
 
 # 全部门禁
-(cd build && ctest --output-on-failure)      # 75 tests（含 e2e/chaos/export/fork/view/consumption_smoke）
-bun install && bun test && bun run typecheck # 84 TUI/扩展/引擎测试 + strict tsc
+(cd build && ctest --output-on-failure)      # 76 tests（含 e2e/chaos/export/fork/view/consumption_smoke/tui_prototype）
+bun install && bun test && bun run typecheck # 47 扩展/引擎测试 + strict tsc
 python3 script/check-cpp-boundaries.py
 script/lint-cpp.sh <变更 C++ 文件...>
 python3 script/check-docs-links.py
@@ -63,15 +63,15 @@ SESSIONS=~/.local/share/thinking/sessions
 ./build/thinking_cli --sessions-root "$SESSIONS" host   # JSON 行 stdin 命令 → stdout 响应/事件
 ```
 
-### TUI（Bun + Ink，单进程）
+### TUI（C++23 + RTXUI，单进程；当前可交互原型待批准）
 
 ```sh
-bun install
-bun tui/src/main.ts --sessions-root "$SESSIONS" --cwd "$PWD" --model <model> --provider <provider>
-# 或指定共享库：THINKING_LIB=./build/libthinking_c.dylib bun tui/src/main.ts ...
+./build/thinking_tui                                   # 交互原型（mock 数据）
+./build/thinking_tui --demo approval                   # 直达审批卡；另支持 model/sessions/login/login-code/inspect/help/subagent/streaming/queue/uncertain/palette 等
+RTXUI_STRICT=1 RTXUI_HEADLESS=108x34 ./build/thinking_tui --demo chat < /dev/null   # 文字截图冒烟
 ```
 
-TUI 直接经 `bun:ffi` 加载 C ABI 共享库 `libthinking_c`；支持会话列表、流式 Markdown、工具卡/审批卡/uncertain 卡、队列、登录卡（OpenCode device flow/API Key）、模型选择面板（目录/筛选/刷新）、检查面板（Tab 或 `/inspect`）、子代理只读页签、`/model /effort /compact /access /approval /fork /rename /export /login /new /sessions /inspect /help /quit`、`?` 帮助、OSC52/OSC8。
+2026-12-24 用户裁决（ADR 0024）：旧 `tui/`（Bun + Ink）已删除，改用 RTXUI 重新实现；原型已对齐 opencode TUI 的布局/交互（顶部状态栏、可滚动转录、流式纯文本、工具/思考折叠、审批/uncertain 卡、队列、右侧栏 Todo/Tasks、模型选择/会话列表/命令面板/检查面板/子代理只读/OpenCode 登录卡/帮助/toast；Enter 发送、Ctrl+G steer、Ctrl+P/Ctrl+O/Ctrl+B/Ctrl+X leader、F1 帮助、鼠标交互）。**正式接线 Host/视图协议将在原型经用户批准后进行**；规格见 [`docs/spec/tui.md`](docs/spec/tui.md)，原型截图与复核入口见 [`docs/tui-prototype.md`](docs/tui-prototype.md)。
 
 ### 作为 C++ 库消费（find_package / FetchContent）
 
@@ -113,5 +113,7 @@ auto listed = (*host)->submit(cmd);
 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`）。对所有人授予 MIT 式宽松许可，**除外 Anthropic, PBC 及其关联方**（不授予任何权利并保留全部 TDM 权利）；完整条款见 [`LICENSE`](LICENSE)。第三方依赖许可与声明见 [`NOTICE`](NOTICE)。
 
 ## 致意
+
+TUI 采用 [RTXUI](https://github.com/ArthurSonzogni/RTXUI)（MIT，Arthur Sonzogni）构建；交互布局参考 opencode TUI 的公开界面设计。
 
 本项目的设计受 [pi-durable](https://github.com/earendil-works/pi)（`@earendil-works/pi-durable`，Earendil Works，MIT）公开文档所阐述的持久化 agent 运行时理念启发——提交日志、文档、持久任务、typed signal、扩展注册表、提交态视图。实现为原创（C++23 + QuickJS + TypeScript），不含其源码；详见 [`NOTICE`](NOTICE)。

@@ -13,9 +13,9 @@
 | `src/runtime/` | Host 线程泵/命令/事件、QuickJS 池/确定性 step、`engine:*` 模块、fs/textfile/process/net/crypto/granted/llm-stream(三 wire)/mcp 执行器、codemode 沙箱、C ABI |
 | `src/export/` + `include/thinking/` | Markdown/JSONL 导出、Host/session/export/C ABI 公开头 |
 | `extensions/` | 13 个内建 bundle（generation/tool/coding/codemode/spill/subagent/approvals/compaction/reminders/instructions/skills/mcp/providers-opencode/misc）与构建管线 |
-| `tui/` | Bun + Ink 单进程 TUI（`bun:ffi` 加载 `libthinking_c`；Stream Markdown/登录/审批/队列/检查/子代理/命令） |
+| `src/tui/` | C++23 + RTXUI 单进程 TUI（原型：mock 数据可交互布局/键位/弹层；批准后接线 `thinking_runtime` Host 命令/事件通道） |
 | `cli/` | `thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version） |
-| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke（ctest 75）+ TUI/扩展 Bun 单测（84） |
+| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke + `tui_prototype`（ctest 76）+ 扩展 Bun 单测（47） |
 | `cmake/thinkingConfig.cmake.in` + `docs/consumption.md` | 安装态 `find_package(thinking CONFIG)` / FetchContent / C ABI 消费 |
 
 完成态架构总览与索引见 `docs/architecture.md`；扩展指南见 `docs/extension-guide.md`；决策记录见 `docs/adr/README.md`。
@@ -37,7 +37,7 @@ bun test
 bun run typecheck                      # tsc --noEmit
 ```
 
-依赖（均免费商用）：vcpkg 清单 `xxhash/curl/libuv/simdjson/sqlite3`；QuickJS-ng v0.18.0（FetchContent）；TUI 侧 ink/react/marked/cli-highlight（MIT）。
+依赖（均免费商用）：vcpkg 清单 `xxhash/curl/libuv/simdjson/sqlite3`；QuickJS-ng v0.18.0 与 RTXUI v0.1.5（FetchContent）；Bun/esbuild 仅扩展构建与 TS 测试。
 
 ## 3. 文档索引
 
@@ -52,7 +52,7 @@ bun run typecheck                      # tsc --noEmit
 | `docs/spec/kernel.md` | SessionState/fold、entry/doc 词汇、Task 状态机/调度/所有权/等待/信号、Effect journal、Recipe、View 协议、fork/子会话 |
 | `docs/spec/runtime.md` | 目标与公开 API（C++ 头 / C ABI）、Host 线程模型、QuickJS 池与确定性环境、engine:* 模块、效应 kind 表、providers（fs/process/net/llm-stream/mcp）、宿主 JSON 命令面、CLI |
 | `docs/spec/extensions.md` | 扩展模型/打包、内建扩展规格（generation/tool/coding/codemode/subagent/approvals/compaction/spill/reminders/project_context/todo/mcp/opencode…）、系统提示词九段全文、压缩摘要提示词、重试分类表 |
-| `docs/spec/tui.md` | Bun + Ink TUI：单进程 FFI 结构、消费的视图/命令协议、屏幕与键位、Stream Markdown 规则、登录卡（接 `login_ui.ts`） |
+| `docs/spec/tui.md` | C++23 + RTXUI TUI：原型状态、布局/键位（对齐 opencode）、弹层与命令、接线 Host 计划；原型截图 `docs/tui-prototype.md` |
 | `docs/spec/testing.md` | 七条不变量测法、混沌矩阵、fixture、各阶段验收清单 |
 | `docs/tasks/README.md` + `docs/tasks/S1..S5.md` | **可委托任务卡**（48 个任务：目标/依赖/范围/要点/验收）、状态表、委托模板 |
 
@@ -85,7 +85,7 @@ include/thinking/{version.h, session.h, view.h, host.h, c_api.h}
 src/kernel/{log/, state/, commit/, task/, effect/, signal/, recipe/, registry/, view/}
 src/runtime/{boundary/, textfile/(已存在), js/, effect/, host/, clock/, loop/}
 extensions/{builtin 与 providers 的 TS 源码；构建产物在 extensions/dist/}
-tui/src/…                    # Bun + Ink（TS/React）
+src/tui/…                   # C++23 + RTXUI 单进程 TUI
 cli/                         # thinking_cli（C++）
 tests/{…}                    # C++/TS/Python/混沌
 docs/{plan.md, spec/*.md}
@@ -100,6 +100,6 @@ docs/{plan.md, spec/*.md}
 1. 读 `docs/plan.md` §1–§4（公理/七不变量）与 §9（决策）；从 `docs/tasks/README.md` 取第一个未勾选任务（T1.1 起）。
 2. 按 `docs/spec/log.md` 实现 S1（内核 log/fold/commit/snapshot/只读/迁移），用 `docs/spec/testing.md` S1 验收。
 3. 按 `docs/spec/kernel.md` 实现 S2（task/signal/effect/recipe/view 数据结构），用假 StepExecutor 跑状态机测试。
-4. 按 `docs/spec/runtime.md` 实现 S3（QuickJS 池、效应执行器、C ABI/poll、CLI、最小 TUI），按 `docs/spec/tui.md` 建 `tui/` 最小壳。
+4. 按 `docs/spec/runtime.md` 实现 S3（QuickJS 池、效应执行器、C ABI/poll、CLI、最小 TUI），按 `docs/spec/tui.md` 维护 `src/tui/`（C++23 + RTXUI）。
 5. 按 `docs/spec/extensions.md` 实现 S4（扩展模型与内建扩展、系统提示词/提醒/压缩、opencode 接线）。
 6. 按 `docs/plan.md` S5 收尾（导出、跨端、文档、v0.1 tag）。

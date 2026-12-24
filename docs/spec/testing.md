@@ -102,8 +102,8 @@ tests/
   fixtures/{sessions,logfmt,mock}/
   support/engine/*.ts          # Bun 垫片（已存在）
   opencode/*.test.ts           # Bun 单测（已存在）
-  tui/*.test.ts                # TUI 纯逻辑
-tui/src/…                      # TUI 源码
+  tui_prototype_test.cpp       # TUI 原型（RTXUI TimelineScreen 键盘/鼠标/流式/审批/弹层）
+src/tui/…                     # C++23 + RTXUI TUI 源码
 extensions/…                   # 扩展 TS 源码 + dist/
 ```
 

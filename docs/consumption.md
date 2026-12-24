@@ -1,6 +1,6 @@
 # Thinking 库消费指南（v0.1.0）
 
-本仓提供可嵌入的 durable agent kernel / runtime（C++23 静态库）、单进程 C ABI 共享库、内建扩展 bundle 与 CLI/TUI 示例。生产集成推荐通过 CMake 包消费；也可 `FetchContent` 源码引入或直接加载 `libthinking_c`。
+本仓提供可嵌入的 durable agent kernel / runtime（C++23 静态库）、单进程 C ABI 共享库、内建扩展 bundle 与 CLI 示例（仓库内 TUI 为 C++23 + RTXUI，不随库安装）。生产集成推荐通过 CMake 包消费；也可 `FetchContent` 源码引入或直接加载 `libthinking_c`。
 
 ## 1. 安装（`cmake --install`）
 

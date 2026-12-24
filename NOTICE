@@ -18,11 +18,11 @@ except where fetched/built by the build system):
   - SQLite3 (Public Domain)
   - libuv (MIT)
   - simdjson (Apache-2.0)
+  - RTXUI v0.1.5 (MIT; fetched via CMake FetchContent, TUI only)
   - CMake / Ninja (BSD-3-Clause / Apache-2.0, build tools)
 
-TUI / tooling devDependencies (MIT unless noted):
-  - Bun (MIT), TypeScript (Apache-2.0), esbuild (MIT), React (MIT),
-    Ink (MIT), marked (MIT), cli-highlight (MIT), @types/* (MIT/Apache-2.0).
+Extension build / tooling devDependencies (MIT unless noted):
+  - Bun (MIT), TypeScript (Apache-2.0), esbuild (MIT), @types/* (MIT/Apache-2.0).
 
 No third-party copyright text is copied into this repository; dependency
 sources/binaries remain under their own licenses.

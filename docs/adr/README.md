@@ -1,6 +1,6 @@
 # 架构决策记录索引（v0.1.0）
 
-`docs/plan.md` §9 的顶层决策 D1–D14 已随 S1–S5 落地；实现期在规格缺口/权衡处新增 ADR 0001–0021（均为“接受”）。
+`docs/plan.md` §9 的顶层决策 D1–D14 已随 S1–S5 落地；实现期在规格缺口/权衡处新增 ADR 0001–0024（均为“接受”）；ADR 0024 记录 2026-12-24 用户裁决将 TUI 从 Bun+Ink 切换为 C++23 + RTXUI（原型先行）。
 
 ## 计划决策（D1–D14）
 
@@ -11,7 +11,7 @@
 - D5 扩展 `name@version`；会话只存名字；registry 快照进 recipe。
 - D6 fork = 新日志 + 父指针 + 只读共享前缀。
 - D7 不做外部 agent 会话格式适配器；只提供自有 Markdown/JSONL 导出。
-- D8 独立仓、main 直推；TUI 为 Bun+Ink 单进程加载 C ABI 共享库。
+- D8 独立仓、main 直推；TUI 为 C++23 + RTXUI 单进程（ADR 0024；旧 Bun+Ink 已删除）。
 - D9 `effect_uncertain` 默认 `ask`；`retry` 须声明幂等安全；内核绝不隐式重试 atMostOnce。
 - D10 `live` 补丁形状与 ≤20Hz 节流、提交前 flush、不落日志。
 - D11 许可证 MITNC-1.0（见 `LICENSE`/`NOTICE`）。
@@ -45,3 +45,5 @@
 | [0020](0020-install-export-consumption.md) | 安装/CMake 包导出与消费冒烟 |
 | [0021](0021-cross-platform-windows-branches-and-ci.md) | 跨端 Windows 分支、vcpkg 完整依赖与 CI |
 | [0022](0022-host-concurrency-serial-v1-and-timers.md) | Host 提交并发/长活 step 出锁、v1 串行调度与真实定时器 |
+| [0023](0023-review-followups-deferred-ordinal-todo-title.md) | 延迟命令 deferred 回执/错误事件、精确 effect ordinal 与 todo 已知条目标题保留 |
+| [0024](0024-tui-rtxui-replacement-prototype.md) | TUI 切换为 C++23 + RTXUI（删除 Bun+Ink、原型先行审批后接线） |
