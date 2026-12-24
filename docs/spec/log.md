@@ -167,7 +167,7 @@ class SessionWriter {                                 // 单写者；线程安�
 
 ## 6. 打开模式
 
-- `openReadOnly(sessionId)`：只读；不截断、不写 checkpoint、不清理、不创建 blob/write.lock；不执行任务、不启动运行时。快照全部无效且 `baseSeq > 0` 时退化为**只读降级打开**：只要 `entries.log` 存在，仅从它重建 transcript（`Session::degraded() == true`，`state.seq = 日志尾 seq`，可变状态为空），供导出/查看；不可写、不执行任务，缓存不把该状态用于可写打开。`entries.log` 缺失时仍返回 `log_corrupt`。
+- `openReadOnly(sessionId)`：只读；不截断、不写 checkpoint、不清理、不创建 blob/write.lock；不执行任务、不启动运行时。快照全部无效且 `baseSeq > 0` 时默认返回 `log_corrupt`；仅调用方显式传 `allowDegraded=true`（host `export` 命令）才退化为**只读降级打开**：只要 `entries.log` 存在，仅从它重建 transcript（`Session::degraded() == true`，`state.seq = 日志尾 seq`，可变状态为空），不可写、不执行任务；父链投影/fork/子代理通知等默认调用方不会拿到降级状态，缓存不把该状态用于默认或可写打开。`entries.log` 缺失时仍返回 `log_corrupt`。
 - `openWritable(sessionId)`：获取 `write.lock`（失败 `session_busy`）；处理尾部撕裂截断；加载/校验 checkpoint 与尾部日志（快照全部无效且 `baseSeq > 0` 即 `log_corrupt`，不做降级）；达到阈值时写新 checkpoint 并回收旧日志与无效 blob。
 - 本项目尚未发布：**只有当前单一存储格式**，不设计旧格式解码、迁移器或兼容分支；未知/非法格式字段直接 fail-closed。
 - 错误码：`not_found`、`session_busy`、`log_corrupt`、`unsupported_op`、`invalid_op`、`doc_version_unsupported`、`snapshot_mismatch`、`blob_missing`、`blob_corrupt`、`io_error`。

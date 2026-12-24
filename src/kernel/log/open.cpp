@@ -278,11 +278,12 @@ std::expected<CommitInfo, Error> Session::commit(std::vector<Op> ops, CommitOpti
     return result;
 }
 
-std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir, LogConfig config) {
+std::expected<Session, Error> Session::openReadOnly(std::string_view sessionDir, LogConfig config,
+                                                    bool allowDegraded) {
     auto reader = LogReader::openReadOnly(sessionDir, config);
     if (!reader) return std::unexpected(reader.error());
-    auto loaded =
-        loadState(sessionDir, reader->header(), reader->commits(), reader->baseSeq(), true);
+    auto loaded = loadState(sessionDir, reader->header(), reader->commits(), reader->baseSeq(),
+                            allowDegraded);
     if (!loaded) return std::unexpected(loaded.error());
     Session session;
     session.m_sessionDir = std::string(sessionDir);
@@ -383,7 +384,8 @@ std::expected<void, Error> SessionStore::createSession(std::string_view sessionI
 }
 
 std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessionId,
-                                                         LogConfig config) const {
+                                                         LogConfig config,
+                                                         bool allowDegraded) const {
     if (!validSessionId(sessionId)) {
         return std::unexpected(Error{"invalid_session_id", "invalid session id"});
     }
@@ -393,7 +395,7 @@ std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessio
         std::scoped_lock lock(m_cache->mutex);
         const auto it = m_cache->entries.find(dir);
         if (it != m_cache->entries.end() && it->second.fingerprint == *beforeFingerprint &&
-            it->second.state && it->second.commits) {
+            it->second.state && it->second.commits && (!it->second.degraded || allowDegraded)) {
             Session session;
             session.m_sessionDir = dir;
             session.m_header = it->second.header;
@@ -410,7 +412,7 @@ std::expected<Session, Error> SessionStore::openReadOnly(std::string_view sessio
             return session;
         }
     }
-    auto loaded = Session::openReadOnly(dir, config);
+    auto loaded = Session::openReadOnly(dir, config, allowDegraded);
     if (!loaded) return std::unexpected(loaded.error());
     loaded->m_cache = m_cache;
     // 仅当整个读取期间文件指纹未变化才入缓存；否则可能把旧状态绑定到新指纹上。

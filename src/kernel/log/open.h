@@ -30,7 +30,8 @@ public:
     Session &operator=(const Session &) = delete;
 
     [[nodiscard]] static std::expected<Session, Error> openReadOnly(std::string_view sessionDir,
-                                                                    LogConfig config = {});
+                                                                    LogConfig config = {},
+                                                                    bool allowDegraded = false);
     [[nodiscard]] static std::expected<Session, Error> openWritable(
         std::string_view sessionDir, LogConfig config = {}, SnapshotConfig snapshotConfig = {},
         DocCatalog docs = {});
@@ -78,8 +79,11 @@ public:
     [[nodiscard]] std::expected<std::vector<std::string>, Error> listSessions() const;
     [[nodiscard]] std::expected<void, Error> createSession(std::string_view sessionId,
                                                            std::int64_t createdAt) const;
+    // allowDegraded：仅显式导出 transcript 路径启用；快照无效且 baseSeq>0 时仅从 entries.log
+    // 重建 entries（state 不含 docs/tasks/effects，Session::degraded()==true）。
     [[nodiscard]] std::expected<Session, Error> openReadOnly(std::string_view sessionId,
-                                                             LogConfig config = {}) const;
+                                                             LogConfig config = {},
+                                                             bool allowDegraded = false) const;
     [[nodiscard]] std::expected<Session, Error> openWritable(
         std::string_view sessionId, LogConfig config = {},
         SnapshotConfig snapshotConfig = {}) const;

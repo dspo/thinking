@@ -12,6 +12,8 @@
 #include "kernel/log/open.h"
 #include "kernel/log/reader.h"
 #include "kernel/state/fold.h"
+#include "kernel/view/parent_chain.h"
+#include "thinking/session.h"
 
 using thinking::kernel::arrayOf;
 using thinking::kernel::createSessionDir;
@@ -459,15 +461,66 @@ static void testDegradedReadOnlyAfterSnapshotLoss() {
     check(std::filesystem::exists(snapPath), "storage.degraded.snapshot_written");
     check(thinking::kernel::writeAtomicFile(snapPath.string(), "garbage").has_value(),
           "storage.degraded.corrupt_snapshot");
-    auto ro = store.openReadOnly(id);
+    auto denied = store.openReadOnly(id);
+    check(!denied.has_value() && denied.error().code == "log_corrupt",
+          "storage.degraded.default_readonly_refused");
+    auto ro = store.openReadOnly(id, {}, true);
     check(ro.has_value() && ro->readOnly() && ro->degraded() && ro->state().seq == 2 &&
               ro->state().entries.size() == 2,
-          "storage.degraded.readonly_transcript");
-    auto roCached = store.openReadOnly(id);
+          "storage.degraded.explicit_transcript");
+    auto roDeniedAgain = store.openReadOnly(id);
+    check(!roDeniedAgain.has_value() && roDeniedAgain.error().code == "log_corrupt",
+          "storage.degraded.cached_not_reused_by_default");
+    auto roCached = store.openReadOnly(id, {}, true);
     check(roCached.has_value() && roCached->degraded() && roCached->state().entries.size() == 2,
           "storage.degraded.readonly_cached");
     auto rw = store.openWritable(id);
     check(!rw.has_value() && rw.error().code == "log_corrupt", "storage.degraded.writable_refused");
+}
+
+static void testSnapshotLossBlocksParentChain() {
+    const auto root = tempDir("degraded-parent");
+    SessionStore store(root.string());
+    const std::string parentId = "0190f0e0-0000-7000-8000-0000000000c6";
+    const std::string childId = "0190f0e0-0000-7000-8000-0000000000c7";
+    check(store.createSession(parentId, 1700000000000).has_value(),
+          "storage.degraded_parent.create");
+    {
+        auto parent = store.openWritable(parentId);
+        check(parent.has_value(), "storage.degraded_parent.seed_open");
+        if (parent) {
+            check(parent->commit({entryOpFor("parent-entry")}).has_value(),
+                  "storage.degraded_parent.seed_entry");
+            check(parent->commit({Op{DocOp{"meta", 1, objectOf({{"title", Json("Parent")}})}}})
+                      .has_value(),
+                  "storage.degraded_parent.seed_meta");
+        }
+    }
+    {
+        auto compacted = store.openWritable(parentId, LogConfig{1U << 20U, false},
+                                            SnapshotConfig{1, 1ULL << 40, 1});
+        check(compacted.has_value(), "storage.degraded_parent.checkpoint");
+    }
+    const auto snapPath = root / parentId / "snap-2.snap";
+    check(thinking::kernel::writeAtomicFile(snapPath.string(), "garbage").has_value(),
+          "storage.degraded_parent.corrupt_snapshot");
+    check(store.createSession(childId, 1700000000000).has_value(),
+          "storage.degraded_parent.create_child");
+    {
+        auto child = store.openWritable(childId);
+        check(child.has_value(), "storage.degraded_parent.child_open");
+        if (child) {
+            const Json meta = objectOf({{"title", Json("Child")}, {"parent", Json(parentId)}});
+            check(child->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
+                  "storage.degraded_parent.child_meta");
+        }
+    }
+    auto effective = thinking::kernel::effectiveSessionState(store, childId);
+    check(!effective.has_value() && effective.error().code == "log_corrupt",
+          "storage.degraded_parent.effective_state_rejected");
+    auto forked = thinking::forkSession(store, parentId, std::nullopt, 1700000000000);
+    check(!forked.has_value() && forked.error().code == "log_corrupt",
+          "storage.degraded_parent.fork_rejected");
 }
 
 int main() {
@@ -478,5 +531,6 @@ int main() {
     testCachedReopenAfterSegmentRoll();
     testCachedTruncatedFlagCleared();
     testDegradedReadOnlyAfterSnapshotLoss();
+    testSnapshotLossBlocksParentChain();
     return g_fail == 0 ? 0 : 1;
 }

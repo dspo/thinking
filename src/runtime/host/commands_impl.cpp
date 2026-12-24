@@ -618,7 +618,8 @@ std::expected<Json, Error> exportCommand(HostCommandContext &context, const Json
     } else {
         return std::unexpected(Error{"invalid_args", "invalid export format"});
     }
-    auto session = context.store->openReadOnly(sessionId);
+    // 仅显式导出路径启用降级只读打开（快照损坏时从 entries.log 重建 transcript）。
+    auto session = context.store->openReadOnly(sessionId, {}, true);
     if (!session) return std::unexpected(session.error());
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
     if (!effective) return std::unexpected(effective.error());
