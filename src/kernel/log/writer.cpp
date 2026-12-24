@@ -20,6 +20,8 @@
 #include "kernel/common/chaos.h"
 #include "kernel/common/io.h"
 #include "kernel/log/reader.h"
+#include "kernel/log/split.h"
+#include "kernel/state/state.h"
 
 namespace thinking::kernel {
 
@@ -30,8 +32,8 @@ std::expected<std::uint64_t, Error> maxSegmentIndex(const std::filesystem::path 
     std::error_code ec;
     for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
         const std::string name = entry.path().filename().string();
-        if (!name.starts_with("log-") || !name.ends_with(".seg")) continue;
-        const std::string digits = name.substr(4, name.size() - 8);
+        if (!split::isMarkerFileName(name)) continue;
+        const std::string digits = name.substr(8, name.size() - 12);
         bool allDigits = !digits.empty();
         for (const char c : digits) {
             if (c < '0' || c > '9') {
@@ -190,6 +192,28 @@ std::expected<void, Error> LogWriter::appendCommit(std::string_view line) {
     std::string normalized(line);
     while (!normalized.empty() && normalized.back() == '\n') normalized.pop_back();
     if (normalized.empty()) return std::unexpected(Error{"invalid_op", "empty commit line"});
+    auto parsedLine = parseJson(normalized);
+    if (!parsedLine || !parsedLine->isObject()) {
+        return std::unexpected(Error{"invalid_op", "commit line invalid JSON"});
+    }
+    const Json &lineObj = *parsedLine;
+    const Json *seqField = lineObj.find("seq");
+    const Json *tsField = lineObj.find("ts");
+    const Json *crcField = lineObj.find("crc");
+    const Json *opsField = lineObj.find("ops");
+    if (seqField == nullptr || !seqField->isInt() || seqField->asInt() <= 0 || tsField == nullptr ||
+        !tsField->isInt() || crcField == nullptr || !crcField->isString() || opsField == nullptr ||
+        !opsField->isArray()) {
+        return std::unexpected(Error{"invalid_op", "commit line envelope invalid"});
+    }
+    const std::uint64_t seq = static_cast<std::uint64_t>(seqField->asInt());
+    const std::int64_t ts = tsField->asInt();
+    Json descriptors;
+    auto appended = split::appendOps(m_sessionDir, seq, *opsField, &descriptors);
+    if (!appended) return std::unexpected(appended.error());
+    auto marker = split::encodeMarker(seq, ts, crcField->asString(), descriptors);
+    if (!marker) return std::unexpected(marker.error());
+    normalized = *marker;
 
     auto request = std::make_shared<Request>();
     request->line = std::move(normalized);
@@ -254,7 +278,8 @@ std::uint64_t LogWriter::lastSeq() const {
     return m_baseSeq;
 }
 
-std::expected<void, Error> LogWriter::resetForBase(std::uint64_t baseSeq) {
+std::expected<void, Error> LogWriter::resetForBase(std::uint64_t baseSeq,
+                                                   const SessionState &state) {
     std::scoped_lock lock(m_mutex);
     if (m_fd >= 0) {
 #if defined(_WIN32)
@@ -269,11 +294,13 @@ std::expected<void, Error> LogWriter::resetForBase(std::uint64_t baseSeq) {
     for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) break;
         const std::string name = entry.path().filename().string();
-        if (!name.starts_with("log-") || !name.ends_with(".seg")) continue;
+        if (!split::isMarkerFileName(name)) continue;
         std::error_code rmEc;
         std::filesystem::remove(entry.path(), rmEc);
     }
     if (ec) return std::unexpected(Error{"io_error", "cleanup logs: " + ec.message()});
+    auto resetData = split::resetCheckpoint(m_sessionDir, baseSeq, state);
+    if (!resetData) return std::unexpected(resetData.error());
     m_baseSeq = baseSeq;
     m_existing = std::make_shared<std::vector<LogCommit>>();
     m_segmentIndex = 0;

@@ -61,23 +61,24 @@
 
 ### 3.1 日志（Log）
 
-每个会话一个目录（根目录由宿主/用户配置，默认 `<stateRoot>/sessions/<sessionId>/`）：
+每个会话一个目录（根目录由宿主/用户配置，默认 `<stateRoot>/sessions/<sessionId>/`），规范细节见 `docs/spec/log.md`：
 
 ```
 <sessionId>/
-  header.json          # { format: 1, sessionId, createdAt }
-  log-000001.seg       # 段文件（只追加）
-  log-000002.seg
-  snap-<seq>.snap      # 快照（可选多个，取最新可验证者）
+  header.json                # { format: 1, sessionId, createdAt }
+  commits-000001.log         # marker 帧段（seq/ts/crc + 分类 descriptor）
+  entries.log tasks.log tasks.json misc.log
+  docs/latest/ docs/history/ # latest 当前值；rewindable base+delta 历史
+  journals/<taskId>.jsonl    # task-scoped effect 记录（终态退休）
+  snap-<seq>.snap base.json  # 单份 checkpoint + 基线
+  blobs/<hash>               # 内容寻址大值
 ```
 
-- **段内记录**（每行一个 JSON 对象，行尾 `\n`）：
-  - `{"kind":"commit","seq":N,"ts":<epoch ms>,"ops":[…],"crc":"<xxh3(canonical{seq,ts,ops})>"}`
-  - 一次 `appendCommit` = 单次 `write()` 写完一整行 + `fsync`（或 group commit 合并多次提交为一次写 + 一次 fsync；每行仍各自完整）。
-- **读取**：顺序扫段；任意行 `crc` 校验失败或末尾撕裂（无换行/截断）→ **只读打开**视作日志终点（不修盘）；**可写打开**把撕裂尾部截断到最后一个有效提交后追加。
-- **快照**：`snap-<seq>.snap` 为 `SessionState` 的规范化 JSON + `stateHash`；打开 = 最新校验通过的快照 + 折叠其后提交。快照只是加速，一切可从日志重算。`stateHash` 不符即拒绝打开（不猜测）。
-- **只读游标**：`openReadOnly(session)` 绝不写盘、绝不截断、不执行迁移落盘（迁移只在内存计算）——查看、导出、子代理页签的基础。
-- **版本与迁移**：`format`、每种 op、每个文档（`v`）、signal 定义（`version`）、task 定义（`version`）各自带版本整数。任何形状变更 = bump + 迁移函数 + 「打开旧数据」的迁移测试；未知版本 fail-closed，未知字段忽略。
+- **记录帧**：分类记录先追加落盘，随后写 marker 行（`kind:"marker"`, `seq`, `ts`, descriptor `[{k,i}]`, `crc`）；marker 行 fsync 为提交点。支持 group commit 合并写/fsync。
+- **读取**：顺序扫 marker 段；按 `(k,seq,i)` 取分类记录、校验 crc、解析 blob 引用；任意行损坏/末尾撕裂 → 只读视作日志终点（不修盘）；可写截断撕裂尾并清理未提交分类记录后追加。
+- **快照**：`snap-<seq>.snap` 为 `SessionState` 的规范化 JSON + `stateHash`；打开 = 校验通过的 checkpoint + 折叠其后提交；`stateHash` 不符拒绝打开。
+- **只读纯净**：`openReadOnly(session)` 绝不写盘、绝不截断、不清理、不创建 blob/write.lock。
+- **单格式**：未发布，无迁移器/兼容分支；未知/非法字段 fail-closed。
 
 ### 3.2 提交（Commit）与 op 词汇
 

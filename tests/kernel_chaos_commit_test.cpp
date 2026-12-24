@@ -105,7 +105,7 @@ static void testCommitBoundaries() {
             const auto lines = ro->commits().size();
             check(lines == ro->state().seq, "chaos.log_seq_lines_contiguous");
             // Files must end with newline for every surviving commit.
-            const auto segPath = std::filesystem::path(dir) / "log-000001.seg";
+            const auto segPath = std::filesystem::path(dir) / "commits-000001.log";
             auto content = readWholeFile(segPath.string());
             if (point == "write_half") {
                 check(ro && ro->truncated() && content && !content->empty() &&

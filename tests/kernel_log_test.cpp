@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <filesystem>
@@ -11,6 +12,7 @@
 #include "kernel/common/json.h"
 #include "kernel/log/format.h"
 #include "kernel/log/reader.h"
+#include "kernel/log/split.h"
 #include "kernel/log/writer.h"
 
 using thinking::kernel::arrayOf;
@@ -62,6 +64,15 @@ static std::string makeCommit(std::uint64_t seq, int index = 0) {
     auto line =
         encodeCommitLine(seq, 1700000000000 + static_cast<std::int64_t>(seq), sampleOps(index));
     return line.value();
+}
+
+static std::string makeEmptyMarker(std::uint64_t seq) {
+    const std::int64_t ts = 1700000000000 + static_cast<std::int64_t>(seq);
+    const std::string crcInput =
+        "{\"ops\":[],\"seq\":" + std::to_string(seq) + ",\"ts\":" + std::to_string(ts) + "}";
+    auto marker = thinking::kernel::split::encodeMarker(
+        seq, ts, thinking::kernel::xxh3_hex(crcInput), arrayOf({}));
+    return marker.value();
 }
 
 static void makeSession(const std::string &dir,
@@ -142,13 +153,17 @@ static void testGroupCommit() {
             allValid = false;
             break;
         }
-        auto decoded = decodeCommitLine(std::string_view(raw).substr(start, nl - start));
+        auto decoded =
+            thinking::kernel::split::parseMarker(std::string_view(raw).substr(start, nl - start));
         if (!decoded) allValid = false;
         ++lines;
         start = nl + 1;
     }
+    const std::string entriesRaw = readRaw(std::filesystem::path(dir) / "entries.log");
+    const std::size_t entryLines =
+        static_cast<std::size_t>(std::count(entriesRaw.begin(), entriesRaw.end(), '\n'));
     check(lines == static_cast<std::size_t>(kThreads) * static_cast<std::size_t>(kPerThread) &&
-              allValid,
+              allValid && entryLines == lines,
           "log.group.all_lines_complete");
 }
 
@@ -168,7 +183,7 @@ static void testSegmentRoll() {
     std::vector<std::uint64_t> segIndexes;
     for (const auto &entry : std::filesystem::directory_iterator(dir)) {
         const std::string name = entry.path().filename().string();
-        if (name.starts_with("log-") && name.ends_with(".seg")) segIndexes.push_back(1);
+        if (name.starts_with("commits-") && name.ends_with(".log")) segIndexes.push_back(1);
     }
     check(segIndexes.size() >= 2, "log.roll.multiple_files");
     auto reader = LogReader::openReadOnly(dir);
@@ -196,7 +211,8 @@ static void testTornTail() {
     bool allDropped = true;
     for (std::size_t cut = 1; cut < thirdLineBytes; ++cut) {
         const std::string dir = tempDir("torn-cut-" + std::to_string(cut));
-        makeSession(dir);
+        std::filesystem::remove_all(dir);
+        std::filesystem::copy(baseDir, dir, std::filesystem::copy_options::recursive);
         writeRaw(std::filesystem::path(dir) / segmentFileName(1),
                  std::string_view(full).substr(0, full.size() - cut));
         auto ro = LogReader::openReadOnly(dir);
@@ -234,7 +250,9 @@ static void testTornTail() {
 
     // 末尾垃圾行（无换行）。
     const std::string dir = tempDir("torn-junk");
-    makeSession(dir);
+    std::filesystem::remove_all(dir);
+    std::filesystem::copy(baseDir, dir, std::filesystem::copy_options::recursive);
+    std::filesystem::remove(std::filesystem::path(dir) / "write.lock");
     writeRaw(std::filesystem::path(dir) / segmentFileName(1),
              full + "{\"kind\":\"commit\",\"seq\":4");
     auto ro = LogReader::openReadOnly(dir);
@@ -244,10 +262,32 @@ static void testTornTail() {
 static void testCorruption() {
     const std::string dir = tempDir("corrupt");
     makeSession(dir);
-    std::string line1 = makeCommit(1, 1);
-    std::string line2 = makeCommit(2, 2);
-    std::string line3 = makeCommit(3, 3);
+    {
+        auto writer = LogWriter::open(dir);
+        check(writer.has_value(), "log.corrupt.seed_writer");
+        for (std::uint64_t seq = 1; seq <= 3; ++seq) {
+            check((*writer)->appendCommit(makeCommit(seq, static_cast<int>(seq))).has_value(),
+                  "log.corrupt.seed_append");
+        }
+        (*writer)->close();
+    }
     const auto seg = std::filesystem::path(dir) / segmentFileName(1);
+    const std::string raw = readRaw(seg);
+    std::vector<std::string> lines;
+    {
+        std::size_t pos = 0;
+        while (pos < raw.size()) {
+            const std::size_t nl = raw.find('\n', pos);
+            if (nl == std::string::npos) break;
+            lines.push_back(raw.substr(pos, nl - pos));
+            pos = nl + 1;
+        }
+    }
+    check(lines.size() == 3, "log.corrupt.seed_marker_lines");
+    if (lines.size() != 3) return;
+    const std::string line1 = lines[0];
+    const std::string line2 = lines[1];
+    const std::string line3 = lines[2];
 
     // 坏 crc 在中间：损坏第 2 行（改 crc 最后一个 hex 字符）。
     std::string badLine2 = line2;
@@ -287,7 +327,7 @@ static void testCorruption() {
     check(roBlank.has_value() && roBlank->commits().size() == 1, "log.corrupt.blank_ro_stops");
 
     // seq 不连续（中间）：可写拒绝。
-    const std::string skip = makeCommit(4, 4);
+    const std::string skip = makeEmptyMarker(4);
     writeRaw(seg, line1 + "\n" + skip + "\n" + line3 + "\n");
     {
         auto rwSkip = LogReader::openWritable(dir);

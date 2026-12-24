@@ -172,7 +172,7 @@ type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; u
 | `llm.stream` | idempotent | `{wire, url, headers, body, model, provider?, signal?}` | `{ok:true, stopReason, blocks:[Block], usage:{input,output,cacheRead,cacheWrite,costMicros?}, providerState?}` 或 `{ok:false, error, errorClass, status?, errorBody?}` | **禁重定向**；连接复用（curl multi，同 host 复用）；暂停式背压（消费方暂停时暂停读）；确定性取消；SSE 解析健壮性（Flush 一致性/安全取值/refusal/content_filter/reasoning_tokens）；流式事件经 live 补丁外发；错误分类见 extensions.md §7；`body` 字节由扩展按 recipe 渲染提供（内核记录 `bodyHash` 校验） |
 | `crypto.sha256` | pure | `{data}`（string 或 base64 bytes? 约定 `{text}` 字符串） | `{hex}` | CommonCrypto(macOS)/OpenSSL EVP(Linux)/CNG(Windows) |
 | `crypto.randomBytes` | pure（journal 化） | `{n}` | `{base64}` | 系统 CSPRNG |
-| `granted.read` / `granted.write` | pure / idempotent | `{path}` / `{path, content}` | `{content}` / `{}` | 授予文件面：仅允许会话配置的 granted 文件路径（见 host 注入）；写 0600 原子 |
+| `granted.read` / `granted.write` | pure / idempotent | `{path}` / `{path, content}` | `{content}` / `{}` | 授予文件面：仅允许会话配置的 granted 文件路径（见 host 注入）；写 0600 原子；Host 级 `GrantedReadCache` 按 canonical path + size/mtime 复用读取结果（`granted.write` 后失效），跨 task phase 复用模型目录/配置文件读取 |
 | `granted.readStore` / `granted.writeStore` | pure / idempotent | `{name, key}` / `{name, key, value}` | `{value}`（无行 `""`） / `{}` | SQLite 凭证库（GrantedStore）：表结构同 opencode v2 `credential`；`writeStore` 同集成已有行 UPDATE value/time_updated，否则 INSERT active=1 且旧行去活；db 路径从 HostOptions.grantedStores 映射 `name→path`；未授予 fail-closed |
 | `mcp.call` | 默认 atMostOnce | `{server, tool, args}` | MCP tool result JSON | MCP 客户端（stdio/HTTP）见 extensions.md §12 |
 

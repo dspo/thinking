@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,7 +15,6 @@ using thinking::kernel::createSessionDir;
 using thinking::kernel::DocOp;
 using thinking::kernel::EffectOp;
 using thinking::kernel::EntryOp;
-using thinking::kernel::fold;
 using thinking::kernel::Json;
 using thinking::kernel::LogConfig;
 using thinking::kernel::LogHeader;
@@ -40,8 +40,8 @@ static std::filesystem::path tempDir(const std::string &tag) {
 }
 
 static void seedSession(const std::filesystem::path &dir, const std::string &id) {
-    const LogHeader header{1, id, 1700000000000};
-    check(createSessionDir(dir.string(), header).has_value(), "storage.seed_session");
+    check(createSessionDir(dir.string(), LogHeader{1, id, 1700000000000}).has_value(),
+          "storage.seed_session");
 }
 
 static std::size_t countBlobs(const std::filesystem::path &dir) {
@@ -56,10 +56,15 @@ static std::size_t countBlobs(const std::filesystem::path &dir) {
     return count;
 }
 
+static std::size_t lineCount(const std::string &text) {
+    return static_cast<std::size_t>(std::ranges::count(text, '\n'));
+}
+
 static void testBlobDedupAndEffectRetirement() {
     const auto dir = tempDir("blobs");
     seedSession(dir, "0190f0e0-0000-7000-8000-0000000000a1");
     const std::string shared(5000, 'b');
+    std::string task;
     {
         auto session = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
                                              SnapshotConfig{1000000, 1ULL << 40, 1});
@@ -74,7 +79,7 @@ static void testBlobDedupAndEffectRetirement() {
               "storage.blob.shared_string_commit");
         check(countBlobs(dir) == 1, "storage.blob.shared_string_dedup");
 
-        const std::string task = taskId(session->state().seq + 1, 0);
+        task = taskId(session->state().seq + 1, 0);
         TaskOp create;
         create.type = "create";
         create.id = task;
@@ -96,11 +101,16 @@ static void testBlobDedupAndEffectRetirement() {
         check(session->state().effects.contains(result.key),
               "storage.effect.retained_while_active");
         check(countBlobs(dir) == 2, "storage.effect.blob_written");
+        check(std::filesystem::exists(dir / "journals" / (task + ".jsonl")),
+              "storage.journal.separate_file_written");
         TaskOp done;
         done.type = "done";
         done.id = task;
         check(session->commit({Op{done}}).has_value(), "storage.effect.task_done");
         check(session->state().effects.empty(), "storage.effect.retired_on_terminal");
+        check(std::filesystem::exists(dir / "entries.log"), "storage.split.entries_log");
+        check(std::filesystem::exists(dir / "tasks.log"), "storage.split.tasks_log");
+        check(!std::filesystem::exists(dir / "documents"), "storage.split.no_documents_dir");
     }
     {
         auto compacted = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
@@ -117,17 +127,34 @@ static void testBlobDedupAndEffectRetirement() {
                   "storage.blob.resolves_large_string");
         }
     }
-    // Checkpoint GC keeps only blobs referenced by the compact snapshot (the shared string).
     check(countBlobs(dir) == 1, "storage.compact.gc_retired_effect_blob");
+    check(std::filesystem::exists(dir / "entries.log"), "storage.split.entries_log_after_cp");
+    check(std::filesystem::exists(dir / "tasks.json"), "storage.split.tasks_current");
+    check(!std::filesystem::exists(dir / "journals" / (task + ".jsonl")),
+          "storage.journal.retired_at_checkpoint");
+    check(!std::filesystem::exists(dir / "log-000001.seg"), "storage.split.no_legacy_segment");
     auto ro = Session::openReadOnly(dir.string());
     check(ro.has_value() && ro->state().seq == 5 && ro->state().effects.empty(),
           "storage.compact.readonly_from_checkpoint");
+    if (ro) {
+        const auto tasksJson = thinking::kernel::readWholeFile((dir / "tasks.json").string());
+        std::optional<Json> parsed;
+        if (tasksJson) {
+            auto value = thinking::kernel::parseJson(*tasksJson);
+            if (value) parsed = std::move(*value);
+        }
+        const Json *taskObj =
+            parsed && parsed->find("tasks") ? parsed->find("tasks")->find(task) : nullptr;
+        check(taskObj != nullptr && taskObj->find("status") != nullptr &&
+                  taskObj->find("status")->asString() == "done",
+              "storage.split.tasks_current_value");
+    }
 }
 
-static void testDocDeltaAndLogCheckpoint() {
+static void testDocHistoryAndCheckpoint() {
     const auto dir = tempDir("docs");
     seedSession(dir, "0190f0e0-0000-7000-8000-0000000000a2");
-    std::string big(6000, 'x');
+    const std::string big(6000, 'x');
     {
         auto session = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
                                              SnapshotConfig{1000000, 1ULL << 40, 1});
@@ -142,42 +169,79 @@ static void testDocDeltaAndLogCheckpoint() {
         live.asObject().insert_or_assign("status", Json("idle"));
         check(session->commit({Op{DocOp{"live", 1, live}}}).has_value(),
               "storage.doc.update_commit");
+        Json meta = objectOf({{"title", Json("t1")},
+                              {"accessMode", Json("full")},
+                              {"padding", Json(std::string(6000, 'm'))}});
+        check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
+              "storage.doc.rewindable_base_commit");
+        meta.asObject().insert_or_assign("title", Json("t2"));
+        check(session->commit({Op{DocOp{"meta", 1, meta}}}).has_value(),
+              "storage.doc.rewindable_delta_commit");
     }
     {
-        const auto seg = dir / "log-000001.seg";
-        auto raw = thinking::kernel::readWholeFile(seg.string());
-        check(raw.has_value(), "storage.doc.log_read");
-        if (raw) {
-            const auto firstNl = raw->find('\n');
-            const auto secondNl =
-                firstNl == std::string::npos ? std::string::npos : raw->find('\n', firstNl + 1);
-            check(firstNl != std::string::npos && secondNl != std::string::npos,
-                  "storage.doc.two_lines");
-            const std::string_view secondLine =
-                std::string_view(*raw).substr(firstNl + 1, secondNl - firstNl - 1);
-            auto second = thinking::kernel::parseJson(secondLine);
-            const Json *ops = second ? second->find("ops") : nullptr;
-            const Json *opName = nullptr;
-            if (ops != nullptr && ops->isArray() && !ops->asArray().empty()) {
-                opName = ops->asArray().front().find("op");
+        check(std::filesystem::exists(dir / "commits-000001.log"), "storage.split.markers_file");
+        const auto markersRaw =
+            thinking::kernel::readWholeFile((dir / "commits-000001.log").string());
+        check(markersRaw.has_value() && markersRaw->size() < 3000,
+              "storage.split.marker_log_small");
+
+        const auto latestPath = dir / "docs" / "latest" / "live.log";
+        check(std::filesystem::exists(latestPath), "storage.split.latest_doc_log");
+        const auto latestRaw = thinking::kernel::readWholeFile(latestPath.string());
+        check(latestRaw.has_value() && lineCount(*latestRaw) == 2,
+              "storage.split.latest_doc_tail_two_records");
+        if (latestRaw) {
+            const auto firstNl = latestRaw->find('\n');
+            const auto secondNl = firstNl == std::string::npos ? std::string::npos
+                                                               : latestRaw->find('\n', firstNl + 1);
+            if (firstNl != std::string::npos && secondNl != std::string::npos) {
+                const std::string_view secondLine =
+                    std::string_view(*latestRaw).substr(firstNl + 1, secondNl - firstNl - 1);
+                auto second = thinking::kernel::parseJson(secondLine);
+                const Json *op = second && second->find("op") ? second->find("op") : nullptr;
+                const Json *opName = op != nullptr ? op->find("op") : nullptr;
+                const Json *bodyOp = op != nullptr ? op->find("op") : nullptr;
+                (void)bodyOp;
+                check(opName != nullptr && opName->isString() &&
+                          opName->asString() == "doc_patch" && secondLine.size() < 2000,
+                      "storage.doc.delta_encoded_in_log");
             }
-            check(opName != nullptr && opName->isString() && opName->asString() == "doc_patch" &&
-                      secondLine.size() < 2000,
-                  "storage.doc.delta_encoded_in_log");
         }
+        const auto historyPath = dir / "docs" / "history" / "meta.log";
+        const auto historyRaw = thinking::kernel::readWholeFile(historyPath.string());
+        check(historyRaw.has_value() && lineCount(*historyRaw) == 2 &&
+                  historyRaw->contains("\"op\":\"doc_patch\""),
+              "storage.split.rewindable_base_delta");
     }
     {
         auto compacted = Session::openWritable(dir.string(), LogConfig{1U << 20U, false},
                                                SnapshotConfig{1, 1ULL << 40, 1});
-        check(compacted.has_value() && compacted->state().seq == 2,
+        check(compacted.has_value() && compacted->state().seq == 4,
               "storage.checkpoint.snapshot_written");
         check(std::filesystem::exists(dir / "base.json"), "storage.checkpoint.base_marker_written");
-        check(std::filesystem::exists(dir / "snap-2.snap"), "storage.checkpoint.snapshot_file");
+        check(std::filesystem::exists(dir / "snap-4.snap"), "storage.checkpoint.snapshot_file");
+        const auto latestLive =
+            thinking::kernel::readWholeFile((dir / "docs" / "latest" / "live.json").string());
+        std::optional<Json> latestParsed;
+        if (latestLive) {
+            auto value = thinking::kernel::parseJson(*latestLive);
+            if (value) latestParsed = std::move(*value);
+        }
+        check(latestParsed && latestParsed->find("value") != nullptr &&
+                  latestParsed->find("value")->find("status") != nullptr &&
+                  latestParsed->find("value")->find("status")->asString() == "idle",
+              "storage.split.latest_current_json_after_checkpoint");
+        check(!std::filesystem::exists(dir / "docs" / "latest" / "live.log"),
+              "storage.split.latest_log_compacted");
+        check(std::filesystem::exists(dir / "docs" / "history" / "meta.log"),
+              "storage.split.rewindable_history_retained");
+        check(countBlobs(dir) == 2, "storage.split.rewindable_history_blob_gc_kept");
         std::error_code ec;
         bool oldLogs = false;
         for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
             const std::string name = entry.path().filename().string();
-            if (name.starts_with("log-") && entry.is_regular_file(ec) && entry.file_size(ec) > 0) {
+            if (name.starts_with("commits-") && entry.is_regular_file(ec) &&
+                entry.file_size(ec) > 0) {
                 oldLogs = true;
             }
         }
@@ -197,12 +261,12 @@ static void testDocDeltaAndLogCheckpoint() {
         }
     }
     auto ro = Session::openReadOnly(dir.string());
-    check(ro.has_value() && ro->state().seq == 3 && ro->state().entries.size() == 1,
+    check(ro.has_value() && ro->state().seq == 5 && ro->state().entries.size() == 1,
           "storage.checkpoint.readonly_snapshot_plus_tail");
 }
 
 int main() {
     testBlobDedupAndEffectRetirement();
-    testDocDeltaAndLogCheckpoint();
+    testDocHistoryAndCheckpoint();
     return g_fail == 0 ? 0 : 1;
 }

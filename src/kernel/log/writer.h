@@ -16,6 +16,8 @@
 
 namespace thinking::kernel {
 
+struct SessionState;
+
 // 单写者日志追加器：线程间串行化 + group commit（并发提交合并为一次 write + fsync）。
 class LogWriter {
 public:
@@ -40,7 +42,8 @@ public:
     [[nodiscard]] std::uint64_t lastSeq() const;
     [[nodiscard]] std::uint64_t baseSeq() const { return m_baseSeq; }
     // checkpoint 在 tail 落盘后调用：清空旧日志段并从 baseSeq+1 继续追加。
-    [[nodiscard]] std::expected<void, Error> resetForBase(std::uint64_t baseSeq);
+    [[nodiscard]] std::expected<void, Error> resetForBase(std::uint64_t baseSeq,
+                                                          const SessionState &state);
     [[nodiscard]] std::uint64_t currentSegmentIndex() const { return m_segmentIndex; }
     [[nodiscard]] bool wasTruncated() const { return m_truncated; }
     [[nodiscard]] const BlobStore *blobs() const { return &m_blobs; }

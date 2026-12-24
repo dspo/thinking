@@ -12,6 +12,7 @@
 #include "kernel/log/open.h"
 #include "kernel/view/view.h"
 #include "runtime/clock/clock.h"
+#include "runtime/effect/granted_provider.h"
 #include "runtime/host/command.h"
 #include "runtime/host/queue.h"
 #include "runtime/js/pool.h"
@@ -39,6 +40,7 @@ struct HostCommandContext {
     std::string hostShell;
     std::vector<std::string> grantedFiles;
     std::map<std::string, std::string> grantedStores;
+    std::shared_ptr<GrantedReadCache> grantedReadCache = std::make_shared<GrantedReadCache>();
     js::JsPool *pool = nullptr;
     std::uint64_t commandSeq = 0;
     // 宿主命令互斥：长活 JS step/effect 期间 runtime 线程主动释放，仅保护短临界区。

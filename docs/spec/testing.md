@@ -27,7 +27,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 | I4 | 字节相等 | `recipe_bytes_test`：mock wire 下构造多轮场景（工具增删/system 变更/compaction/retry/steering/resume/fork/模型切换），每次请求校验 `render(projection, recipe)` 的 `bodyHash == recipe.bodyHash` | 零 mismatch；同 log 重算一致 |
 | I5 | 无隐藏状态 | `step_isolation_test`：同一任务连续两次 step 后检查 QuickJS 全局/模块缓存被丢弃（新 context；计数 `JS_FreeRuntime` 后 gc 断言）；随机杀 context 重跑 | 无跨 step JS 状态依赖；无泄漏 |
 | I6 | 只读纯净 | `readonly_purity_test`：对 fixture 会话做 `openReadOnly` + `openView` + `export`，比较目录内文件列表/mtime/内容 hash 前后 | 完全不变（含不新建快照/不截断） |
-| I7 | 未发布单格式 | `kernel_storage_optimization_test`：blob 去重/GC、doc delta、task effect 退休、checkpoint 回收旧日志 | 通过；不保留旧格式迁移/兼容测试 |
+| I7 | 未发布单格式 | `kernel_storage_optimization_test`：blob 去重/GC、doc delta、分类记录拆分（entries/tasks/docs/journals/markers）、latest vs rewindable 文档、task effect 退休、checkpoint 回收旧日志 | 通过；不保留旧格式迁移/兼容测试 |
 
 ## 3. 混沌/确定性测试基础设施
 
@@ -35,7 +35,7 @@ cmake --build build-asan -j 8 && (cd build-asan && ctest --output-on-failure)
 - 假时钟：HostOptions `clock` 可注入；`THINKING_VIRTUAL_TIME=1` 使 `ctx.sleep` 不真实等待只推进（测试模式）。真实定时器时序/取消/abort 由 `runtime_js_test` 的 `js.timer.*` 覆盖；流式请求进行中 `submit(steer/abort)` 立即返回由 `runtime_inbox_test` 的 `inbox.concurrent_*` 覆盖。
 - mock 服务：Bun `Bun.serve` 或 Python `http.server` 提供 mock console/models/usage/Anthropic SSE/OpenAI SSE（参考已移植 opencode 测试的 handler 写法）。
 - fixture 会话：`tests/fixtures/sessions/`（当前日志格式小会话、带 compaction/context_edit、带 waiting task/uncertain effect）。
-- 存储优化回归：`tests/kernel_storage_optimization_test.cpp`（大值 blob 去重/解析/GC、日志 doc_patch 编码、task-scoped effect 退休、checkpoint 后旧日志回收）。
+- 存储优化回归：`tests/kernel_storage_optimization_test.cpp`（大值 blob 去重/解析/GC、日志 doc_patch 编码、entries/tasks/docs/journals 物理拆分、latest 当前值回收、rewindable base+delta 保留、task-scoped effect 退休、checkpoint 后旧日志回收）；`runtime_granted_test` 覆盖 Host 级 granted.read 缓存（size+mtime 校验/写入失效/外部变化刷新）。
 
 ## 4. 各阶段验收清单
 

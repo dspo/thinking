@@ -62,6 +62,8 @@ SessionState {
 
 扩展私有文档：`x.<ext>.<name>`，v1。
 
+文档历史策略（存储层 `docHistoryOf(name)`）：`live`/`usage`/`inbox`/`routes`/`prompt`/`approvals`/`textfile` 为 **latest**（只保留当前值，checkpoint 后回收 tail delta）；`meta`/`agent`/`todo` 与扩展私有文档为 **rewindable**（保留 base+delta 历史，checkpoint 不丢弃增量流）。
+
 ## 4. 任务引擎
 
 ### 4.1 TaskRecord（派生视图）

@@ -16,6 +16,7 @@
 #include "kernel/common/io.h"
 #include "kernel/log/lock.h"
 #include "kernel/log/reader.h"
+#include "kernel/log/split.h"
 #include "kernel/state/fold.h"
 
 namespace thinking::kernel {
@@ -94,7 +95,7 @@ std::uint64_t totalLogBytes(std::string_view sessionDir) {
          std::filesystem::directory_iterator(std::filesystem::path(sessionDir), ec)) {
         if (ec) break;
         const std::string name = entry.path().filename().string();
-        if (!name.starts_with("log-") || !name.ends_with(".seg")) continue;
+        if (!name.starts_with("commits-") || !name.ends_with(".log")) continue;
         std::error_code sizeEc;
         const auto size = entry.file_size(sizeEc);
         if (!sizeEc) total += size;
@@ -131,14 +132,16 @@ std::expected<bool, Error> maybeWriteSnapshot(std::string_view sessionDir, const
 
 std::expected<void, Error> compactLogsAfterCheckpoint(
     std::string_view sessionDir, LogWriter &writer, std::uint64_t baseSeq,
-    const std::set<std::string> *referencedBlobs) {
+    const SessionState &state, const std::set<std::string> *referencedBlobs) {
     auto base = writeBaseSeq(sessionDir, baseSeq);
     if (!base) return std::unexpected(base.error());
-    auto reset = writer.resetForBase(baseSeq);
+    auto reset = writer.resetForBase(baseSeq, state);
     if (!reset) return std::unexpected(reset.error());
     if (referencedBlobs != nullptr) {
         const BlobStore reader(std::string(sessionDir), false);
         std::set<std::string> keep = *referencedBlobs;
+        const auto recordRefs = split::collectRecordRefs(sessionDir, reader);
+        keep.insert(recordRefs.begin(), recordRefs.end());
         // 配置保留多份 snapshot 时，旧 snapshot 可能引用当前状态已不用的 blob；GC 需保留其引用。
         for (const std::uint64_t seq : listSnapshotSeqs(sessionDir)) {
             auto text =
@@ -165,13 +168,20 @@ std::optional<SessionFingerprint> fingerprintSessionDir(std::string_view session
     std::error_code ec;
     SessionFingerprint result;
     const std::filesystem::path dir(sessionDir);
-    std::filesystem::directory_iterator it(dir, ec);
+    std::filesystem::recursive_directory_iterator it(dir, ec);
     if (ec) return std::nullopt;
     for (const auto &entry : it) {
+        if (entry.is_directory(ec)) continue;
+        const std::string relative =
+            std::filesystem::relative(entry.path(), dir, ec).generic_string();
         const std::string name = entry.path().filename().string();
+        if (ec || relative.starts_with("blobs/")) continue;
         const bool relevant = name == "header.json" || name == "base.json" ||
-                              (name.starts_with("log-") && name.ends_with(".seg")) ||
-                              (name.starts_with("snap-") && name.ends_with(".snap"));
+                              name == "entries.log" || name == "tasks.log" ||
+                              name == "tasks.json" || name == "misc.log" ||
+                              (name.starts_with("commits-") && name.ends_with(".log")) ||
+                              (name.starts_with("snap-") && name.ends_with(".snap")) ||
+                              relative.starts_with("docs/") || relative.starts_with("journals/");
         if (!relevant) continue;
         std::error_code statEc;
         const auto size = entry.file_size(statEc);
@@ -179,14 +189,13 @@ std::optional<SessionFingerprint> fingerprintSessionDir(std::string_view session
         const auto mtime = entry.last_write_time(statEc);
         if (statEc) return std::nullopt;
         result.files.push_back(
-            SessionFingerprint::Stamp{name, static_cast<std::uint64_t>(size),
+            SessionFingerprint::Stamp{relative, static_cast<std::uint64_t>(size),
                                       static_cast<std::int64_t>(mtime.time_since_epoch().count())});
     }
     if (ec) return std::nullopt;
     std::ranges::sort(result.files, [](const auto &a, const auto &b) { return a.name < b.name; });
     return result;
 }
-
 std::uint64_t maxLogSegment(const SessionFingerprint &fingerprint) {
     std::uint64_t maxIndex = 0;
     for (const auto &stamp : fingerprint.files) {
@@ -295,7 +304,7 @@ std::expected<Session, Error> Session::openWritable(std::string_view sessionDir,
     const bool recoverBase =
         loaded->usedSnapshot && loaded->validSnapshotAtStateSeq && (*writer)->baseSeq() < stateSeq;
     if (wroteSnapshot || recoverBase) {
-        auto compact = compactLogsAfterCheckpoint(sessionDir, **writer, stateSeq,
+        auto compact = compactLogsAfterCheckpoint(sessionDir, **writer, stateSeq, loaded->state,
                                                   wroteSnapshot ? &referencedBlobs : nullptr);
         if (!compact) return std::unexpected(compact.error());
     }
@@ -453,8 +462,9 @@ std::expected<Session, Error> SessionStore::openWritable(std::string_view sessio
                 const bool recoverBase = cached->usedSnapshot && cached->validSnapshotAtStateSeq &&
                                          writer->m_baseSeq < stateSeq;
                 if (wroteSnapshot || recoverBase) {
-                    auto compact = compactLogsAfterCheckpoint(
-                        dir, *writer, stateSeq, wroteSnapshot ? &referencedBlobs : nullptr);
+                    auto compact =
+                        compactLogsAfterCheckpoint(dir, *writer, stateSeq, *cached->state,
+                                                   wroteSnapshot ? &referencedBlobs : nullptr);
                     if (!compact) return std::unexpected(compact.error());
                     writer->m_truncated = false;
                 } else {

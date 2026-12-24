@@ -1075,7 +1075,7 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
         const std::string cachePath =
             context.store->sessionPath(sessionId) + "/opencode-models-cache.json";
         if (std::ranges::find(files, cachePath) == files.end()) files.push_back(cachePath);
-        GrantedProvider provider(files, context.grantedStores);
+        GrantedProvider provider(files, context.grantedStores, context.grantedReadCache);
         auto performed = provider.perform(kind, args, effectContext);
         if (!performed) {
             return EffectExecution{false, Json(),

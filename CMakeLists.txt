@@ -106,6 +106,7 @@ add_library(thinking_kernel STATIC
     src/kernel/state/serialize.cpp
     src/kernel/common/chaos.cpp
     src/kernel/log/blob.cpp
+    src/kernel/log/split.cpp
     src/kernel/log/snapshot.cpp
     src/kernel/log/open.cpp
     src/export/markdown.cpp

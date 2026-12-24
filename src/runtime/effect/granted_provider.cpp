@@ -157,9 +157,42 @@ std::expected<void, kernel::Error> writeStoreValue(const std::string &name, cons
 
 }  // namespace
 
+std::expected<std::string, kernel::Error> GrantedReadCache::read(const std::string &path) const {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) return std::unexpected(kernel::Error{"io_error", "stat granted file failed"});
+    const auto writeTime = std::filesystem::last_write_time(path, ec);
+    if (ec) return std::unexpected(kernel::Error{"io_error", "stat granted file failed"});
+    const auto mtime = writeTime.time_since_epoch().count();
+    {
+        std::scoped_lock lock(m_mutex);
+        const auto found = m_entries.find(path);
+        if (found != m_entries.end() && found->second.size == static_cast<std::uint64_t>(size) &&
+            found->second.mtime == static_cast<std::int64_t>(mtime)) {
+            return found->second.content;
+        }
+    }
+    auto content = kernel::readWholeFile(path);
+    if (!content) return std::unexpected(content.error());
+    {
+        std::scoped_lock lock(m_mutex);
+        m_entries[path] =
+            Entry{static_cast<std::uint64_t>(size), static_cast<std::int64_t>(mtime), *content};
+    }
+    return *content;
+}
+
+void GrantedReadCache::invalidate(const std::string &path) {
+    std::scoped_lock lock(m_mutex);
+    m_entries.erase(path);
+}
+
 GrantedProvider::GrantedProvider(std::vector<std::string> grantedFiles,
-                                 std::map<std::string, std::string> grantedStores)
-    : m_grantedFiles(std::move(grantedFiles)), m_grantedStores(std::move(grantedStores)) {
+                                 std::map<std::string, std::string> grantedStores,
+                                 std::shared_ptr<GrantedReadCache> readCache)
+    : m_grantedFiles(std::move(grantedFiles)),
+      m_grantedStores(std::move(grantedStores)),
+      m_readCache(std::move(readCache)) {
     for (auto &file : m_grantedFiles) file = canonicalForFence(file);
 }
 
@@ -183,7 +216,9 @@ std::expected<kernel::Json, kernel::Error> GrantedProvider::perform(
             return std::unexpected(kernel::Error{"granted_denied", "file path not granted"});
         }
         if (kind == "granted.read") {
-            auto content = kernel::readWholeFile(*resolved);
+            std::expected<std::string, kernel::Error> content =
+                m_readCache != nullptr ? m_readCache->read(*resolved)
+                                       : kernel::readWholeFile(*resolved);
             if (!content) return std::unexpected(content.error());
             return kernel::objectOf({{"content", kernel::Json(*content)}});
         }
@@ -193,6 +228,7 @@ std::expected<kernel::Json, kernel::Error> GrantedProvider::perform(
         }
         auto written = kernel::writeAtomicFile(*resolved, content->asString());
         if (!written) return std::unexpected(written.error());
+        if (m_readCache != nullptr) m_readCache->invalidate(*resolved);
         return kernel::Json::object();
     }
     if (kind == "granted.readStore" || kind == "granted.writeStore") {

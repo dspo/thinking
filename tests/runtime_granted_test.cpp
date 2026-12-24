@@ -3,8 +3,10 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <string>
 
+#include "kernel/common/io.h"
 #include "kernel/common/json.h"
 #include "runtime/boundary/ffi.h"
 #include "runtime/effect/granted_provider.h"
@@ -13,6 +15,7 @@ using thinking::kernel::Json;
 using thinking::kernel::objectOf;
 using thinking::runtime::EffectContext;
 using thinking::runtime::GrantedProvider;
+using thinking::runtime::GrantedReadCache;
 
 static int g_fail = 0;
 static void check(bool cond, const char *name) {
@@ -74,6 +77,45 @@ int main() {
     struct stat st{};
     check(::stat(grantedFile.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600,
           "granted.write.mode_0600");
+    // granted.read 宿主机缓存：同一 Host/GrantedReadCache 内按 size+mtime 复用；
+    // 文件变化(mtime/size)或 granted.write 后失效，绝不返回陈旧内容。
+    {
+        const std::string cacheFile = baseStr + "/granted/cache.txt";
+        auto cache = std::make_shared<GrantedReadCache>();
+        GrantedProvider cached({cacheFile}, {}, cache);
+        check(cached
+                  .perform("granted.write",
+                           objectOf({{"path", Json(cacheFile)}, {"content", Json("alpha")}}), ctx)
+                  .has_value(),
+              "granted.cache.write_v1");
+        auto first = cached.perform("granted.read", objectOf({{"path", Json(cacheFile)}}), ctx);
+        check(first.has_value() && first->find("content")->asString() == "alpha",
+              "granted.cache.read_v1");
+#if !defined(_WIN32)
+        ::chmod(cacheFile.c_str(), 0);
+#endif
+        auto cachedHit = cached.perform("granted.read", objectOf({{"path", Json(cacheFile)}}), ctx);
+        check(cachedHit.has_value() && cachedHit->find("content")->asString() == "alpha",
+              "granted.cache.reused_without_reread");
+#if !defined(_WIN32)
+        ::chmod(cacheFile.c_str(), 0600);
+#endif
+        auto wroteV2 =
+            cached.perform("granted.write",
+                           objectOf({{"path", Json(cacheFile)}, {"content", Json("bravo")}}), ctx);
+        check(wroteV2.has_value(), "granted.cache.write_v2");
+        auto afterWrite =
+            cached.perform("granted.read", objectOf({{"path", Json(cacheFile)}}), ctx);
+        check(afterWrite.has_value() && afterWrite->find("content")->asString() == "bravo",
+              "granted.cache.invalidated_on_write");
+        auto external = thinking::kernel::writeAtomicFile(cacheFile, "charlie");
+        check(external.has_value(), "granted.cache.external_write");
+        auto afterExternal =
+            cached.perform("granted.read", objectOf({{"path", Json(cacheFile)}}), ctx);
+        check(afterExternal.has_value() && afterExternal->find("content")->asString() == "charlie",
+              "granted.cache.refreshed_on_change");
+    }
+
     auto deniedRead = provider.perform("granted.read", objectOf({{"path", Json(otherFile)}}), ctx);
     check(!deniedRead.has_value() && deniedRead.error().code == "granted_denied",
           "granted.read.denied");

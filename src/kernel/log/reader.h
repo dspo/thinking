@@ -36,6 +36,9 @@ public:
     [[nodiscard]] std::unique_ptr<WriteLock> releaseLock() { return std::move(m_lock); }
 
 private:
+    [[nodiscard]] static std::expected<LogReader, Error> openImpl(std::string_view sessionDir,
+                                                                  bool writable);
+
     LogHeader m_header;
     std::vector<LogCommit> m_commits;
     bool m_truncated = false;

@@ -85,7 +85,7 @@ std::expected<void, Error> createSessionDir(std::string_view sessionDir, const L
     return writeHeader(sessionDir, header);
 }
 
-std::string segmentFileName(std::uint64_t index) { return std::format("log-{:06}.seg", index); }
+std::string segmentFileName(std::uint64_t index) { return std::format("commits-{:06}.log", index); }
 
 std::expected<std::string, Error> encodeCommitLine(std::uint64_t seq, std::int64_t ts,
                                                    const Json &ops, const BlobStore *blobs) {
