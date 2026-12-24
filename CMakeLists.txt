@@ -165,6 +165,16 @@ if(THINKING_BUILD_RUNTIME)
     endif()
 
     find_package(SQLite3 REQUIRED)
+    # CMake < 4.3 的 FindSQLite3 只提供 SQLite::SQLite3；统一到 SQLite3::SQLite3
+    # 以稳定安装导出接口的 target 名（避免导出文件依赖构建机 CMake 版本）。
+    if(NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
+        add_library(SQLite3::SQLite3 INTERFACE IMPORTED)
+        set_target_properties(SQLite3::SQLite3 PROPERTIES
+            INTERFACE_LINK_LIBRARIES SQLite::SQLite3)
+    endif()
+    if(NOT TARGET SQLite3::SQLite3)
+        message(FATAL_ERROR "SQLite3 package did not provide SQLite3::SQLite3 or SQLite::SQLite3")
+    endif()
     find_package(CURL REQUIRED)
 
     # ---- runtime：Host/线程模型 + QuickJS 求值池 ----

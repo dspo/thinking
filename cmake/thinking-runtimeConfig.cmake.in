@@ -5,6 +5,15 @@ find_dependency(thinking-kernel @PROJECT_VERSION@ CONFIG)
 find_dependency(Threads)
 find_dependency(CURL)
 find_dependency(SQLite3)
+# CMake < 4.3 的 FindSQLite3 只提供 SQLite::SQLite3；补齐导出接口使用的 canonical target。
+if(NOT TARGET SQLite3::SQLite3 AND TARGET SQLite::SQLite3)
+    add_library(SQLite3::SQLite3 INTERFACE IMPORTED)
+    set_target_properties(SQLite3::SQLite3 PROPERTIES
+        INTERFACE_LINK_LIBRARIES SQLite::SQLite3)
+endif()
+if(NOT TARGET SQLite3::SQLite3)
+    message(FATAL_ERROR "thinking-runtime requires SQLite3::SQLite3 (or SQLite::SQLite3) from FindSQLite3")
+endif()
 # vcpkg 的 CURL 配置以 CURL::libcurl_static 为目标名；系统 FindCURL 只提供 CURL::libcurl。
 if(NOT TARGET CURL::libcurl_static AND TARGET CURL::libcurl)
     add_library(CURL::libcurl_static ALIAS CURL::libcurl)

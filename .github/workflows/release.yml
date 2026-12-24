@@ -39,11 +39,7 @@ jobs:
           fi
       - name: Setup vcpkg
         shell: bash
-        run: |
-          if [ ! -d "$VCPKG_ROOT/.git" ]; then
-            git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-          fi
+        run: sh script/setup-vcpkg-ci.sh
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
