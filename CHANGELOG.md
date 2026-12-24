@@ -2,6 +2,11 @@
 
 ## Unreleased — 2026-12-24
 
+- **制品拆分与宿主提供 QuickJS-ng（v0.1.x 消费面调整）**：
+  - 三块制品：`thinking-kernel`（仅 xxHash，`src/export/*` 编入内核；`find_package(thinking-kernel CONFIG)`）、`thinking-runtime`（`find_package(thinking-runtime CONFIG)`，目标 `thinking::runtime`/`thinking::textfile`/`thinking::c`）、`thinking-extensions`（`share/thinking/extensions` 预构建 `manifest.json` + 每扩展一个 JS 文件；消费方零 Bun）。安装/导出拆为 `thinking-kernel` / `thinking-runtime` / `thinking-extensions` 组件，`THINKING_INSTALL` 顶层默认 ON、被消费默认 OFF。
+  - QuickJS-ng 改为**宿主提供唯一一份**：runtime 接受 `QuickJS::qjs`（或 `qjs`、`THINKING_QUICKJS_TARGET`）target，不在被消费时 FetchContent；顶层独立构建（CLI/demo/测试）默认 `THINKING_QUICKJS_BOOTSTRAP=ON` 固定 URL+SHA256 自举 v0.18.0。安装树不再打包 `libqjs`/`thinking_qjs`；`thinking-runtimeConfig` 检查宿主 target。
+  - 运行时自包含：主 prelude 与 codemode 沙箱 prelude 经 `cmake/EmbedText.cmake` 生成头文件编译期嵌入二进制，不再读源码树路径。
+  - 新增 `THINKING_BUILD_RUNTIME`（OFF 仅内核）、`THINKING_BUILD_C_API`、`THINKING_EXTENSIONS_PREBUILT_DIR`；`SQLite3::SQLite3` 导入目标改善安装导出可重定位性；消费冒烟覆盖 kernel/runtime/C ABI 与宿主提供 QuickJS 的 `find_package`/FetchContent 两种模式，并验证不安装 `libqjs`。
 - **`max_tokens` 对齐 pi-durable 口径**：新增 `extensions/max_tokens.ts` 的 `clampMaxTokensToContext`（输入估算 + `max(4096, 15% input)` 安全余量；小窗口回退固定 4096 余量；无窗口不裁剪）；generation 以 `x.generation.llm.maxTokens` > `agent.maxOutputTokens` > 路由 `maxTokens` > 默认 `16384` 取基准后按上下文窗口收敛；compaction 也解析 OpenCode 路由/凭证、按 wire 渲染摘要请求（不再写死 4096 或 Anthropic 形状），并以同一预算口径下发 `max_tokens`。新增 `tests/max_tokens.test.ts` 与 `runtime_opencode_integration_test` 的 `opencode.compact.*` 回归。
 - **内建扩展/任务版本统一为 `0.1.0`**：所有内建扩展定义与任务创建（generation/tool/compact/subagent/mcp-dynamic 等）版本从 `1.0.0` 改为 `0.1.0`，后续按扩展独立演进版本；manifest/bundle 文件名变为 `*-0.1.0.js`，测试与规格同步。
 - **`src/tui/` 更名为 `src/demo/`**：定位为参考/演示 TUI（非本仓生产级应用）；CMake/include/测试/文档路径同步，二进制名 `thinking_tui` 保留。

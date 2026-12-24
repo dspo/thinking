@@ -1,6 +1,6 @@
 # 架构决策记录索引（v0.1.0）
 
-`docs/plan.md` §9 的顶层决策 D1–D14 已随 S1–S5 落地；实现期在规格缺口/权衡处新增 ADR 0001–0024（均为“接受”）；ADR 0024 记录 2026-12-24 用户裁决将 TUI 从 Bun+Ink 切换为 C++23 + RTXUI（原型先行，同日批准后完成真实 Host/视图协议接线）。
+`docs/plan.md` §9 的顶层决策 D1–D14 已随 S1–S5 落地；实现期在规格缺口/权衡处新增 ADR 0001–0025（均为“接受”）；ADR 0024 记录 2026-12-24 用户裁决将 TUI 从 Bun+Ink 切换为 C++23 + RTXUI（原型先行，同日批准后完成真实 Host/视图协议接线）；ADR 0025 记录制品拆分为 `thinking-kernel` / `thinking-runtime` / `thinking-extensions` 与宿主提供 QuickJS-ng 契约。
 
 ## 计划决策（D1–D14）
 
@@ -47,3 +47,4 @@
 | [0022](0022-host-concurrency-serial-v1-and-timers.md) | Host 提交并发/长活 step 出锁、v1 串行调度与真实定时器 |
 | [0023](0023-review-followups-deferred-ordinal-todo-title.md) | 延迟命令 deferred 回执/错误事件、精确 effect ordinal 与 todo 已知条目标题保留 |
 | [0024](0024-tui-rtxui-replacement-prototype.md) | TUI 切换为 C++23 + RTXUI（删除 Bun+Ink；原型获批并完成真实 Host 接线） |
+| [0025](0025-artifact-split-host-quickjs.md) | 三块制品拆分（kernel/runtime/extensions）与宿主提供 QuickJS-ng、prelude 嵌入 |

@@ -1,0 +1,28 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(thinking-kernel @PROJECT_VERSION@ CONFIG)
+find_dependency(Threads)
+find_dependency(CURL)
+find_dependency(SQLite3)
+# vcpkg 的 CURL 配置以 CURL::libcurl_static 为目标名；系统 FindCURL 只提供 CURL::libcurl。
+if(NOT TARGET CURL::libcurl_static AND TARGET CURL::libcurl)
+    add_library(CURL::libcurl_static ALIAS CURL::libcurl)
+endif()
+
+# QuickJS-ng v0.18.0 由宿主提供，thinking-runtime 不内嵌也不再次拉取。
+if(NOT TARGET QuickJS::qjs)
+    if(TARGET qjs)
+        add_library(QuickJS::qjs ALIAS qjs)
+    else()
+        message(FATAL_ERROR
+            "thinking-runtime requires the host to provide QuickJS-ng v0.18.0 as a CMake "
+            "target named QuickJS::qjs (or qjs) before find_package(thinking-runtime)")
+    endif()
+endif()
+
+set(THINKING_BUILTINS_DIR "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_DATADIR@/thinking/extensions")
+set(THINKING_BUILTINS_MANIFEST "${THINKING_BUILTINS_DIR}/manifest.json")
+
+include("${CMAKE_CURRENT_LIST_DIR}/thinkingRuntimeTargets.cmake")
+check_required_components(thinking-runtime)

@@ -17,10 +17,13 @@
 #include <utility>
 
 #include "kernel/common/hash.h"
-#include "kernel/common/io.h"
 #include "kernel/signal/sha256.h"
 #include "runtime/js/modules/modules.h"
 #include "runtime/textfile/hashline.h"
+#include "thinking_embedded_prelude.h"
+
+static_assert(QJS_VERSION_MAJOR == 0 && QJS_VERSION_MINOR == 18,
+              "thinking runtime requires host-provided quickjs-ng 0.18.x");
 
 namespace thinking::runtime::js {
 
@@ -577,12 +580,9 @@ void installContext(EvalState *state) {
     setProp(ctx, global.get(), "ctx", ctxObj.release());
     setProp(ctx, global.get(), "__config", jsonToJs(ctx, state->hooks.config));
     JS_SetModuleLoaderFunc(JS_GetRuntime(ctx), nullptr, moduleLoader, nullptr);
-    auto prelude = kernel::readWholeFile(THINKING_PRELUDE_FILE);
-    if (prelude) {
-        const JSValue result =
-            JS_Eval(ctx, prelude->data(), prelude->size(), "<prelude>", JS_EVAL_TYPE_GLOBAL);
-        if (!JS_IsException(result)) JS_FreeValue(ctx, result);
-    }
+    const JSValue preludeResult = JS_Eval(ctx, embedded::kPreludeJs, embedded::kPreludeJsSize,
+                                          "<prelude>", JS_EVAL_TYPE_GLOBAL);
+    if (!JS_IsException(preludeResult)) JS_FreeValue(ctx, preludeResult);
 }
 
 std::expected<kernel::Json, kernel::Error> evalException(JSContext *ctx, const EvalState &state) {

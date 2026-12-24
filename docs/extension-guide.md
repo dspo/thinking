@@ -76,7 +76,7 @@ bun install
 bun script/build-extensions.ts   # 构建 extensions/builtin.json 列出的内建扩展
 ```
 
-- 产物：`extensions/dist/<name>-<version>.js`（esbuild：es2023、iife、platform neutral）与 `extensions/dist/manifest.json`（`{name,version,sha256,file}`）。
+- 产物：`extensions/dist/<name>-<version>.js`（esbuild：es2023、iife、platform neutral）与 `extensions/dist/manifest.json`（`{name,version,sha256,file}`）；发布时作为独立 `thinking-extensions` 制品交付，消费方无需 Bun。
 - 注册表加载：`HostOptions.builtinsBundlePath` 传 `manifest.json` 或其父目录；`HostOptions.extensionsDir` 可指向单 bundle 文件、单 manifest 或含 `dist/manifest.json` / `manifest.json` 的目录。sha256 不匹配 `bundle_load_error`；重复定义/工具/命令 `duplicate_extension_def`；缺失/版本不匹配 `extension_missing`/`definition_version_mismatch`。
 - 热更新：`applyRegistry {extensionsDir?, builtinsBundlePath?}` 原子重建注册表；新任务/会话使用新注册表，运行中任务按 `name@version` 固定，版本迁移由任务 `upgrade`/失败闸门处理。
 - 权限/审批：`approvals` 扩展按 `beforeTool` wrap 计算 `approval:<digest>`（`sha256(canonical({tool,args,paths}))` 前 32 hex）；`ask` 模式挂起等待 signal，`allow/deny` 经宿主 `approval` 命令写 `approvals` 文档与 signal；`auto` 放行并记 decision。工具可声明 `requiresApproval: true` 或 `mutatesThroughPaths(args)`。

@@ -2,7 +2,7 @@
 
 **C++23 + QuickJS 的 durable agent kernel** —— 会话是一条提交日志，内核是日志上的确定性状态机与任务树，JS 与 OS 只是可弃的求值器与效应执行器，视图是日志的投影，扩展是唯一的能力入口。
 
-当前状态：**v0.1.0 发布**（S1–S5 全部完成）。仓库自带 C++23/QuickJS 核心、内建扩展、CLI 与单进程 TUI，可在仓库内完整体验；外部宿主（如 Qink / Steer 的 Thinking sheet）可经 `find_package(thinking)` 或 C ABI 共享库嵌入。
+当前状态：**v0.1.0 发布**（S1–S5 全部完成）。仓库自带 C++23/QuickJS 核心、内建扩展、CLI 与单进程参考 TUI，可在仓库内完整体验；外部宿主（如 Qink / Steer 的 Thinking sheet）按三块制品按需嵌入：`thinking-kernel`、`thinking-runtime`（QuickJS-ng 由宿主提供唯一一份）、`thinking-extensions`（预构建 JS 资源，无需 Bun）。
 
 > 计划与冻结规格：`docs/plan.md`、`docs/spec/`；完成态架构索引：`docs/architecture.md`；决策记录：`docs/adr/README.md`；发布记录：`CHANGELOG.md`。
 
@@ -12,11 +12,11 @@
 - **Runtime**：QuickJS 池（每 step 全新上下文、确定性时钟/随机/限额/超时/GC 断言）、`engine:*` 模块桥、fs/textfile hashline/process/net/crypto/granted/llm-stream（Anthropic + OpenAI Chat Completions + Responses）、ExecutionWorld 围栏、MCP stdio/HTTP 动态工具、Host 命令/事件通道、C ABI `libthinking_c`。
 - **内建扩展**：`generation`（流式循环/工具批/重试/401/overflow/steering/follow_up）、`tool`/`approvals`（审批 gate）、`coding`（Read/Write/Edit hashline/Bash/Ls/Grep/Glob/read-image/todo）、`codemode`+`spill`（沙箱 journal/replay/spill）、`subagent`（fresh/history_seeded/background + abort 级联）、`compaction`（阈值/microcompact/熔断）、`reminders`、`instructions`、`skills`、`mcp`、`providers-opencode`、`misc`（title/usage/structured/warming）。
 - **Surfaces**：`thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version）；`src/demo/`（C++23 + RTXUI 单进程参考/演示 TUI；本仓不将其作为生产级交付物；默认连接同进程 `thinking_runtime` Host 命令/事件通道与视图协议，含真实流式纯文本、工具/审批、队列、会话/模型/登录/导出/子代理只读；`--demo` 仅保留 UI 冒烟快照；见 `docs/spec/tui.md` / `docs/tui-prototype.md`）。
-- **导出/消费**：确定性 Markdown/JSONL 导出；`cmake --install` 安装头/库/C ABI/扩展 bundles/CMake 配置；`find_package(thinking CONFIG)` 与 `FetchContent` 两种消费方式。
+- **导出/消费**：确定性 Markdown/JSONL 导出；三块制品拆分：`thinking-kernel`（纯内核，仅 xxHash）、`thinking-runtime`（QuickJS 池/Host/效应/LLM/C ABI；QuickJS-ng 由宿主提供，prelude 编译期嵌入）、`thinking-extensions`（预构建 `manifest.json` + 每扩展一个 JS 文件）；`find_package(thinking-kernel / thinking-runtime CONFIG)` 与 `FetchContent` 两种消费方式；消费方无需 Bun。
 
 ## 快速开始
 
-依赖：macOS/Linux（Windows 分支已备，CI 见 `.github/workflows/ci.yml`）、CMake ≥ 3.24、Ninja、vcpkg（`vcpkg.json` 声明 xxhash/curl/libuv/simdjson/sqlite3；QuickJS-ng v0.18.0 与 RTXUI v0.1.5 经 FetchContent 获取）、Bun（仅构建内建扩展与 TS 测试）。
+依赖：macOS/Linux（Windows 分支已备，CI 见 `.github/workflows/ci.yml`）、CMake ≥ 3.24、Ninja、vcpkg（`vcpkg.json` 声明 xxhash/curl/libuv/simdjson/sqlite3；QuickJS-ng v0.18.0 顶层独立构建时经 FetchContent 自举，作为依赖时由宿主提供 `QuickJS::qjs`；RTXUI v0.1.5 仅构建 demo TUI 时 FetchContent）、Bun（仅维护者构建内建扩展/TS 测试；消费方不需要）。
 
 ```sh
 # 配置 + 构建（使用本机 vcpkg 根）
@@ -79,8 +79,12 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=108x34 ./build/thinking_tui --demo chat < /dev/nul
 
 ### 作为 C++ 库消费（find_package / FetchContent）
 
+三块制品：`thinking-kernel`（仅内核）、`thinking-runtime`（需宿主先提供 QuickJS-ng v0.18.0 的 `QuickJS::qjs` target）、`thinking-extensions`（预构建 JS 资源目录，运行时注入 `HostOptions.builtinsBundlePath`）。
+
 ```cmake
-find_package(thinking 0.1 CONFIG REQUIRED)
+# 宿主根工程提供唯一一份 QuickJS::qjs（find_package(quickjs-ng) / FetchContent / 预编译包）
+find_package(thinking-kernel CONFIG REQUIRED)
+find_package(thinking-runtime CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE thinking::runtime)   # 或 thinking::kernel / thinking::c
 ```
 

@@ -18,9 +18,9 @@ Kernel:   log（段/提交/fsync/快照/只读游标/迁移）· fold/SessionSta
 ```
 
 - **内核 C++23，零 QuickJS/libuv 依赖**（`thinking_kernel` 仅链接 xxHash）。
-- **运行时 C++23 + QuickJS-ng v0.18.0 + libcurl + SQLite3**（libuv/simdjson 列入 vcpkg 清单，v0.1 采用 std::thread/poll 与自有 JSON 实现；接口保持可替换）。
+- **运行时 C++23 + QuickJS-ng v0.18.0 + libcurl + SQLite3**（QuickJS-ng 由宿主提供唯一 `QuickJS::qjs` target，顶层独立构建时 FetchContent 自举；prelude 编译期嵌入二进制；libuv/simdjson 列入 vcpkg 清单，v0.1 采用 std::thread/poll 与自有 JSON 实现；接口保持可替换）。
 - **TUI 单进程**：C++23 + RTXUI `thinking_tui`（ADR 0024；旧 Bun+Ink 已删除）；同进程链接 `thinking_runtime`，UI 线程定时 `Host::poll` 并归约 `view.commit/live.patch/wake/event/error`，慢 `invoke` 在后台工作线程 `Host::submit` 以免冻结渲染；OS 建议锁保证同一 sessions-root 单实例；不监听端口/不用 WebSocket。
-- **导出/消费**：`src/export/` 纯函数导出 Markdown/JSONL；`find_package(thinking CONFIG)` 导出 `thinking::kernel` / `thinking::runtime` / `thinking::textfile` / `thinking::c`；详见 `docs/consumption.md`。
+- **导出/消费**：`src/export/` 纯函数导出 Markdown/JSONL（编入 `thinking::kernel`）；三块制品 `thinking-kernel` / `thinking-runtime` / `thinking-extensions`；`find_package(thinking-kernel CONFIG)` 导出 `thinking::kernel`，`find_package(thinking-runtime CONFIG)` 导出 `thinking::runtime` / `thinking::textfile` / `thinking::c`，extensions 为 `share/thinking/extensions` 数据资源；详见 `docs/consumption.md`。
 
 ## 3. 数据与不变量
 

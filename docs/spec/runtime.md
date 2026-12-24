@@ -13,7 +13,7 @@
 | `thinking_cli` | 命令行（§8） | runtime |
 | `thinking_tui`（可选，C++23 + RTXUI 单进程） | 默认真实模式连接 Host/视图协议（`--demo` 为 mock UI 快照） | `rtxui` + `thinking_runtime` |
 
-CMake 选项：`THINKING_BUILD_TESTS`、`THINKING_BUILD_CLI`、`THINKING_BUILD_EXTENSIONS`（TS 内建扩展构建，默认顶层 ON）、`THINKING_BUILD_TUI`（默认顶层 ON）、sanitizer 变量 `THINKING_SANITIZERS=OFF|asan|ubsan|tsan`。顶层 `CMAKE_EXPORT_COMPILE_COMMANDS ON`、`thinking_enable_strict_warnings` 施加到所有自有目标；第三方头一律 `SYSTEM`。
+CMake 选项：`THINKING_BUILD_RUNTIME`（runtime/Host/C ABI；OFF 时仅内核，不 require QuickJS/CURL/SQLite3/Bun）、`THINKING_BUILD_C_API`、`THINKING_BUILD_TESTS`、`THINKING_BUILD_CLI`、`THINKING_BUILD_EXTENSIONS`（TS 内建扩展构建，默认顶层 ON；消费方默认 OFF 不要求 Bun）、`THINKING_BUILD_TUI`（默认顶层 ON）、`THINKING_INSTALL`（顶层 ON，消费方 OFF）、`THINKING_QUICKJS_BOOTSTRAP`（顶层 ON，消费方 OFF）、`THINKING_QUICKJS_TARGET`（宿主提供）、`THINKING_EXTENSIONS_PREBUILT_DIR`（预构建扩展目录）、sanitizer 变量 `THINKING_SANITIZERS=OFF|asan|ubsan|tsan`。runtime 要求宿主提供 QuickJS-ng v0.18.0 target `QuickJS::qjs`（或 `qjs`；顶层独立构建由 bootstrap 固定 URL+SHA256 自举）；prelude 编译期嵌入二进制。顶层 `CMAKE_EXPORT_COMPILE_COMMANDS ON`、`thinking_enable_strict_warnings` 施加到所有自有目标；第三方头一律 `SYSTEM`。
 
 公开头（`include/thinking/`）：
 

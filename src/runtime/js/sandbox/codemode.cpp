@@ -11,9 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include "kernel/common/io.h"
 #include "kernel/signal/sha256.h"
 #include "runtime/js/limits.h"
+#include "thinking_embedded_sandbox_prelude.h"
 
 namespace thinking::runtime::js::sandbox {
 
@@ -335,12 +335,9 @@ std::expected<CodemodeResult, Error> runCodemode(const CodemodeRequest &request)
     JS_SetInterruptHandler(guard.rt, interruptHandler, nullptr);
     installSandbox(guard.ctx);
 
-    auto prelude = kernel::readWholeFile(THINKING_SANDBOX_PRELUDE_FILE);
-    if (!prelude) {
-        return std::unexpected(Error{"codemode_error", "sandbox prelude missing"});
-    }
-    JSValue preludeValue = JS_Eval(guard.ctx, prelude->c_str(), prelude->size(),
-                                   "<sandbox-prelude>", JS_EVAL_TYPE_GLOBAL);
+    JSValue preludeValue =
+        JS_Eval(guard.ctx, embedded::kSandboxPreludeJs, embedded::kSandboxPreludeJsSize,
+                "<sandbox-prelude>", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(preludeValue)) {
         return std::unexpected(abortErrorFor(&state, guard.ctx).error());
     }

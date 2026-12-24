@@ -1,0 +1,158 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+
+jobs:
+  build-artifacts:
+    name: artifact (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Verify tag matches project version
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          project_version="$(sed -n 's/^project(thinking VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)"
+          if [ -z "$project_version" ] || [ "$tag_version" != "$project_version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match project version '$project_version' in CMakeLists.txt" >&2
+            exit 1
+          fi
+      - name: Setup vcpkg
+        shell: bash
+        run: |
+          if [ ! -d "$VCPKG_ROOT/.git" ]; then
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+          fi
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Configure
+        shell: bash
+        run: |
+          extra=()
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            extra+=(-DTHINKING_BUILD_TESTS=OFF)
+          fi
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            "${extra[@]}"
+      - name: Build
+        run: cmake --build build -j 8
+      - name: Test (Unix)
+        if: runner.os != 'Windows'
+        working-directory: build
+        run: ctest --output-on-failure
+      - name: Resolve platform label
+        id: platform
+        shell: bash
+        run: |
+          os_label="$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
+          arch_label="$(printf '%s' "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          echo "label=${os_label}-${arch_label}" >> "$GITHUB_OUTPUT"
+      - name: Package artifacts
+        shell: bash
+        run: |
+          PYTHON="$(command -v python3 || command -v python)"
+          "$PYTHON" script/package-release.py \
+            --build-dir build \
+            --out-dir dist \
+            --version "${GITHUB_REF_NAME#v}" \
+            --platform "${{ steps.platform.outputs.label }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ steps.platform.outputs.label }}
+          path: dist/*
+          if-no-files-found: error
+
+  package-extensions:
+    name: extensions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches project version
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          project_version="$(sed -n 's/^project(thinking VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)"
+          if [ -z "$project_version" ] || [ "$tag_version" != "$project_version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match project version '$project_version' in CMakeLists.txt" >&2
+            exit 1
+          fi
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build extension bundles
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun script/build-extensions.ts
+      - name: Package extensions artifact
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/share/thinking/extensions" "$stage/share/doc/thinking"
+          cp extensions/dist/manifest.json extensions/dist/*.js "$stage/share/thinking/extensions/"
+          cp LICENSE NOTICE "$stage/share/doc/thinking/"
+          tar -czf "thinking-extensions-${version}.tar.gz" -C "$stage" share
+          tar -tzf "thinking-extensions-${version}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-extensions
+          path: thinking-extensions-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: [build-artifacts, package-extensions]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        shell: bash
+        run: |
+          cd dist
+          ls -la
+          sha256sum -- ./*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$tag" dist/*.tar.gz dist/SHA256SUMS \
+              --title "Thinking $tag" \
+              --generate-notes \
+              --verify-tag
+          fi

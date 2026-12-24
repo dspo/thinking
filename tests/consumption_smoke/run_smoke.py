@@ -37,11 +37,26 @@ def main() -> int:
     generator = cache_value(cache_text, "CMAKE_GENERATOR") or "Ninja"
     toolchain = cache_value(cache_text, "CMAKE_TOOLCHAIN_FILE")
     xxhash_dir = cache_value(cache_text, "xxHash_DIR")
+    qjs_source = cache_value(cache_text, "quickjs_SOURCE_DIR") or cache_value(
+        cache_text, "quickjs_ng_SOURCE_DIR"
+    )
+    if not qjs_source:
+        candidate = build / "_deps" / "quickjs_ng-src"
+        if candidate.is_dir():
+            qjs_source = str(candidate)
+    qjs_library = None
+    for candidate in sorted(build.rglob("libqjs.a")):
+        if "consumption_smoke_work" not in candidate.parts:
+            qjs_library = candidate
+            break
+    if not qjs_source or qjs_library is None:
+        sys.stderr.write("run_smoke: cannot locate host QuickJS-ng headers/library from build tree\n")
+        return 1
 
     prefix = work / "install"
     run(["cmake", "--install", str(build), "--prefix", str(prefix)])
 
-    # 安装产物清单冒烟。
+    # 安装产物清单冒烟：kernel / runtime 两个 CMake 包 + 独立 extensions 资源。
     required = [
         "include/thinking/host.h",
         "include/thinking/session.h",
@@ -49,9 +64,12 @@ def main() -> int:
         "include/thinking/c_api.h",
         "include/thinking/version.h",
         "include/kernel/common/json.h",
-        "lib/cmake/thinking/thinkingConfig.cmake",
-        "lib/cmake/thinking/thinkingConfigVersion.cmake",
-        "lib/cmake/thinking/thinkingTargets.cmake",
+        "lib/cmake/thinking-kernel/thinking-kernelConfig.cmake",
+        "lib/cmake/thinking-kernel/thinking-kernelConfigVersion.cmake",
+        "lib/cmake/thinking-kernel/thinkingKernelTargets.cmake",
+        "lib/cmake/thinking-runtime/thinking-runtimeConfig.cmake",
+        "lib/cmake/thinking-runtime/thinking-runtimeConfigVersion.cmake",
+        "lib/cmake/thinking-runtime/thinkingRuntimeTargets.cmake",
         "share/thinking/extensions/manifest.json",
     ]
     for rel in required:
@@ -69,6 +87,9 @@ def main() -> int:
     if not any((prefix / "share/thinking/extensions").glob("*.js")):
         sys.stderr.write("missing installed extension bundles\n")
         return 1
+    if any((prefix / "lib").glob("libqjs*")):
+        sys.stderr.write("thinking-runtime must not bundle QuickJS; host provides it\n")
+        return 1
 
     smoke_build = work / "build"
     configure = [
@@ -80,6 +101,8 @@ def main() -> int:
         "-G",
         generator,
         f"-DCMAKE_PREFIX_PATH={prefix}",
+        f"-DTHINKING_SMOKE_QUICKJS_LIBRARY={qjs_library}",
+        f"-DTHINKING_SMOKE_QUICKJS_INCLUDE_DIR={qjs_source}",
     ]
     if toolchain:
         configure.append(f"-DCMAKE_TOOLCHAIN_FILE={toolchain}")
@@ -95,6 +118,10 @@ def main() -> int:
                 return run([str(candidate)]).stdout
         raise SystemExit(f"smoke executable not found: {name}")
 
+    kernel_out = run_exe("consumption_kernel_smoke")
+    if "kernel " not in kernel_out:
+        sys.stderr.write(f"unexpected consumption_kernel_smoke output: {kernel_out}\n")
+        return 1
     smoke_out = run_exe("consumption_smoke")
     if "list sessions=0" not in smoke_out:
         sys.stderr.write(f"unexpected consumption_smoke output: {smoke_out}\n")
@@ -104,6 +131,7 @@ def main() -> int:
         sys.stderr.write(f"unexpected consumption_capi_smoke output: {capi_out}\n")
         return 1
     print("consumption_smoke: PASS")
+    print(kernel_out.strip())
     print(smoke_out.strip())
     print(capi_out.strip().splitlines()[-1])
     print(f"installed files: {sum(1 for p in prefix.rglob('*') if p.is_file())}")

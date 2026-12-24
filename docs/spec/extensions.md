@@ -37,7 +37,7 @@ export interface SignalDef { name: string; version: number; schema?: JsonSchema;
 export interface CommandDef { name: string; run(ctx: StepCtx, args: unknown): Promise<{ result?: unknown } | void> | { result?: unknown } | void; }
 ```
 
-- 构建：`script/build-extensions.ts`（Bun）用 esbuild 把 `extensions/<name>/src/index.ts` 打成单文件（目标 es2023、format iife、platform neutral；注入 `globalThis.defineExtension`）；输出 `extensions/dist/<name>-<version>.js`，sha256 写入 `extensions/dist/manifest.json`（`[{name,version,sha256,file}]`）。内建清单由同一脚本生成并随 CMake `THINKING_BUILD_EXTENSIONS` 构建。
+- 构建：`script/build-extensions.ts`（Bun）用 esbuild 把 `extensions/<name>/src/index.ts` 打成单文件（目标 es2023、format iife、platform neutral；注入 `globalThis.defineExtension`）；输出 `extensions/dist/<name>-<version>.js`，sha256 写入 `extensions/dist/manifest.json`（`[{name,version,sha256,file}]`）。内建清单由同一脚本生成并随 CMake `THINKING_BUILD_EXTENSIONS` 构建；正式发布为独立 `thinking-extensions` 数据制品（`share/thinking/extensions`），消费方通过 `HostOptions.builtinsBundlePath`/`extensionsDir` 注入，不需要 Bun。
 - 加载：runtime 在全新 context 里求值 bundle，收集 `defineExtension` 注册的定义；同 `name@version` 重复加载视为同 bundle（hash 必须一致）。
 - `wraps` 的执行顺序：注册表顺序（内建按依赖顺序固定：approvals → reminders → 用户扩展按 name 升序）；`next()` 委托下一层。`beforeTool` 可返回 `{block: reason}`、`{rewriteArgs}`、`{sleep:{signalKey}}`、`undefined`；`beforeRequest` 可返回 `{sections?/messages?/…}`（见 generation）。
 - 任务/工具/命令名唯一性：同名 `name@version` 冲突加载失败 `duplicate_extension_def`。
