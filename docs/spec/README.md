@@ -13,9 +13,9 @@
 | `src/runtime/` | Host 线程泵/命令/事件、QuickJS 池/确定性 step、`engine:*` 模块、fs/textfile/process/net/crypto/granted/llm-stream(三 wire)/mcp 执行器、codemode 沙箱、C ABI |
 | `src/export/` + `include/thinking/` | Markdown/JSONL 导出、Host/session/export/C ABI 公开头 |
 | `extensions/` | 13 个内建 bundle（generation/tool/coding/codemode/spill/subagent/approvals/compaction/reminders/instructions/skills/mcp/providers-opencode/misc）与构建管线 |
-| `src/tui/` | C++23 + RTXUI 单进程 TUI（默认连接真实 `thinking_runtime` Host 命令/事件通道与视图协议；`--demo` 保留 mock 布局/键位/弹层快照） |
+| `src/demo/` | C++23 + RTXUI 单进程 TUI 参考/演示客户端（非本仓生产级交付物；默认连接真实 `thinking_runtime` Host 命令/事件通道与视图协议；`--demo` 保留 mock 布局/键位/弹层快照） |
 | `cli/` | `thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version） |
-| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke + `tui_prototype`/`tui_host`（ctest 77）+ 扩展 Bun 单测（47） |
+| `tests/` | kernel/runtime/e2e/chaos/export/fork/view/consumption smoke + `tui_prototype`/`tui_host`（ctest 77）+ 扩展 Bun 单测（48） |
 | `cmake/thinkingConfig.cmake.in` + `docs/consumption.md` | 安装态 `find_package(thinking CONFIG)` / FetchContent / C ABI 消费 |
 
 完成态架构总览与索引见 `docs/architecture.md`；扩展指南见 `docs/extension-guide.md`；决策记录见 `docs/adr/README.md`。
@@ -85,7 +85,7 @@ include/thinking/{version.h, session.h, view.h, host.h, c_api.h}
 src/kernel/{log/, state/, commit/, task/, effect/, signal/, recipe/, registry/, view/}
 src/runtime/{boundary/, textfile/(已存在), js/, effect/, host/, clock/, loop/}
 extensions/{builtin 与 providers 的 TS 源码；构建产物在 extensions/dist/}
-src/tui/…                   # C++23 + RTXUI 单进程 TUI
+src/demo/…                   # C++23 + RTXUI 单进程 TUI
 cli/                         # thinking_cli（C++）
 tests/{…}                    # C++/TS/Python/混沌
 docs/{plan.md, spec/*.md}
@@ -100,6 +100,6 @@ docs/{plan.md, spec/*.md}
 1. 读 `docs/plan.md` §1–§4（公理/七不变量）与 §9（决策）；从 `docs/tasks/README.md` 取第一个未勾选任务（T1.1 起）。
 2. 按 `docs/spec/log.md` 实现 S1（内核 log/fold/commit/snapshot/只读/迁移），用 `docs/spec/testing.md` S1 验收。
 3. 按 `docs/spec/kernel.md` 实现 S2（task/signal/effect/recipe/view 数据结构），用假 StepExecutor 跑状态机测试。
-4. 按 `docs/spec/runtime.md` 实现 S3（QuickJS 池、效应执行器、C ABI/poll、CLI、最小 TUI），按 `docs/spec/tui.md` 维护 `src/tui/`（C++23 + RTXUI）。
+4. 按 `docs/spec/runtime.md` 实现 S3（QuickJS 池、效应执行器、C ABI/poll、CLI、最小 TUI），按 `docs/spec/tui.md` 维护 `src/demo/`（C++23 + RTXUI）。
 5. 按 `docs/spec/extensions.md` 实现 S4（扩展模型与内建扩展、系统提示词/提醒/压缩、opencode 接线）。
 6. 按 `docs/plan.md` S5 收尾（导出、跨端、文档、v0.1 tag）。

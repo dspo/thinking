@@ -9,7 +9,7 @@
 ## 2. 分层
 
 ```
-Surfaces: thinking_cli（C++） · src/tui/（C++23 + RTXUI 单进程；已接线 thinking_runtime Host/视图协议；--demo 保留 mock 冒烟） · 宿主 C++ API / C ABI
+Surfaces: thinking_cli（C++） · src/demo/（C++23 + RTXUI 单进程参考/演示 TUI，非生产级交付；已接线 thinking_runtime Host/视图协议；--demo 保留 mock 冒烟） · 宿主 C++ API / C ABI
 Extensions: TS → esbuild bundle（extensions/dist/*.js + manifest.json），defineExtension 声明任务/工具/命令/sections/wraps/signals
 Runtime:  Host（命令/事件/线程）· QuickJS step 池 · llm-stream（Anthropic/OpenAI 两 wire）· effect providers
           （fs/process/net/crypto/granted/mcp）· ExecutionWorld 围栏 · MCP 动态工具 · session 配置注入

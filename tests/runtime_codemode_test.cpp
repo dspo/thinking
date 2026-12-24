@@ -103,7 +103,7 @@ static std::string createToolTask(const std::string &root, const std::string &se
     create.type = "create";
     create.id = tid;
     create.name = "tool";
-    create.version = "1.0.0";
+    create.version = "0.1.0";
     create.phase = "run";
     create.checkpoint = objectOf({{"callId", Json(callId)}, {"name", Json(name)}, {"args", args}});
     auto created = session->commit({Op{create}});
@@ -271,7 +271,7 @@ static std::string createRunningTaskWithEffects(const std::string &root,
     create.type = "create";
     create.id = tid;
     create.name = "tool";
-    create.version = "1.0.0";
+    create.version = "0.1.0";
     create.phase = "run";
     create.checkpoint =
         objectOf({{"callId", Json(callId)}, {"name", Json("codemode")}, {"args", args}});

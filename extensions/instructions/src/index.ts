@@ -2,7 +2,7 @@ import { discoverProjectFiles, formatProjectContextSection } from "./project_con
 
 export default defineExtension({
   name: "instructions",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Project AGENTS*.md discovery and project_context section." },
   sections: [
     {

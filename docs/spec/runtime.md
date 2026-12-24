@@ -58,7 +58,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 ```
 
 - 线程：调用方任意线程串行调用；库内部自己加锁。所有返回 char* 由 `thinking_free` 释放。
-- C++ TUI（`src/tui/`，ADR 0024）直接链接 `thinking_runtime`：UI 线程以 `PostDelayedTask` 轮询 `Host::poll` 并归约事件（只有 UI 线程改组件），慢 `invoke`（目录/登录设备流）在后台 FIFO 工作线程 `Host::submit`，取消在飞 invoke 时用控制线程提交 `abort` 置 abort-cancel 标志；C ABI 仍保留供外部 FFI 使用（`THINKING_LIB`/`dlopen` 不再属于 TUI 启动参数）。
+- C++ TUI（`src/demo/`，ADR 0024）直接链接 `thinking_runtime`：UI 线程以 `PostDelayedTask` 轮询 `Host::poll` 并归约事件（只有 UI 线程改组件），慢 `invoke`（目录/登录设备流）在后台 FIFO 工作线程 `Host::submit`，取消在飞 invoke 时用控制线程提交 `abort` 置 abort-cancel 标志；C ABI 仍保留供外部 FFI 使用（`THINKING_LIB`/`dlopen` 不再属于 TUI 启动参数）。
 
 ## 4. 宿主 JSON 消息
 

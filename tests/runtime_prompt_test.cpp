@@ -423,9 +423,9 @@ static void testPromptAssemblyAndDeterminism(MockSseServer &server) {
             if (promptDoc.isObject() && promptDoc.find("tools") != nullptr) {
                 const auto &tools = promptDoc.find("tools")->asArray();
                 const std::vector<std::string> expectedTools = {
-                    "Bash",  "Edit",     "Glob",     "Grep",       "Ls",        "Read",
-                    "Write", "codemode", "dispatch", "read-image", "spill_read",
-                    "todo_read", "todo_write"};
+                    "Bash",       "Edit",      "Glob",      "Grep",     "Ls",
+                    "Read",       "Write",     "codemode",  "dispatch", "read-image",
+                    "spill_read", "todo_read", "todo_write"};
                 std::vector<std::string> toolNames;
                 for (const auto &tool : tools) {
                     toolNames.push_back(tool.find("name")->asString());
@@ -805,7 +805,7 @@ static void testCompactionReinjectionOnce(MockSseServer &server) {
         task.type = "create";
         task.id = taskId(seq, 0);
         task.name = "generation";
-        task.version = "1.0.0";
+        task.version = "0.1.0";
         task.phase = "prepare";
         Json inbox = arrayOf({objectOf({{"id", Json("inbox-1")},
                                         {"kind", Json("prompt")},

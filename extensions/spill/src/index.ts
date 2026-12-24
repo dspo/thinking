@@ -1,4 +1,4 @@
-// spill@1.0.0：超长工具输出落盘 + spill_read 读取片段。
+// spill@0.1.0：超长工具输出落盘 + spill_read 读取片段。
 
 export const DEFAULT_SPILL_MAX_INLINE_CHARS = 30000;
 
@@ -124,7 +124,7 @@ async function spillReadExecute(rawArgs: unknown, ctx: StepCtx): Promise<ToolRes
 
 export default defineExtension({
   name: "spill",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Spill oversized tool outputs to session artifacts and read snippets." },
   wraps: [
     {

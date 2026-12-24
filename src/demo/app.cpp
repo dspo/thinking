@@ -2907,8 +2907,8 @@ void TuiApp::seedMockData() {
         TodoRow{"todo-4", "Run npm test and lint", "pending", "☐", "todo-pending"},
     };
     task_rows = {
-        TaskRow{"task-1", "generation@1.0.0", "done", "task-done"},
-        TaskRow{"task-2", "tool@1.0.0 · wait approval", "waiting", "task-waiting"},
+        TaskRow{"task-1", "generation@0.1.0", "done", "task-done"},
+        TaskRow{"task-2", "tool@0.1.0 · wait approval", "waiting", "task-waiting"},
     };
 
     model_items = {
@@ -2962,16 +2962,16 @@ void TuiApp::seedMockData() {
     };
 
     inspect_tasks = {
-        InspectListItem{"it-1", "t-12-0  generation@1.0.0  running  phase=request", "inspect-ok"},
+        InspectListItem{"it-1", "t-12-0  generation@0.1.0  running  phase=request", "inspect-ok"},
         InspectListItem{"it-2",
-                        "t-13-0  tool@1.0.0        waiting  waitingOn=signal:approval:b3f1c9a2d4e8",
+                        "t-13-0  tool@0.1.0        waiting  waitingOn=signal:approval:b3f1c9a2d4e8",
                         "inspect-warn"},
         InspectListItem{"it-3",
-                        "t-13-1  tool@1.0.0        waiting  waitingOn=signal:approval:77ab2f01c9de",
+                        "t-13-1  tool@0.1.0        waiting  waitingOn=signal:approval:77ab2f01c9de",
                         "inspect-warn"},
-        InspectListItem{"it-4", "t-14-0  subagent@1.0.0    done     result={ok:true}",
+        InspectListItem{"it-4", "t-14-0  subagent@0.1.0    done     result={ok:true}",
                         "inspect-dim"},
-        InspectListItem{"it-5", "t-15-0  compact@1.0.0     done     summary=18 turns → 2.1k tokens",
+        InspectListItem{"it-5", "t-15-0  compact@0.1.0     done     summary=18 turns → 2.1k tokens",
                         "inspect-dim"},
     };
     inspect_docs = {

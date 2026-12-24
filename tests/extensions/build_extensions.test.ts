@@ -14,8 +14,8 @@ describe("build-extensions", () => {
         outDir,
       );
       expect(entry.name).toBe("sample");
-      expect(entry.version).toBe("1.0.0");
-      expect(entry.file).toBe("sample-1.0.0.js");
+      expect(entry.version).toBe("0.1.0");
+      expect(entry.file).toBe("sample-0.1.0.js");
       const code = readFileSync(join(outDir, entry.file), "utf8");
       const sha = createHash("sha256").update(code).digest("hex");
       expect(entry.sha256).toBe(sha);

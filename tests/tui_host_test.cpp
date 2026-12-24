@@ -24,6 +24,9 @@
 #include <utility>
 #include <vector>
 
+#include "demo/app.h"
+#include "demo/backend.h"
+#include "demo/instance_lock.h"
 #include "kernel/commit/ops.h"
 #include "kernel/common/hash.h"
 #include "kernel/common/io.h"
@@ -31,9 +34,6 @@
 #include "kernel/log/open.h"
 #include "kernel/signal/sha256.h"
 #include "thinking/host.h"
-#include "tui/app.h"
-#include "tui/backend.h"
-#include "tui/instance_lock.h"
 
 namespace {
 
@@ -78,13 +78,13 @@ std::string writeEmptyManifest(const std::filesystem::path &dir) {
 std::string writeExtensionManifest(const std::filesystem::path &base, const std::string &name,
                                    const std::string &bundle) {
     const auto dist = base / (name + "-dist");
-    const auto file = dist / (name + "-1.0.0.js");
+    const auto file = dist / (name + "-0.1.0.js");
     check(writeText(file, bundle), "tui_host.extension_bundle");
     const Json manifest = Json(
         thinking::kernel::arrayOf({objectOf({{"name", Json(name)},
-                                             {"version", Json("1.0.0")},
+                                             {"version", Json("0.1.0")},
                                              {"sha256", Json(thinking::kernel::sha256Hex(bundle))},
-                                             {"file", Json((name + "-1.0.0.js"))}})}));
+                                             {"file", Json((name + "-0.1.0.js"))}})}));
     const auto manifestPath = dist / "manifest.json";
     check(writeText(manifestPath, thinking::kernel::canonical(manifest)),
           "tui_host.extension_manifest");
@@ -545,6 +545,8 @@ void testStartupSessionSelection() {
     check(createdB.has_value(), "tui_host.sessions.create_b");
     const std::string idB = createdB ? createdB->find("sessionId")->asString() : "";
     // A 创建更早但最后活跃更晚：默认应恢复 A（按 last commit ts，不是 createdAt）。
+    // commit 行时间戳使用系统墙钟，留出毫秒间隔避免同毫秒并列。
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     now = 4000;
     auto renamedA =
         submit("rename", objectOf({{"session", Json(idA)}, {"title", Json("Session A Active")}}));
@@ -612,7 +614,7 @@ void testStartupSessionSelection() {
 const char *kMockLoginBundle = R"JS(
 var __thinkingExtension = { default: {
   name: "mocklogin",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Mock login commands." },
   commands: [
     { name: "login", run: async function (ctx) {
@@ -1005,7 +1007,7 @@ private:
 const char *kMockToolsBundle = R"JS(
 var __thinkingExtension = { default: {
   name: "mocktools",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Mock tools." },
   tools: [
     { name: "MockWrite", description: "Mock write.", parameters: { type: "object" },

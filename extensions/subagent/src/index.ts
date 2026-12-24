@@ -1,4 +1,4 @@
-// subagent@1.0.0：dispatch 工具创建 subagent 任务；任务创建并等待子会话。
+// subagent@0.1.0：dispatch 工具创建 subagent 任务；任务创建并等待子会话。
 
 interface SpawnResult {
   sessionId: string;
@@ -137,7 +137,7 @@ async function dispatchExecute(rawArgs: unknown, ctx: StepCtx): Promise<ToolResu
     type: "create",
     id: subagentTaskId,
     name: "subagent",
-    version: "1.0.0",
+    version: "0.1.0",
     phase: "run",
     owner,
     checkpoint: { task, mode, name, callId },
@@ -221,12 +221,12 @@ async function subagentRun(ctx: StepCtx): Promise<Outcome> {
 
 export default defineExtension({
   name: "subagent",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Subagent dispatch tool and subagent task." },
   tasks: [
     {
       name: "subagent",
-      version: "1.0.0",
+      version: "0.1.0",
       phases: { run: subagentRun },
     },
   ],

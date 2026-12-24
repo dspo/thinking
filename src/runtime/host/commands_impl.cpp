@@ -335,7 +335,7 @@ std::expected<Json, Error> sendInputCommand(HostCommandContext &context, const J
         session->commit({kernel::Op{kernel::DocOp{"inbox", 1, Json(std::move(inbox))}}});
     if (!committed) return std::unexpected(committed.error());
     emitAfterCommit(context, sessionId, session->state());
-    if (context.registry.findTask("generation", "1.0.0") == nullptr) {
+    if (context.registry.findTask("generation", "0.1.0") == nullptr) {
         return std::unexpected(
             Error{"no_generation_extension", "sendInput queued but generation extension missing"});
     }
@@ -352,7 +352,7 @@ std::expected<Json, Error> sendInputCommand(HostCommandContext &context, const J
         create.type = "create";
         create.id = kernel::taskId(session->state().seq + 1, 0);
         create.name = "generation";
-        create.version = "1.0.0";
+        create.version = "0.1.0";
         create.phase = "prepare";
         auto created = session->commit({kernel::Op{create}});
         if (!created) return std::unexpected(created.error());
@@ -667,7 +667,7 @@ std::expected<Json, Error> compactCommand(HostCommandContext &context, const Jso
     create.type = "create";
     create.id = kernel::taskId(seq, 0);
     create.name = "compact";
-    create.version = "1.0.0";
+    create.version = "0.1.0";
     create.phase = "run";
     auto committed = session->commit({kernel::Op{create}});
     if (!committed) return std::unexpected(committed.error());

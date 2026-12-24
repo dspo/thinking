@@ -869,6 +869,42 @@ int main() {
             check(lastAssistantText(state) == "opencode says hi",
                   "opencode.toolloop.second_assistant_text");
         }
+
+        // 6) compact 任务同样解析 opencode 路由并使用路由输出上限（不再 no_model）。
+        const std::size_t beforeCompact = server.requestsFor("/anthropic/v1/messages").size();
+        auto compact =
+            host->submit(CommandEnvelope{5, "compact", objectOf({{"session", Json(toolSession)}})});
+        check(compact.has_value(), "opencode.compact.command");
+        bool compacted = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+        while (std::chrono::steady_clock::now() < deadline) {
+            SessionStore compactStore(root);
+            auto compactRo = compactStore.openReadOnly(toolSession);
+            if (compactRo) {
+                bool hasEntry = false;
+                for (const auto &id : compactRo->state().entryOrder) {
+                    const auto it = compactRo->state().entries.find(id);
+                    if (it != ro->state().entries.end() && it->second.kind == "compaction") {
+                        hasEntry = true;
+                    }
+                }
+                if (hasEntry) {
+                    compacted = true;
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check(compacted, "opencode.compact.route_done");
+        const auto compactRequests = server.requestsFor("/anthropic/v1/messages");
+        check(compactRequests.size() == beforeCompact + 1, "opencode.compact.one_summary_request");
+        if (!compactRequests.empty()) {
+            const std::string &summaryBody = compactRequests.back().body;
+            check(summaryBody.contains("You compress conversations into structured summaries") &&
+                      summaryBody.contains("\"max_tokens\":8192") &&
+                      !summaryBody.contains("cache_control"),
+                  "opencode.compact.summary_max_tokens_and_no_cache");
+        }
     }
 
     check(host->shutdown().has_value(), "opencode.shutdown");

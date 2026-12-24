@@ -47,19 +47,19 @@ export interface CommandDef { name: string; run(ctx: StepCtx, args: unknown): Pr
 
 `generation`、`tool`、`coding`、`codemode`、`subagent`、`approvals`、`compaction`、`spill`、`reminders`、`instructions`（AGENTS*.md）、`skills`、`mcp`、`providers-opencode`、`title`、`warming`、`usage`、`todo`、`structured-output`。列表在 `extensions/builtin.json` 定义并锁定顺序。
 
-### 2.1 `generation@1.0.0`（核心 agent 循环）
+### 2.1 `generation@0.1.0`（核心 agent 循环）
 
-状态存于 `live` 文档；根任务 `generation@1.0.0` 的 `phases`：
+状态存于 `live` 文档；根任务 `generation@0.1.0` 的 `phases`：
 
 1. **`prepare`**（`Yield`→`request`）：
    - 若 `live.runId` 不存在/上一 run 已结束：开新 run（生成 `runId = "run-"+sha256(sessionId+":"+runStartSeq).slice(0,8)`），从 `inbox` 取首条 queued 输入（`deliver`：append `user` entry；`inbox` 中该条标 delivered）；无输入 → `Done`（启动器负责在有新输入时重新创建 generation 任务）。
    - 若已有活动 run：处理 inbox：`kind=="steer"` 在下一个请求边界前 drain（append user entry，顺序为入队序）；`follow_up` 在本 turn 结束（无 tool_use）后 drain。
    - 构造 system sections（registry sections 按 order + preamble → …；见 §3）；构建/更新 tool delta（`toolstate`：run 首个请求固定 tools 数组；之后增删只写 `tool_addition`/`tool_removal` 尾部块）；尾部 meta-user：run 首请求前追加 `<runtime-context>`（date 取 run 启动时 `ctx.now()` 渲染的日期 ISO 字符串、cwd=meta.cwd）。
-   - compaction 检查（见 §2.6）：阈值触发 → 先创建并等待 `compact@1.0.0` 子任务（`Waiting{waitingOn:["task:<id>"]}`），回来后重入 `prepare`；microcompact 同步执行（追加 `context_edit` 批）。
+   - compaction 检查（见 §2.6）：阈值触发 → 先创建并等待 `compact@0.1.0` 子任务（`Waiting{waitingOn:["task:<id>"]}`），回来后重入 `prepare`；microcompact 同步执行（追加 `context_edit` 批）。
    - 写 recipe op（`kernel.md` §6）+ `prompt` doc；`Yield{phase:"request"}`。
 2. **`request`**（`Yield`→`tools` | `Yield`→`prepare` | `Done`/`Failed`）：
    - `ctx.effect("llm.stream", {wire,url,headers,body}, {class:"idempotent"})`；`body` 由 `render(projection, recipe)` 生成（§3 recipe 规则；provider 方言由 `providers-opencode`/`providers-pi` 扩展提供 `renderRoute`）。
-   - **输出上限 `max_tokens`**：`x.generation.llm.maxTokens` > `agent.maxOutputTokens` > 路由 `route.maxTokens`（OpenCode 目录 `limit.output`，经 catalog→ModelRoute→cache 透传）> 缺省 `16384`；避免固定 1024 截断长回答。各跨 phase yield（`prepare→request`、`request→tools`、`request→prepare` 重试/overflow/follow_up、`tools→prepare`）的 checkpoint 写目标 phase 的 `effectBase = ctx.nextEffectOrdinal(target)`，防止复用旧 phase journal 键（如工具轮后误报 `no_model`）。
+   - **输出上限 `max_tokens`**：基准取 `x.generation.llm.maxTokens` > `agent.maxOutputTokens` > 路由 `route.maxTokens`（OpenCode 目录 `limit.output`，经 catalog→ModelRoute→cache 透传）> 缺省 `16384`；再按 pi-durable 的 `clampMaxTokensToContext` 口径收敛：`margin=max(4096, ceil(input*0.15))`，`room=contextWindow-input-margin`，若 `room<32768` 则 `room=min(32768, contextWindow-input-4096)`，最终 `min(maxTokens, max(1, room))`（无 `contextWindow` 不裁剪；`input` 估算含 entries/system/tools）。各跨 phase yield（`prepare→request`、`request→tools`、`request→prepare` 重试/overflow/follow_up、`tools→prepare`）的 checkpoint 写目标 phase 的 `effectBase = ctx.nextEffectOrdinal(target)`，防止复用旧 phase journal 键（如工具轮后误报 `no_model`）。
    - 流式期间：provider 把 `text_delta`/`thinking_delta`/`toolcall_delta` 转 `ctx.livePatch`（live 通道，D10）——由 runtime 在 `llm.stream` 执行中直发 live 补丁（target `partial:<runId>.<idx>.text|.thinking`）。
    - 返回 `{ok:true, blocks, stopReason, usage, providerState?}`：append `assistant` entry（blocks 原样，含 thinking/signature 与 provider_state）；更新 `usage` 文档（累加）；若含 `tool_use` → 进入 `tools` 阶段，否则结束 turn：
      - 检查 follow_up 队列；有 → append user entry（follow_up）并 `Yield{phase:"prepare"}`；无 → 完成：`live.status="idle"`, `live.runId=null`, 清理 in-flight；`Done`。
@@ -67,16 +67,16 @@ export interface CommandDef { name: string; run(ctx: StepCtx, args: unknown): Pr
    - 返回 `{ok:false,...}`：按 §7 分类：
      - `retryable` 且未发生 streamedOutput → 指数退避（`attempt` 派生，真实 sleep 可放 phase 中：`ctx.sleep(delay)`），重试同 recipe；超 `maxRetries=5` → `runFailure="model_error"`，`Failed`。
      - `streamedOutput=true` 且非 overflow → 不自动重试/不降级（`retry_suppressed` 事件），`runFailure="model_error"`，`Failed`。hook 可通过 `beforeRequest` wrap 显式要求 retry（最多 maxRetries）。
-     - `overflow` → 触发 compaction（创建 `compact@1.0.0` 任务，`Waiting`）；失败熔断按 §2.6；成功后重入 `prepare`（compact-and-retry，即便 streamedOutput 存在也允许）。
+     - `overflow` → 触发 compaction（创建 `compact@0.1.0` 任务，`Waiting`）；失败熔断按 §2.6；成功后重入 `prepare`（compact-and-retry，即便 streamedOutput 存在也允许）。
      - `fatal` → `runFailure="model_error"`，`Failed`。
      - 模型/路由无法解析（无 provider/credential/404 no model）→ `runFailure="no_model"`。
 3. **`tools`**（创建子任务后 `Waiting`→`prepare`）：
-   - 为 assistant 消息中每个 `tool_use` 按模型序创建 child `tool@1.0.0` 任务（owner=本 generation 任务；checkpoint `{callId, name, args}`）；全部创建后 `Waiting{waitingOn:["task:<childId>"...]}`（全部满足）。
+   - 为 assistant 消息中每个 `tool_use` 按模型序创建 child `tool@0.1.0` 任务（owner=本 generation 任务；checkpoint `{callId, name, args}`）；全部创建后 `Waiting{waitingOn:["task:<childId>"...]}`（全部满足）。
    - 子任务结束后重入 `tools` 阶段：按序收集结果（tool_result entry 已由 tool 任务写入）→ 检查需 drain 的 steer（在完整工具批后的模型请求边界：append user entry）→ `Yield{phase:"prepare"}`。
    - 若某 tool 失败为 `error` 也照常继续（结果 is_error）；abort 级联由 kernel 处理。
 4. 取消：`ctx.signal` abort → 阶段结束 `Failed{errorKind:"aborted"}`（kernel 写 `live.runFailure="aborted"`；`live` 更新由 generation 在 `afterRun`/失败路径写）。
 
-### 2.2 `tool@1.0.0`（单个工具调用任务）
+### 2.2 `tool@0.1.0`（单个工具调用任务）
 
 phases：`run`（唯一 phase，可 `Waiting` 于审批 signal、可 `Yield` 回自身以重入）：
 1. 读 checkpoint `{callId, name, args}` 写入 `live.tools` 状态 running。
@@ -116,12 +116,12 @@ phases：`run`（唯一 phase，可 `Waiting` 于审批 signal、可 `Yield` 回
 
 ### 2.5 `subagent`（工具 `dispatch`）
 
-- 工具 `dispatch {task, mode?:"fresh"|"history_seeded"|"background", name?}`：创建子会话（`forkSession` 机制；fresh 不继承历史，history_seeded 继承父当前上下文前缀；`meta.ownerTaskId` 指向父工具/父 generation 下创建的 `subagent@1.0.0` 任务）。
-- `subagent@1.0.0` 任务：创建子会话（在会话目录下建 `header.json` + meta doc，写父会话 `live.tools` 关联 `childSession`）→ 在子会话创建根 `generation@1.0.0` 任务（初始 inbox 输入 = task 文本）→ 父任务 `Waiting{waitingOn:["session:<childSessionId>"]}` → 子会话终态后取最后 assistant 文本作为工具结果。
+- 工具 `dispatch {task, mode?:"fresh"|"history_seeded"|"background", name?}`：创建子会话（`forkSession` 机制；fresh 不继承历史，history_seeded 继承父当前上下文前缀；`meta.ownerTaskId` 指向父工具/父 generation 下创建的 `subagent@0.1.0` 任务）。
+- `subagent@0.1.0` 任务：创建子会话（在会话目录下建 `header.json` + meta doc，写父会话 `live.tools` 关联 `childSession`）→ 在子会话创建根 `generation@0.1.0` 任务（初始 inbox 输入 = task 文本）→ 父任务 `Waiting{waitingOn:["session:<childSessionId>"]}` → 子会话终态后取最后 assistant 文本作为工具结果。
 - `background`：父 generation 不被阻塞的方式——工具立即返回 `{background:true, sessionId, taskId}`，子会话结果经 `session.finished` 信号写入父会话（signal key `subagent:<childSessionId>`，name `subagent`, version 1, value `{ok, text}`）；父会话可另行读取。
 - 只读查看：直接对子会话 `openView`（只读）即可。
 
-### 2.6 `compaction`（任务 `compact@1.0.0` + `prepare` 内规则调用）
+### 2.6 `compaction`（任务 `compact@0.1.0` + `prepare` 内规则调用）
 
 常量与算法（来自 `ba25f209`，Clean Room 语义）：
 
@@ -145,7 +145,7 @@ MAX_CONSECUTIVE_RAPID_REFILLS = 3
 - `autoCompactThreshold = max(0, window - reserve - 13000)`；`reserve = max(cfg.reserveTokens ?? 0, outputReserveTokens(...))`（窗口来自 active route `contextWindow` 或 `agent.contextWindow`）。
 - `microcompactThreshold(auto) = auto>0 ? max(0, min(floor(auto*0.9), auto-2000)) : 0`。
 - **microcompact**：按 assistant 工具批分组（含 tool_use 的 assistant 开新组；其后连续 tool_result 归组；孤立结果自成一组）；保留最近 5 组原文；保护 `isError` 与含 image 块的结果；预计节省（各目标估算−`"[Old tool result content cleared]"` 估算）总和 < 256 tokens 则不做（全有全无）；对被清条目追加 `context_edit{target, replacement:"[Old tool result content cleared]"}`（append-only）。触发于 `prepare`（显式 `maxContextTokens` 或 `triggerRatio*window` 折算；默认 ratio 0.8? 采用旧 DEFAULT_CAPACITY_RATIO——实现时定为 0.8 并写明于测试）。
-- **compact 任务**：`compact@1.0.0` 单 phase：调 `llm.stream`（system=`SUMMARIZATION_SYSTEM_PROMPT`，user=旧摘要（若有）+ 待压缩转录，`cacheRetention:"none"`，不污染前缀缓存）；成功 → append `compaction` entry `{summary, head:<firstKeptEntryId>}`；失败 → `Failed`。触发条件：`estimate > autoCompactThreshold`（或 host `compact` 命令手动）。
+- **compact 任务**：`compact@0.1.0` 单 phase：经 `providers-opencode` 解析 OpenCode 路由（wire/url/credential 头；缺失凭证 → `no_model`）或使用 `x.generation.llm` 直连配置，按对应 wire 渲染摘要请求（同 `max_tokens` 基准 + `clampMaxTokensToContext`，`cacheBreakpoints=[]`/`cacheRetention:"none"` 不污染前缀缓存）；system=`SUMMARIZATION_SYSTEM_PROMPT`，user=旧摘要（若有）+ 待压缩转录；成功 → append `compaction` entry `{summary, head:<firstKeptEntryId>}`；失败 → `Failed`。触发条件：`estimate > autoCompactThreshold`（或 host `compact` 命令手动）。
 - **熔断（run 级，状态在 `live.compaction`）**：连续失败 ≥3 → `live.compaction.disabledByFailures=true` 并 emit `compaction_disabled`；rapid-refill：上次成功压缩后工具轮数 <3 再次触发 → consecutive+1，≥3 → 熔断；下一 run 重置。熔断只停用本 run 压缩，不终止会话。
 - **压缩摘要提示词（英文原文）**：
 

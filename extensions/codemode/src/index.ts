@@ -1,4 +1,4 @@
-// codemode@1.0.0：在独立 QuickJS 沙箱中编排当前会话的工具。
+// codemode@0.1.0：在独立 QuickJS 沙箱中编排当前会话的工具。
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -54,7 +54,7 @@ async function codemodeExecute(rawArgs: unknown, ctx: StepCtx): Promise<ToolResu
 
 export default defineExtension({
   name: "codemode",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Sandboxed JS orchestration of session tools with child effect journal." },
   tools: [
     {

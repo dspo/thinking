@@ -232,10 +232,10 @@ if(THINKING_BUILD_TUI)
     FetchContent_MakeAvailable(rtxui)
 
     add_executable(thinking_tui
-        src/tui/main.cpp
-        src/tui/app.cpp
-        src/tui/backend.cpp
-        src/tui/instance_lock.cpp)
+        src/demo/main.cpp
+        src/demo/app.cpp
+        src/demo/backend.cpp
+        src/demo/instance_lock.cpp)
     target_include_directories(thinking_tui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_features(thinking_tui PRIVATE cxx_std_23)
     target_link_libraries(thinking_tui PRIVATE rtxui::rtxui thinking_runtime)
@@ -724,9 +724,9 @@ if(THINKING_BUILD_TESTS)
     if(THINKING_BUILD_TUI)
         add_executable(tui_prototype_test
             tests/tui_prototype_test.cpp
-            src/tui/app.cpp
-            src/tui/backend.cpp
-            src/tui/instance_lock.cpp)
+            src/demo/app.cpp
+            src/demo/backend.cpp
+            src/demo/instance_lock.cpp)
         target_include_directories(tui_prototype_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(tui_prototype_test PRIVATE cxx_std_23)
         target_link_libraries(tui_prototype_test PRIVATE rtxui::rtxui thinking_runtime)
@@ -738,9 +738,9 @@ if(THINKING_BUILD_TESTS)
 
         add_executable(tui_host_test
             tests/tui_host_test.cpp
-            src/tui/app.cpp
-            src/tui/backend.cpp
-            src/tui/instance_lock.cpp)
+            src/demo/app.cpp
+            src/demo/backend.cpp
+            src/demo/instance_lock.cpp)
         target_include_directories(tui_host_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_features(tui_host_test PRIVATE cxx_std_23)
         target_link_libraries(tui_host_test PRIVATE rtxui::rtxui thinking_runtime)

@@ -11,7 +11,7 @@
 - **Durable kernel（零 QuickJS/libuv 依赖）**：追加式提交日志（crc/fsync/撕裂容忍/快照/只读游标/迁移）、确定性 fold、任务状态机与调度、所有权/abort、effect journal（pure/idempotent/atMostOnce + 一等 `effect_uncertain`）、typed signal、recipe 校验/投影、视图窗口/分页/gap/resume、fork 父链合并。
 - **Runtime**：QuickJS 池（每 step 全新上下文、确定性时钟/随机/限额/超时/GC 断言）、`engine:*` 模块桥、fs/textfile hashline/process/net/crypto/granted/llm-stream（Anthropic + OpenAI Chat Completions + Responses）、ExecutionWorld 围栏、MCP stdio/HTTP 动态工具、Host 命令/事件通道、C ABI `libthinking_c`。
 - **内建扩展**：`generation`（流式循环/工具批/重试/401/overflow/steering/follow_up）、`tool`/`approvals`（审批 gate）、`coding`（Read/Write/Edit hashline/Bash/Ls/Grep/Glob/read-image/todo）、`codemode`+`spill`（沙箱 journal/replay/spill）、`subagent`（fresh/history_seeded/background + abort 级联）、`compaction`（阈值/microcompact/熔断）、`reminders`、`instructions`、`skills`、`mcp`、`providers-opencode`、`misc`（title/usage/structured/warming）。
-- **Surfaces**：`thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version）；`src/tui/`（C++23 + RTXUI 单进程 TUI；默认连接同进程 `thinking_runtime` Host 命令/事件通道与视图协议，含真实流式纯文本、工具/审批、队列、会话/模型/登录/导出/子代理只读；`--demo` 仅保留 UI 冒烟快照；见 `docs/spec/tui.md` / `docs/tui-prototype.md`）。
+- **Surfaces**：`thinking_cli`（new/list/show/fold/view/prompt/watch/export/fork/rename/archive/host/version）；`src/demo/`（C++23 + RTXUI 单进程参考/演示 TUI；本仓不将其作为生产级交付物；默认连接同进程 `thinking_runtime` Host 命令/事件通道与视图协议，含真实流式纯文本、工具/审批、队列、会话/模型/登录/导出/子代理只读；`--demo` 仅保留 UI 冒烟快照；见 `docs/spec/tui.md` / `docs/tui-prototype.md`）。
 - **导出/消费**：确定性 Markdown/JSONL 导出；`cmake --install` 安装头/库/C ABI/扩展 bundles/CMake 配置；`find_package(thinking CONFIG)` 与 `FetchContent` 两种消费方式。
 
 ## 快速开始
@@ -27,7 +27,7 @@ cmake --build build -j 8
 
 # 全部门禁
 (cd build && ctest --output-on-failure)      # 77 tests（含 e2e/chaos/export/fork/view/consumption_smoke/tui_prototype/tui_host）
-bun install && bun test && bun run typecheck # 47 扩展/引擎测试 + strict tsc
+bun install && bun test && bun run typecheck # 48 扩展/引擎测试 + strict tsc
 python3 script/check-cpp-boundaries.py
 script/lint-cpp.sh <变更 C++ 文件...>
 python3 script/check-docs-links.py
@@ -63,7 +63,7 @@ SESSIONS=~/.local/share/thinking/sessions
 ./build/thinking_cli --sessions-root "$SESSIONS" host   # JSON 行 stdin 命令 → stdout 响应/事件
 ```
 
-### TUI（C++23 + RTXUI，单进程；已接线真实 Host）
+### TUI 参考/演示客户端（`src/demo/`，C++23 + RTXUI；已接线真实 Host，非本仓生产级交付物）
 
 ```sh
 ./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD"   # 正式模式：恢复最近活跃会话；单实例锁 + 真实 Host

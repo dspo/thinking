@@ -1,7 +1,9 @@
-# TUI 规格（C++23 + RTXUI，单进程）
+# TUI 参考/演示客户端规格（C++23 + RTXUI，单进程）
 
-实现位置：`src/tui/`（`main.cpp`、`app.h/.cpp`、`model.h`、`backend.h/.cpp`、`instance_lock.h/.cpp`、`json_util.h`）、`tests/tui_prototype_test.cpp`、`tests/tui_host_test.cpp`、`docs/plan.md` §6 / D8、ADR 0024。
-2026-12-24 用户裁决：删除原 `tui/`（Bun + Ink）实现，改用 [RTXUI](https://github.com/ArthurSonzogni/RTXUI) 重新实现生产级 TUI Agent；原型经用户批准后**已完成真实 Host / 视图协议接线**（默认模式），`--demo` 仅保留用于 UI 冒烟/快照。
+> 定位：`src/demo/` 是随仓的参考/演示 TUI（用于验证视图协议与 Host 通道），**不是本仓的生产级交付物**；保留 `thinking_tui` 二进制与 `--demo` 快照用于回归。
+
+实现位置：`src/demo/`（`main.cpp`、`app.h/.cpp`、`model.h`、`backend.h/.cpp`、`instance_lock.h/.cpp`、`json_util.h`）、`tests/tui_prototype_test.cpp`、`tests/tui_host_test.cpp`、`docs/plan.md` §6 / D8、ADR 0024。
+2026-12-24 用户裁决：删除原 `tui/`（Bun + Ink）实现，改用 [RTXUI](https://github.com/ArthurSonzogni/RTXUI) 实现 TUI（原目录 `src/tui/` 已更名为 `src/demo/`，定位为参考/演示客户端而非本仓生产级应用）；原型经用户批准后**已完成真实 Host / 视图协议接线**（默认模式），`--demo` 仅保留用于 UI 冒烟/快照。
 
 ## 0. 当前阶段
 
@@ -12,7 +14,7 @@
 
 ## 1. 形态与加载
 
-- `src/tui/` 是 **C++23 + RTXUI** 应用：`thinking_tui` 可执行文件，单进程；RTXUI 经 CMake FetchContent 固定 **v0.1.5**（MIT）引入，仅在 `THINKING_BUILD_TUI=ON`（顶层默认 ON，被库消费时 OFF）构建。
+- `src/demo/` 是 **C++23 + RTXUI** 应用：`thinking_tui` 可执行文件，单进程；RTXUI 经 CMake FetchContent 固定 **v0.1.5**（MIT）引入，仅在 `THINKING_BUILD_TUI=ON`（顶层默认 ON，被库消费时 OFF）构建。
 - 同一 OS 进程内链接 `thinking_runtime`：
   - **UI 线程**：`rtxui::Screen::Loop()`；只有 UI 线程修改 RTXUI 组件状态。UI 线程在 `Digest()` 中经 `rtxui::PostDelayedTask` 每 33ms 驱动一次 `Host::poll(128, 0)` 并归约事件；不跨线程改组件。
   - **Host runtime 线程**：`thinking::Host` 自带后台泵；TUI 通过 `Host::submit` 发 JSON 命令、`Host::poll` 拉事件。

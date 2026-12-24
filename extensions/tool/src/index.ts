@@ -1,4 +1,4 @@
-// tool@1.0.0：单工具调用任务（beforeTool wraps → execute → afterTool → tool_result entry）。
+// tool@0.1.0：单工具调用任务（beforeTool wraps → execute → afterTool → tool_result entry）。
 // 审批等待：wrap 返回 {sleep:{signalKey}} → live.pendingGate + Waiting(signal:<key>)，唤醒后从头重跑。
 
 interface DocEnvelope {
@@ -230,12 +230,12 @@ async function runTool(ctx: StepCtx): Promise<Outcome> {
 
 export default defineExtension({
   name: "tool",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Single tool invocation task with wrap chain and approval waits." },
   tasks: [
     {
       name: "tool",
-      version: "1.0.0",
+      version: "0.1.0",
       phases: {
         run: runTool,
       },

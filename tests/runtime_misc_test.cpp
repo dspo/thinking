@@ -367,7 +367,7 @@ static DirectResult runDirectTool(Host &host, const std::string &root, const std
         create.type = "create";
         create.id = tid;
         create.name = "tool";
-        create.version = "1.0.0";
+        create.version = "0.1.0";
         create.phase = "run";
         create.checkpoint =
             objectOf({{"callId", Json(callId)}, {"name", Json(name)}, {"args", Json::object()}});

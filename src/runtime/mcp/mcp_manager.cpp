@@ -444,7 +444,7 @@ struct ToolSpec {
 
 std::string generateDynamicSource(const std::vector<ToolSpec> &tools) {
     std::string source = "globalThis.__thinkingCapturedDefinition = {\n";
-    source += "  name: \"mcp-dynamic\", version: \"1.0.0\",\n";
+    source += "  name: \"mcp-dynamic\", version: \"0.1.0\",\n";
     source += "  tools: [\n";
     for (const auto &tool : tools) {
         source += "    { name: " + kernel::canonical(Json(tool.fullName));
@@ -609,7 +609,7 @@ void McpManager::ensureDiscovered(const std::string &sessionId, const std::strin
     if (!tools.empty()) {
         session.dynamicSource = generateDynamicSource(tools);
         session.dynamicMeta.name = "mcp-dynamic";
-        session.dynamicMeta.version = "1.0.0";
+        session.dynamicMeta.version = "0.1.0";
         session.dynamicMeta.hash = kernel::sha256Hex(session.dynamicSource);
     }
     session.discovered = true;

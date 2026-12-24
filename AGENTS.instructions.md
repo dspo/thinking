@@ -82,7 +82,7 @@
 
 ## 3. TUI（C++23 + RTXUI）
 
-- TUI 位于 `src/tui/`，是 **C++23 + RTXUI** 的单进程应用（`thinking_tui`，链接 `thinking_runtime`；RTXUI v0.1.5 经 FetchContent 引入，MIT，HTML/CSS 模板 + `rtxui::Screen`）。默认连接真实 `thinking::Host`（`TuiBackend` + OS 建议锁单实例；慢 invoke 在工作线程，事件经 `poll` 归约）；`--demo` 仅保留 mock UI 冒烟/快照；旧 `tui/` Bun+Ink 已删除（ADR 0024）。
+- TUI 位于 `src/demo/`，是 **C++23 + RTXUI** 的单进程参考/演示客户端（`thinking_tui`，链接 `thinking_runtime`；RTXUI v0.1.5 经 FetchContent 引入，MIT，HTML/CSS 模板 + `rtxui::Screen`；本仓不将 TUI 作为生产级交付物）。默认连接真实 `thinking::Host`（`TuiBackend` + OS 建议锁单实例；慢 invoke 在工作线程，事件经 `poll` 归约）；`--demo` 仅保留 mock UI 冒烟/快照；旧 `tui/` Bun+Ink 已删除（ADR 0024）。
 - 业务/状态机在后端：`extensions/`（TS，运行在 QuickJS runtime 或测试垫片）与 C++ 内核/运行时；TUI 只做「渲染视图协议 + 发送 Host 命令」，不与内核共享状态；UI 线程经 `rtxui::PostDelayedTask` 轮询 `Host::poll` 并归约事件，慢 `invoke` 由后台工作线程 `Host::submit`，只有 UI 线程修改 RTXUI 组件状态。
 - 输出暂按纯文本流式展示（`white-space: pre-wrap`，保留换行/缩进），**不要求 stream Markdown**；后续可作为增强使用 RTXUI `<markdown>` 或自绘。
 - 交互参考 opencode TUI：顶部状态栏、可滚动转录（工具卡/thinking 折叠、审批卡、uncertain 卡、compaction）、队列面板、composer、右侧栏（会话信息/Todo/Tasks/子代理链接）、弹层（模型选择/会话列表/命令面板/帮助/检查面板/子代理只读/登录卡）、toast。

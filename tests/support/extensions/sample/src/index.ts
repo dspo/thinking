@@ -1,10 +1,10 @@
 export default defineExtension({
   name: "sample",
-  version: "1.0.0",
+  version: "0.1.0",
   tasks: [
     {
       name: "sample-task",
-      version: "1.0.0",
+      version: "0.1.0",
       phases: {
         run(ctx) {
           return { kind: "done", result: { taskId: ctx.taskId } };

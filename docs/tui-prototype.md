@@ -1,5 +1,6 @@
 # Thinking TUI（C++23 + RTXUI）与 `--demo` 快照复核
 
+> 定位：`src/demo/` 是随仓参考/演示 TUI（非本仓生产级交付物）。
 > 状态：**原型已获用户批准并完成正式接线**（ADR 0024）。`thinking_tui` 默认连接真实 `thinking::Host` / 视图协议（sessions-root 单实例锁、真实扩展与流式事件）；本页快照由 `--demo` mock 状态生成，仅用于 UI 复核与回归，不读写真实会话。
 
 ## 如何体验
@@ -59,8 +60,8 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=100x32 ./build/thinking_tui --demo chat < /dev/nul
   ┃ ✎ Edit src/api/client.ts · +42 −6 ▸                           │  ☐ Run npm test and lint
                                                                   │
     Implemented `fetchWithRetry` with up to 4 attempts,           │  Tasks
-    250ms→2s exponential backoff and jitter; only idempotent      │  generation@1.0.0          done
-    methods retry. Added tests for 429, 503 and exhausted         │  tool@1.0.0 · wait      waiting
+    250ms→2s exponential backoff and jitter; only idempotent      │  generation@0.1.0          done
+    methods retry. Added tests for 429, 503 and exhausted         │  tool@0.1.0 · wait      waiting
     retries.                                                      │  approval
                                                                   │  ▸ 查看子代理会话（只读）
                                                                   │
@@ -96,8 +97,8 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=100x32 ./build/thinking_tui --demo chat < /dev/nul
   │  ⚠ 审批请求 Bash b3f1c9a2d4e8                              │  │  ☐ Run npm test and lint
   │                                                            │  │
   │   {"command":"npm test --                                  │  │  Tasks
-  │   --runInBand","timeoutMs":120000}                         │  │  generation@1.0.0          done
-  │                                                            │  │  tool@1.0.0 · wait      waiting
+  │   --runInBand","timeoutMs":120000}                         │  │  generation@0.1.0          done
+  │                                                            │  │  tool@0.1.0 · wait      waiting
   │  ┌────────────────┐  ┌──────────────┐                      │  │  approval
   │  │ y / Enter 允许 │  │ n / Esc 拒绝 │                      │  │  ▸ 查看子代理会话（只读）
   │  └────────────────┘  └──────────────┘                      │  │
@@ -198,11 +199,11 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=100x32 ./build/thinking_tui --demo chat < /dev/nul
   ┃ ⚙ Read ║ └────────┘ └────────┘ └──────────┘ └────────┘                              ║28k
            ║                                                                            ║
   ┃ ⚙ Read ║ ────────────────────────────────────────────────────────────────────────── ║
-           ║ t-12-0 generation@1.0.0 running phase=request                              ║
-    I found║ t-13-0 tool@1.0.0 waiting waitingOn=signal:approval:b3f1c9a2d4e8           ║nt and
-    fetch i║ t-13-1 tool@1.0.0 waiting waitingOn=signal:approval:77ab2f01c9de           ║
-    exponen║ t-14-0 subagent@1.0.0 done result={ok:true}                                ║policy
-    then ex║ t-15-0 compact@1.0.0 done summary=18 turns → 2.1k tokens                   ║ies with
+           ║ t-12-0 generation@0.1.0 running phase=request                              ║
+    I found║ t-13-0 tool@0.1.0 waiting waitingOn=signal:approval:b3f1c9a2d4e8           ║nt and
+    fetch i║ t-13-1 tool@0.1.0 waiting waitingOn=signal:approval:77ab2f01c9de           ║
+    exponen║ t-14-0 subagent@0.1.0 done result={ok:true}                                ║policy
+    then ex║ t-15-0 compact@0.1.0 done summary=18 turns → 2.1k tokens                   ║ies with
            ║                                                                            ║
   ┃ ✎ Edit ║                                                                            ║int
            ║                                                                            ║
@@ -281,8 +282,8 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=100x32 ./build/thinking_tui --demo chat < /dev/nul
                                                                   │  ☐ Run npm test and lint
    ● streaming                                                    │
     ✻ Thinking about the request…                                 │  Tasks
-    I'm updating the retry tests and checking edge cases for      │  generation@1.0.0          done
-    429 responses▍                                                │  tool@1.0.0 · wait      waiting
+    I'm updating the retry tests and checking edge cases for      │  generation@0.1.0          done
+    429 responses▍                                                │  tool@0.1.0 · wait      waiting
 ──────────────────────────────────────────────────────────────────│  approval
   队列 · 待处理输入                                               │  ▸ 查看子代理会话（只读）
   follow_up Also add a test for Retry-After rounding.             │
@@ -355,8 +356,8 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=100x32 ./build/thinking_tui --demo chat < /dev/nul
                                                                   │  ☐ Run npm test and lint
   ╭────────────────────────────────────────────────────────────╮  │
   │  ⚠ effect_uncertain key t-13-0:run:2 · class atMostOnce    │  │  Tasks
-  │   工具执行中途崩溃，结果不确定：Bash `npm run build` 的    │  │  generation@1.0.0          done
-  │   intent 已提交但结果未落盘。                              │  │  tool@1.0.0 · wait      waiting
+  │   工具执行中途崩溃，结果不确定：Bash `npm run build` 的    │  │  generation@0.1.0          done
+  │   intent 已提交但结果未落盘。                              │  │  tool@0.1.0 · wait      waiting
   │  ┌─────────┐  ┌────────┐                                   │  │  approval
   │  │ ↻ retry │  │ → skip │                                   │  │  ▸ 查看子代理会话（只读）
   │  └─────────┘  └────────┘                                   │  │
@@ -381,4 +382,4 @@ RTXUI_STRICT=1 RTXUI_HEADLESS=100x32 ./build/thinking_tui --demo chat < /dev/nul
 2. 事件循环：`Digest` 启动 `PostDelayedTask` 每 33ms 调 `Host::poll(128,0)` 并归约 `view.commit`/`live.patch`/`live.close`/`wake`/`task.changed`/`event`/`error` 到 UI 状态（只有 UI 线程改组件）；`TuiBackend::applyEvent` 是纯视图归约，`refreshRealState` 重建转录/侧栏/inspect。
 3. 命令：`sendInput`（prompt/steer/follow_up）、`approval`、`abort`、`setModel/setEffort/setAccess`、`rename`、`compact`、`fork`、`export`（写文件并 toast）、`openView/loadEarlier/closeView`、`listSessions/createSession`、`invoke login/login_select/login_api_key/catalog`。慢 `invoke` 由专用工作线程 FIFO 执行，UI 不冻结；取消在飞 invoke 经 Host abort-cancel 标志唤醒退出，shutdown 先取消并 join 工作线程。
 4. 事件/状态：runtime 对 invoke 的 `ctx.emit` 增加即时事件钩子（`code` 在设备流等待期间先到，提交后不重复），`event:login` 驱动登录卡六态、`event:models` 填模型目录，`usage`/`live.contextTokens` 更新状态栏，`live.partial`/`tools.*.output` 驱动纯文本流式与工具输出，工具/思考/审批/uncertain 卡由视图条目与 `live.pendingGate` 驱动。
-5. 验证：`tests/tui_prototype_test.cpp`（`tui_prototype`，`--demo` 键鼠/弹层回归）+ `tests/tui_host_test.cpp`（`tui_host`，真实 Host slash/视图/登录即时事件/取消/SSE 流式+工具审批+允许完成）；新增 `src/tui/{backend,instance_lock}.{h,cpp}`、`json_util.h`；规格与状态见 `docs/spec/tui.md`。
+5. 验证：`tests/tui_prototype_test.cpp`（`tui_prototype`，`--demo` 键鼠/弹层回归）+ `tests/tui_host_test.cpp`（`tui_host`，真实 Host slash/视图/登录即时事件/取消/SSE 流式+工具审批+允许完成）；新增 `src/demo/{backend,instance_lock}.{h,cpp}`、`json_util.h`；规格与状态见 `docs/spec/tui.md`。

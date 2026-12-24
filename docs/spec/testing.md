@@ -105,7 +105,7 @@ tests/
   opencode/*.test.ts           # Bun 单测（已存在）
   tui_prototype_test.cpp       # TUI --demo UI（RTXUI TimelineScreen 键盘/鼠标/流式/审批/弹层）
   tui_host_test.cpp            # TUI 真实 Host（锁/PID、slash/视图文档、条目渲染、登录即时事件/取消、builtins+mock SSE 流式/审批）
-src/tui/…                     # C++23 + RTXUI TUI 源码
+src/demo/…                     # C++23 + RTXUI TUI 源码
 extensions/…                   # 扩展 TS 源码 + dist/
 ```
 

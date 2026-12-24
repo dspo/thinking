@@ -708,7 +708,7 @@ EffectExecution performSubagentSpawn(HostCommandContext &context, Session &paren
         create.type = "create";
         create.id = "t-1-0";
         create.name = "generation";
-        create.version = "1.0.0";
+        create.version = "0.1.0";
         create.phase = "prepare";
         ops.emplace_back(create);
         auto committed = child->commit(std::move(ops));

@@ -85,7 +85,7 @@ class TaskCatalog {  // runtime 实现；kernel 只查询
 };
 ```
 
-- 任务创建 op `{"op":"task","type":"create","name":"generation","version":"1.0.0","phase":"prepare","owner":null,"checkpoint"?:...}`；`version` 字符串 `MAJOR.MINOR.PATCH` 精确匹配。
+- 任务创建 op `{"op":"task","type":"create","name":"generation","version":"0.1.0","phase":"prepare","owner":null,"checkpoint"?:...}`；`version` 字符串 `MAJOR.MINOR.PATCH` 精确匹配。
 - 版本闸门：重入（start）时 catalog 必须精确提供 `name@version`；否则内核提交 `fail{errorKind:"definition_version_mismatch"}`（有迁移钩子则先 `upgrade` op，见 §4.8）。
 - 迁移钩子：catalog 可提供 `migrate(name, from, to, checkpoint) -> checkpoint|error`；重入时若定义缺失且存在迁移路径（同 name 更高版本且声明链）→ 提交 `upgrade` op（version 改新、checkpoint 迁移后）再 `start`；无路径则 fail。
 

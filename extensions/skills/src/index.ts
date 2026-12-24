@@ -2,7 +2,7 @@ import { discoverSkills, formatSkillsSection } from "./skills.ts";
 
 export default defineExtension({
   name: "skills",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Skill discovery and system sections." },
   sections: [
     {

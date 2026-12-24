@@ -16,6 +16,6 @@ export function normalizeMcpInputSchema(schema: unknown): Record<string, unknown
 
 export default defineExtension({
   name: "mcp",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Minimal MCP client integration (dynamic tools discovered per session)." },
 });

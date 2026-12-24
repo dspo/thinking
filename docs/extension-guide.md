@@ -9,7 +9,7 @@
 ```ts
 export default defineExtension({
   name: "hello",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Example extension." },
   tools: [
     {
@@ -86,7 +86,7 @@ bun script/build-extensions.ts   # 构建 extensions/builtin.json 列出的内�
 ```ts
 export default defineExtension({
   name: "counter",
-  version: "1.0.0",
+  version: "0.1.0",
   sections: [
     {
       name: "counter",
@@ -97,7 +97,7 @@ export default defineExtension({
   tasks: [
     {
       name: "count",
-      version: "1.0.0",
+      version: "0.1.0",
       phases: {
         run: async (ctx, checkpoint) => {
           const start = Number((checkpoint as { start?: number } | null)?.start ?? 0);

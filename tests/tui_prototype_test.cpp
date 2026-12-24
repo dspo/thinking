@@ -3,7 +3,7 @@
 #include <string>
 #include <string_view>
 
-#include "tui/app.h"
+#include "demo/app.h"
 
 namespace {
 

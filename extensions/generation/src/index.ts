@@ -1,13 +1,15 @@
-// generation@1.0.0：T4.1 基础文本循环（prepare → request → done/idle）。
+// generation@0.1.0：T4.1 基础文本循环（prepare → request → done/idle）。
 // 状态全部来自 ctx.session 快照与 journal；不依赖进程内隐藏状态。
 
 import {
   autoCompactThreshold,
+  estimateTokens,
   MAX_COMPACTION_CONSECUTIVE_FAILURES,
   MAX_CONSECUTIVE_RAPID_REFILLS,
   microcompactThreshold,
   RAPID_REFILL_TOOL_TURN_THRESHOLD,
 } from "../../compaction/src/policy.ts";
+import { clampMaxTokensToContext, DEFAULT_MAX_TOKENS } from "../../max_tokens.ts";
 import { planMicrocompact } from "../../compaction/src/microcompact.ts";
 import { discoverProjectFiles, formatProjectReinjection } from "../../instructions/src/project_context.ts";
 import {
@@ -40,7 +42,6 @@ import {
 
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
-const DEFAULT_MAX_TOKENS = 16384;
 
 interface DocEnvelope {
   v?: number;
@@ -229,6 +230,7 @@ interface LlmConfig {
   provider: string;
   effort: string;
   maxTokens: number;
+  contextWindow: number;
   headers: string[];
   responseFormat?: unknown;
   routeCredential?: string;
@@ -253,6 +255,7 @@ function llmConfig(ctx: StepCtx): LlmConfig {
   let resolvedUrl = url;
   let routeCredential = "";
   let routeMaxTokens: number | undefined = undefined;
+  let routeContextWindow: number | undefined = undefined;
   if (model.startsWith("opencode-go/") || model.startsWith("opencode/")) {
     const session = (ctx.session ?? {}) as { sessionDir?: unknown };
     const sessionDir = typeof session.sessionDir === "string" ? session.sessionDir : "";
@@ -265,6 +268,10 @@ function llmConfig(ctx: StepCtx): LlmConfig {
       if (typeof resolved.route.maxTokens === "number" &&
           Number.isFinite(resolved.route.maxTokens) && resolved.route.maxTokens > 0) {
         routeMaxTokens = Math.floor(resolved.route.maxTokens);
+      }
+      if (typeof resolved.route.contextWindow === "number" &&
+          Number.isFinite(resolved.route.contextWindow) && resolved.route.contextWindow > 0) {
+        routeContextWindow = Math.floor(resolved.route.contextWindow);
       }
       if (resolved.missingCredential) {
         resolvedUrl = "";
@@ -284,6 +291,12 @@ function llmConfig(ctx: StepCtx): LlmConfig {
     ? Math.floor(agent.maxOutputTokens)
     : undefined;
   const maxTokens = extraMaxTokens ?? agentMaxTokens ?? routeMaxTokens ?? DEFAULT_MAX_TOKENS;
+  const contextWindow =
+    routeContextWindow ??
+    (typeof agent.contextWindow === "number" && Number.isFinite(agent.contextWindow) &&
+        agent.contextWindow > 0
+      ? Math.floor(agent.contextWindow)
+      : 0);
   let responseFormat: unknown = undefined;
   for (const key of ["responseFormat", "structuredOutput", "outputSchema"]) {
     if (extra[key] !== undefined) {
@@ -302,6 +315,7 @@ function llmConfig(ctx: StepCtx): LlmConfig {
     provider: resolvedProvider,
     effort,
     maxTokens,
+    contextWindow,
     headers,
     responseFormat,
     routeCredential,
@@ -313,12 +327,16 @@ function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: Promp
     cfg.responseFormat,
     promptState.tools,
   );
+  const inputTokens = estimateCompactionTokens(entries) +
+      estimateTokens(promptState.systemText) +
+      estimateTokens(JSON.stringify(promptState.tools ?? []));
+  const maxTokens = clampMaxTokensToContext(cfg.contextWindow, inputTokens, cfg.maxTokens);
   return renderWireBody({
     wire: cfg.wire,
     model: cfg.model,
     provider: cfg.provider,
     effort: cfg.effort,
-    maxTokens: cfg.maxTokens,
+    maxTokens,
     systemText: promptState.systemText,
     tools: promptState.tools,
     entries,
@@ -722,7 +740,7 @@ async function prepare(ctx: StepCtx): Promise<Outcome> {
         type: "create",
         id: compactId,
         name: "compact",
-        version: "1.0.0",
+        version: "0.1.0",
         phase: "run",
         owner: ctx.taskId,
         checkpoint: {},
@@ -1060,7 +1078,7 @@ async function tools(ctx: StepCtx): Promise<Outcome> {
       type: "create",
       id: childId,
       name: "tool",
-      version: "1.0.0",
+      version: "0.1.0",
       phase: "run",
       owner: ctx.taskId,
       checkpoint: { callId: call.id, name: call.name, args: call.input },
@@ -1072,12 +1090,12 @@ async function tools(ctx: StepCtx): Promise<Outcome> {
 
 export default defineExtension({
   name: "generation",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Core generation task loop (basic text)." },
   tasks: [
     {
       name: "generation",
-      version: "1.0.0",
+      version: "0.1.0",
       phases: {
         prepare,
         request,

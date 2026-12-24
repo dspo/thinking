@@ -1,4 +1,4 @@
-// providers-opencode@1.0.0：OpenCode Go/Zen 接线（命令桥、目录/鉴权/用量）。
+// providers-opencode@0.1.0：OpenCode Go/Zen 接线（命令桥、目录/鉴权/用量）。
 import {
   catalogCommand,
   loginApiKeyCommand,
@@ -10,7 +10,7 @@ import {
 
 export default defineExtension({
   name: "providers-opencode",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: {
     summary: "OpenCode Go/Zen login, catalog, route auth and usage wiring.",
   },

@@ -1,3 +1,6 @@
+import { renderWireBody } from "../../generation/src/render.ts";
+import { clampMaxTokensToContext, DEFAULT_MAX_TOKENS } from "../../max_tokens.ts";
+import { resolveOpenCodeRoute } from "../../providers/opencode/wiring.ts";
 import { autoCompactThreshold, estimateTokens } from "./policy.ts";
 import { SUMMARIZATION_PROMPT, SUMMARIZATION_SYSTEM_PROMPT } from "./summarize.ts";
 
@@ -14,6 +17,7 @@ interface SnapshotEntry {
 
 interface SessionSnapshot {
   sessionId?: string;
+  sessionDir?: string;
   seq?: number;
   entries?: Record<string, SnapshotEntry>;
   entryOrder?: string[];
@@ -135,39 +139,109 @@ async function compactRun(ctx: StepCtx): Promise<Outcome> {
   const agent = docValue(ctx, "agent");
   const extra = docValue(ctx, "x.generation.llm");
   const config = docValue(ctx, "x.compaction");
-  const window = typeof agent.contextWindow === "number" ? agent.contextWindow
-    : typeof config.window === "number" ? config.window : 100000;
+  let contextWindow = typeof agent.contextWindow === "number" && Number.isFinite(agent.contextWindow) &&
+      agent.contextWindow > 0
+    ? Math.floor(agent.contextWindow)
+    : typeof config.window === "number" && Number.isFinite(config.window) && config.window > 0
+      ? Math.floor(config.window) : 0;
   const budgetCfg = {
     reserveTokens: typeof config.reserveTokens === "number" ? config.reserveTokens : 0,
     maxOutputTokens: typeof agent.maxOutputTokens === "number" ? agent.maxOutputTokens
       : typeof config.maxOutputTokens === "number" ? config.maxOutputTokens : undefined,
   };
-  void autoCompactThreshold(window, budgetCfg);
+  {
+    const initialWindow = contextWindow > 0 ? contextWindow : 100000;
+    void autoCompactThreshold(initialWindow, budgetCfg);
+  }
   const model = typeof extra.model === "string" ? extra.model
     : typeof agent.model === "string" && agent.model !== "" ? agent.model : "mock-model";
   const provider = typeof extra.provider === "string" ? extra.provider
     : typeof agent.provider === "string" && agent.provider !== "" ? agent.provider : "mock";
   const wire = typeof extra.wire === "string" ? extra.wire
     : typeof agent.wire === "string" ? agent.wire : "anthropic-messages";
-  const url = typeof extra.url === "string" ? extra.url : typeof agent.url === "string" ? agent.url : "";
+  let url = typeof extra.url === "string" ? extra.url : typeof agent.url === "string" ? agent.url : "";
+  let headers: string[] = ["content-type: application/json"];
+  if (Array.isArray(extra.headers)) {
+    const filtered = extra.headers.filter((item): item is string => typeof item === "string");
+    if (filtered.length > 0) headers = filtered;
+  }
+  let resolvedModel = model;
+  let resolvedProvider = provider;
+  let resolvedWire = wire;
+  let routeMaxTokens: number | undefined = undefined;
+  if (model.startsWith("opencode-go/") || model.startsWith("opencode/")) {
+    const sessionDir = typeof snapshotOf(ctx).sessionDir === "string"
+      ? snapshotOf(ctx).sessionDir as string
+      : "";
+    const resolved = resolveOpenCodeRoute(model, sessionDir);
+    if (resolved !== null) {
+      resolvedModel = resolved.route.model;
+      resolvedProvider = resolved.provider;
+      resolvedWire = resolved.route.wire ?? resolvedWire;
+      if (typeof resolved.route.maxTokens === "number" &&
+          Number.isFinite(resolved.route.maxTokens) && resolved.route.maxTokens > 0) {
+        routeMaxTokens = Math.floor(resolved.route.maxTokens);
+      }
+      if (typeof resolved.route.contextWindow === "number" &&
+          Number.isFinite(resolved.route.contextWindow) && resolved.route.contextWindow > 0) {
+        contextWindow = Math.floor(resolved.route.contextWindow);
+      }
+      if (resolved.missingCredential) {
+        url = "";
+        headers = [];
+      } else {
+        url = resolved.url;
+        headers = resolved.headers;
+      }
+    }
+  }
   if (url === "") return { kind: "failed", error: "no_model" };
   const transcript = transcriptOf(entries);
   const previous = previousSummary(entries);
-  const body = JSON.stringify({
-    model,
-    max_tokens: 4096,
-    stream: true,
-    system: SUMMARIZATION_SYSTEM_PROMPT,
-    messages: [{
-      role: "user",
-      content: SUMMARIZATION_PROMPT +
-        (previous !== "" ? "\n\nPrevious summary:\n" + previous : "") +
-        "\n\nConversation:\n" + transcript,
+  const promptText = SUMMARIZATION_PROMPT +
+    (previous !== "" ? "\n\nPrevious summary:\n" + previous : "") +
+    "\n\nConversation:\n" + transcript;
+  const extraMaxTokens = typeof extra.maxTokens === "number" && Number.isFinite(extra.maxTokens) &&
+      extra.maxTokens > 0
+    ? Math.floor(extra.maxTokens)
+    : undefined;
+  const agentMaxTokens = typeof agent.maxOutputTokens === "number" &&
+      Number.isFinite(agent.maxOutputTokens) && agent.maxOutputTokens > 0
+    ? Math.floor(agent.maxOutputTokens)
+    : undefined;
+  const baseMaxTokens = extraMaxTokens ?? agentMaxTokens ?? routeMaxTokens ?? DEFAULT_MAX_TOKENS;
+  const inputTokens = estimateTokens(SUMMARIZATION_SYSTEM_PROMPT) + estimateTokens(promptText);
+  const maxTokens = clampMaxTokensToContext(contextWindow, inputTokens, baseMaxTokens);
+  const effort = typeof agent.effort === "string" ? agent.effort : "off";
+  const body = renderWireBody({
+    wire: resolvedWire,
+    model: resolvedModel,
+    provider: resolvedProvider,
+    effort,
+    maxTokens,
+    systemText: SUMMARIZATION_SYSTEM_PROMPT,
+    tools: [],
+    entries: [{
+      id: "compact-user",
+      kind: "user",
+      body: { message: { role: "user", content: promptText } },
     }],
+    toolDeltas: [],
+    reinject: "",
+    cacheBreakpoints: [],
+    responseFormat: null,
   });
   const effect = await ctx.effect(
     "llm.stream",
-    { wire, url, headers: ["content-type: application/json"], body, model, provider, cacheRetention: "none" },
+    {
+      wire: resolvedWire,
+      url,
+      headers,
+      body,
+      model: resolvedModel,
+      provider: resolvedProvider,
+      cacheRetention: "none",
+    },
     { class: "idempotent" },
   );
   if (!effect.ok) return { kind: "failed", error: "compaction_failed" };
@@ -198,12 +272,12 @@ async function compactRun(ctx: StepCtx): Promise<Outcome> {
 
 export default defineExtension({
   name: "compaction",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Context compaction task and policy helpers." },
   tasks: [
     {
       name: "compact",
-      version: "1.0.0",
+      version: "0.1.0",
       phases: {
         run: compactRun,
       },

@@ -5,7 +5,7 @@
 > 实施完毕、发版后由宿主（如 `dspo/Qink` / Steer.app）以 C++ 库依赖引入。
 > 在此之前自带 CLI 与 TUI（**C++23 + RTXUI** 单进程视图客户端，见 §6；2026-12-24 裁决由 Bun+Ink 切换，ADR 0024），**在仓库内即可体验完整 agent**，不必等宿主集成。
 > **实施级规格见 `docs/spec/`**（索引 `docs/spec/README.md`：现状、命令、日志/内核/运行时/扩展/TUI/测试规格）。
-> **2026-12-24 用户裁决（ADR 0024）**：TUI 选型从 Bun + Ink 切换为 **C++23 + RTXUI**；旧 `tui/` 已删除，`src/tui/` 交付可交互原型后经用户批准，已接线 `thinking_runtime` 的 Host 命令/事件通道（§6 与 D8 已按此更新；旧 ADR 0015 为历史记录）。
+> **2026-12-24 用户裁决（ADR 0024）**：TUI 选型从 Bun + Ink 切换为 **C++23 + RTXUI**；旧 `tui/` 已删除，`src/demo/` 交付可交互原型后经用户批准，已接线 `thinking_runtime` 的 Host 命令/事件通道（§6 与 D8 已按此更新；旧 ADR 0015 为历史记录）。
 > **可委托任务卡见 `docs/tasks/`**（索引 `docs/tasks/README.md`：S1–S5 共 48 个任务，含目标/依赖/范围/要点/验收 + 状态表 + 委托模板）。
 > 设计出处：语义对齐参考实现的公开文档与行为，实现原创（见 `README.md` 致意与 `AGENTS.md` 出处纪律）；仅在关键决策处引用。
 
@@ -376,7 +376,7 @@ Recipe = { id, seq, model, effort,
 
 > 2026-12-24 用户裁决（ADR 0024）：原 Bun + Ink（TS/React）实现已删除；改用 **C++23 + RTXUI**（MIT，v0.1.5，FetchContent 固定版本，HTML/CSS 模板 + 响应式绑定，零第三方依赖）重写生产级 TUI Agent；暂不要求 stream Markdown，按流式纯文本输出/显示即可；**原型经用户批准后已完成真实 Host/视图协议接线**（默认模式），`--demo` 仅保留 UI 冒烟快照。实施规格见 `docs/spec/tui.md`，`--demo` 快照与接线摘要见 `docs/tui-prototype.md`。
 
-- 形态：`src/tui/` 单进程 C++ `thinking_tui`；RTXUI 仅 `THINKING_BUILD_TUI=ON` 构建（消费库时默认 OFF）；链接 `thinking_runtime`（默认连接真实 `thinking::Host`，`--demo` 为 mock 快照），UI 线程运行 `rtxui::Screen::Loop()` 并用 `PostDelayedTask` 轮询 `Host::poll` + 归约事件，慢 `invoke` 在后台工作线程 `Host::submit`，只有 UI 线程修改组件状态；不监听端口/不用 WebSocket。
+- 形态：`src/demo/` 单进程 C++ `thinking_tui`；RTXUI 仅 `THINKING_BUILD_TUI=ON` 构建（消费库时默认 OFF）；链接 `thinking_runtime`（默认连接真实 `thinking::Host`，`--demo` 为 mock 快照），UI 线程运行 `rtxui::Screen::Loop()` 并用 `PostDelayedTask` 轮询 `Host::poll` + 归约事件，慢 `invoke` 在后台工作线程 `Host::submit`，只有 UI 线程修改组件状态；不监听端口/不用 WebSocket。
 - 界面基线（参考 opencode TUI）：顶部状态栏（会话/模型/ctx/cache/run 状态）；可滚动转录（user/assistant/thinking 折叠/tool 卡可展开/compaction/uncertain 卡/流式纯文本草稿）；固定底部（失败条/队列/审批卡/slash 候选/composer/hint）；右侧栏（会话信息/Todo 点击切换/Tasks/子代理只读入口）；模态弹层（模型选择过滤刷新、会话列表过滤新建、命令面板、帮助、检查面板 4 标签、子代理只读、OpenCode 登录卡 form/code/success/error/cancelled/expired）；toast。
 - 键位：Enter 发送（busy=follow_up）、Shift+Enter 换行、Ctrl+G steer、Esc 关闭/拒绝/中止、Ctrl+C abort/清空/退出、Ctrl+P 命令面板、Ctrl+O 会话、Ctrl+B 侧栏、Ctrl+X leader（m/l/n/i/b/p/q/?）、F1 帮助、Tab slash 补全、PageUp/Down 滚动、↑/↓ 历史/选择；鼠标点击/滚轮/滚动条由 RTXUI 原生支持。
 - 单实例锁：以 OS 建议锁（flock/LockFileEx）替代旧 stale-lock unlink，防 TOCTOU；锁文件记录真实 PID。
@@ -385,7 +385,7 @@ Recipe = { id, seq, model, effort,
 ## 7. 对外契约与将来的宿主接入（Qink 侧，后续独立事项）
 
 - 公开头：`include/thinking/session.h`（会话门面）、`view.h`（视图协议）、`host.h`（命令/事件通道）、`version.h`。
-- 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking::c_api`（C ABI 门面，供 TUI / FFI / N-API 加载）、`thinking_cli`（C++ CLI）；TUI 为 `src/tui/` 下 C++23 + RTXUI 单进程客户端（同进程链接 runtime；可选，随仓体验；已接线真实 Host，`--demo` 保留 mock 快照）。
+- 目标：`thinking::kernel`（仅内核）、`thinking::runtime`（含 `kernel`）、`thinking::c_api`（C ABI 门面，供 TUI / FFI / N-API 加载）、`thinking_cli`（C++ CLI）；TUI 为 `src/demo/` 下 C++23 + RTXUI 单进程客户端（同进程链接 runtime；可选，随仓体验；已接线真实 Host，`--demo` 保留 mock 快照）。
 - 运行期注入：会话根目录、扩展搜索路径、模型凭据、时钟/环境；会话目录布局是契约（§3.1）。
 - 版本：库 semver tag；日志 `format`、文档 `v`、signal/task `version`、宿主协议版本分层；Qink 侧钉精确 tag 并跑消费冒烟（打开 fixture 会话、视图快照、导出转录）。
 - Qink 切换（不在本仓范围）：删 `src/thinking/` 旧栈、`find_package(thinking)`、`Steer/thinking/*.qml` 改接视图协议由后续前端计划负责。
@@ -462,6 +462,6 @@ Recipe = { id, seq, model, effort,
 │  ├─ compaction/ spill/ pruner/ tokenmeter/ warming/ title/ usage/
 │  ├─ mcp/ skills/ instructions/ structured-output/ todo/
 │  └─ shared/
-├─ src/tui/                      # C++23 + RTXUI 单进程 TUI（已接线 Host 命令/事件通道；--demo 保留 mock 快照）
+├─ src/demo/                      # C++23 + RTXUI 单进程 TUI（已接线 Host 命令/事件通道；--demo 保留 mock 快照）
 └─ tests/                        # 单元 / 属性 / 混沌 / 字节相等 / 迁移 / mock SSE 端到端
 ```

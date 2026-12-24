@@ -15,6 +15,6 @@ export {
 
 export default defineExtension({
   name: "reminders",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Runtime budget/doom reminders channel and state machine." },
 });

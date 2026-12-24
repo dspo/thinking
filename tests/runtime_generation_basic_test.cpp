@@ -418,7 +418,7 @@ static void testBasicGeneration(MockSseServer &server) {
         bool foundDoneTask = false;
         for (const auto &[id, task] : state.tasks) {
             (void)id;
-            if (task.name == "generation" && task.version == "1.0.0" && task.status == "done") {
+            if (task.name == "generation" && task.version == "0.1.0" && task.status == "done") {
                 foundDoneTask = true;
             }
         }
@@ -526,7 +526,7 @@ static void testRestartMidRunRecovery(MockSseServer &server) {
             createTask.type = "create";
             createTask.id = taskId;
             createTask.name = "generation";
-            createTask.version = "1.0.0";
+            createTask.version = "0.1.0";
             createTask.phase = "prepare";
             Json::Array inbox = {objectOf({{"id", Json("inbox-1")},
                                            {"kind", Json("prompt")},

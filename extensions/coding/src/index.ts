@@ -18,7 +18,7 @@ function editPaths(value: unknown): string[] {
 
 export default defineExtension({
   name: "coding",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: {
     summary: "Read/Write/Edit/Ls/Grep/Glob/Bash/read-image/todo_read/todo_write coding tools.",
   },

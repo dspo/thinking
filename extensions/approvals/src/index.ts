@@ -1,4 +1,4 @@
-// approvals@1.0.0：ask 模式下工具审批 gate（beforeTool wrap + 确定性 key + signal 等待）。
+// approvals@0.1.0：ask 模式下工具审批 gate（beforeTool wrap + 确定性 key + signal 等待）。
 // 只读审批状态来自 session 快照 approvals 文档；等待由 tool 任务转 Waiting 落 signal。
 
 interface DocEnvelope {
@@ -61,7 +61,7 @@ async function beforeTool(ctx: StepCtx, payload: unknown, next: () => Promise<un
 
 export default defineExtension({
   name: "approvals",
-  version: "1.0.0",
+  version: "0.1.0",
   descriptions: { summary: "Tool approval gate (ask mode) with deterministic approval keys." },
   signals: [{ name: "approval", version: 1 }],
   wraps: [
