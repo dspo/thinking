@@ -208,7 +208,9 @@ std::expected<TaskRecord, Error> taskFromJson(std::string_view key, const Json &
 
 }  // namespace
 
-Json stateToJson(const SessionState &state) {
+namespace {
+
+void appendEntriesFields(Json::Object &root, const SessionState &state) {
     Json::Object entries;
     for (const auto &[id, entry] : state.entries) {
         Json::Object obj{
@@ -220,17 +222,25 @@ Json stateToJson(const SessionState &state) {
         };
         entries.emplace(id, Json(std::move(obj)));
     }
+    root.emplace("entries", Json(std::move(entries)));
     Json::Array entryOrder;
     for (const auto &id : state.entryOrder) entryOrder.emplace_back(id);
+    root.emplace("entryOrder", Json(std::move(entryOrder)));
+    root.emplace("head", optStringJson(state.head));
+}
 
+void appendMutableFields(Json::Object &root, const SessionState &state) {
     Json::Object docs;
     for (const auto &[name, doc] : state.docs) {
         docs.emplace(name, objectOf({{"v", Json(doc.v)}, {"value", doc.value}}));
     }
+    root.emplace("docs", Json(std::move(docs)));
     Json::Object tasks;
     for (const auto &[id, task] : state.tasks) tasks.emplace(id, taskToJson(task));
+    root.emplace("tasks", Json(std::move(tasks)));
     Json::Object effects;
     for (const auto &[key, effect] : state.effects) effects.emplace(key, effectToJson(effect));
+    root.emplace("effects", Json(std::move(effects)));
     Json::Object signals;
     for (const auto &[key, signal] : state.signals) {
         signals.emplace(key, objectOf({{"key", Json(signal.key)},
@@ -239,37 +249,16 @@ Json stateToJson(const SessionState &state) {
                                        {"value", signal.value},
                                        {"seq", Json(static_cast<std::int64_t>(signal.seq))}}));
     }
+    root.emplace("signals", Json(std::move(signals)));
     Json::Object recipes;
     for (const auto &[id, recipe] : state.recipes) recipes.emplace(id, recipeToJson(recipe));
+    root.emplace("recipes", Json(std::move(recipes)));
     Json::Object counters;
     for (const auto &[name, value] : state.counters) counters.emplace(name, Json(value));
-
-    Json::Object root{
-        {"seq", Json(static_cast<std::int64_t>(state.seq))},
-        {"entries", Json(std::move(entries))},
-        {"entryOrder", Json(std::move(entryOrder))},
-        {"head", optStringJson(state.head)},
-        {"docs", Json(std::move(docs))},
-        {"tasks", Json(std::move(tasks))},
-        {"effects", Json(std::move(effects))},
-        {"signals", Json(std::move(signals))},
-        {"recipes", Json(std::move(recipes))},
-        {"counters", Json(std::move(counters))},
-    };
-    return Json(std::move(root));
+    root.emplace("counters", Json(std::move(counters)));
 }
 
-std::string canonicalState(const SessionState &state) { return canonical(stateToJson(state)); }
-
-std::string stateHash(const SessionState &state) { return xxh3_hex(canonicalState(state)); }
-
-std::expected<SessionState, Error> stateFromJson(const Json &json) {
-    if (!json.isObject()) return std::unexpected(Error{"log_corrupt", "state not object"});
-    SessionState state;
-    auto seq = readInt(json, "seq");
-    if (!seq || *seq < 0) return std::unexpected(Error{"log_corrupt", "state seq invalid"});
-    state.seq = static_cast<std::uint64_t>(*seq);
-
+std::expected<void, Error> parseEntriesFields(const Json &json, SessionState *state) {
     const Json *entries = json.find("entries");
     const Json *entryOrder = json.find("entryOrder");
     if (!entries || !entries->isObject() || !entryOrder || !entryOrder->isArray()) {
@@ -278,26 +267,29 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
     for (const auto &[id, value] : entries->asObject()) {
         auto entry = entryFromJson(id, value);
         if (!entry) return std::unexpected(entry.error());
-        state.entries.emplace(id, std::move(*entry));
+        state->entries.emplace(id, std::move(*entry));
     }
     std::set<std::string> seenOrder;
     for (const auto &item : entryOrder->asArray()) {
-        if (!item.isString() || !state.entries.contains(item.asString()) ||
+        if (!item.isString() || !state->entries.contains(item.asString()) ||
             !seenOrder.insert(item.asString()).second) {
             return std::unexpected(Error{"log_corrupt", "state entryOrder invalid"});
         }
-        state.entryOrder.push_back(item.asString());
+        state->entryOrder.push_back(item.asString());
     }
-    if (state.entryOrder.size() != state.entries.size()) {
+    if (state->entryOrder.size() != state->entries.size()) {
         return std::unexpected(Error{"log_corrupt", "state entryOrder incomplete"});
     }
     if (const Json *head = json.find("head"); head && !head->isNull()) {
-        if (!head->isString() || !state.entries.contains(head->asString())) {
+        if (!head->isString() || !state->entries.contains(head->asString())) {
             return std::unexpected(Error{"log_corrupt", "state head invalid"});
         }
-        state.head = head->asString();
+        state->head = head->asString();
     }
+    return {};
+}
 
+std::expected<void, Error> parseMutableFields(const Json &json, SessionState *state) {
     const Json *docs = json.find("docs");
     if (!docs || !docs->isObject()) {
         return std::unexpected(Error{"log_corrupt", "state docs invalid"});
@@ -309,7 +301,7 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
         if (!v || *v < 1 || !docValue) {
             return std::unexpected(Error{"log_corrupt", "doc fields invalid"});
         }
-        state.docs.emplace(name, DocRecord{static_cast<int>(*v), *docValue});
+        state->docs.emplace(name, DocRecord{static_cast<int>(*v), *docValue});
     }
 
     const Json *tasks = json.find("tasks");
@@ -319,7 +311,7 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
     for (const auto &[id, value] : tasks->asObject()) {
         auto task = taskFromJson(id, value);
         if (!task) return std::unexpected(task.error());
-        state.tasks.emplace(id, std::move(*task));
+        state->tasks.emplace(id, std::move(*task));
     }
 
     const Json *effects = json.find("effects");
@@ -368,7 +360,7 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
             er.at = static_cast<std::uint64_t>(*at);
             effect.result = std::move(er);
         }
-        state.effects.emplace(key, std::move(effect));
+        state->effects.emplace(key, std::move(effect));
     }
 
     const Json *signals = json.find("signals");
@@ -386,8 +378,8 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
             *skey != key) {
             return std::unexpected(Error{"log_corrupt", "signal fields invalid"});
         }
-        state.signals.emplace(key, SignalRecord{*skey, *name, *version, *svalue,
-                                                static_cast<std::uint64_t>(*seqValue)});
+        state->signals.emplace(key, SignalRecord{*skey, *name, *version, *svalue,
+                                                 static_cast<std::uint64_t>(*seqValue)});
     }
 
     const Json *recipes = json.find("recipes");
@@ -436,7 +428,7 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
         recipe.bodyHash = *bodyHash;
         recipe.url = *url;
         recipe.headers = *headers;
-        state.recipes.emplace(id, std::move(recipe));
+        state->recipes.emplace(id, std::move(recipe));
     }
 
     const Json *counters = json.find("counters");
@@ -445,7 +437,79 @@ std::expected<SessionState, Error> stateFromJson(const Json &json) {
     }
     for (const auto &[name, value] : counters->asObject()) {
         if (!value.isInt()) return std::unexpected(Error{"log_corrupt", "counter not int"});
-        state.counters.emplace(name, value.asInt());
+        state->counters.emplace(name, value.asInt());
+    }
+    return {};
+}
+
+std::expected<void, Error> parseSeqField(const Json &json, SessionState *state) {
+    auto seq = readInt(json, "seq");
+    if (!seq || *seq < 0) return std::unexpected(Error{"log_corrupt", "state seq invalid"});
+    state->seq = static_cast<std::uint64_t>(*seq);
+    return {};
+}
+
+}  // namespace
+
+Json entriesStateToJson(const SessionState &state) {
+    Json::Object root;
+    appendEntriesFields(root, state);
+    return Json(std::move(root));
+}
+
+Json mutableStateToJson(const SessionState &state) {
+    Json::Object root{{"seq", Json(static_cast<std::int64_t>(state.seq))}};
+    appendMutableFields(root, state);
+    return Json(std::move(root));
+}
+
+Json stateToJson(const SessionState &state) {
+    Json::Object root{{"seq", Json(static_cast<std::int64_t>(state.seq))}};
+    appendEntriesFields(root, state);
+    appendMutableFields(root, state);
+    return Json(std::move(root));
+}
+
+std::string canonicalState(const SessionState &state) { return canonical(stateToJson(state)); }
+
+std::string stateHash(const SessionState &state) { return xxh3_hex(canonicalState(state)); }
+
+std::string entriesStateHash(const SessionState &state) {
+    return xxh3_hex(canonical(entriesStateToJson(state)));
+}
+
+std::string mutableStateHash(const SessionState &state) {
+    return xxh3_hex(canonical(mutableStateToJson(state)));
+}
+
+std::expected<SessionState, Error> stateFromJson(const Json &json) {
+    if (!json.isObject()) return std::unexpected(Error{"log_corrupt", "state not object"});
+    SessionState state;
+    if (auto seq = parseSeqField(json, &state); !seq) return std::unexpected(seq.error());
+    if (auto entries = parseEntriesFields(json, &state); !entries) {
+        return std::unexpected(entries.error());
+    }
+    if (auto mutableFields = parseMutableFields(json, &state); !mutableFields) {
+        return std::unexpected(mutableFields.error());
+    }
+    return state;
+}
+
+std::expected<SessionState, Error> mutableStateFromJson(const Json &json) {
+    if (!json.isObject()) return std::unexpected(Error{"log_corrupt", "state not object"});
+    SessionState state;
+    if (auto seq = parseSeqField(json, &state); !seq) return std::unexpected(seq.error());
+    if (auto mutableFields = parseMutableFields(json, &state); !mutableFields) {
+        return std::unexpected(mutableFields.error());
+    }
+    return state;
+}
+
+std::expected<SessionState, Error> entriesStateFromJson(const Json &json) {
+    if (!json.isObject()) return std::unexpected(Error{"log_corrupt", "state not object"});
+    SessionState state;
+    if (auto entries = parseEntriesFields(json, &state); !entries) {
+        return std::unexpected(entries.error());
     }
     return state;
 }

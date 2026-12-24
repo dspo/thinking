@@ -24,6 +24,14 @@ struct DocOp {
     Json value = Json::object();
 };
 
+// 存储层文档差分（不暴露给扩展）：{"r": 新值} 整体替换，或
+// {"d": {key: 子差分}, "x": [删除 key]} 对象逐字段更新；{} 表示无变化。
+struct DocPatchOp {
+    std::string name;
+    int v = 1;
+    Json patch = Json::object();
+};
+
 struct TaskOp {
     std::string type;
     std::string id;
@@ -80,7 +88,7 @@ struct RecipeOp {
     Json headers = Json::array();
 };
 
-using Op = std::variant<EntryOp, DocOp, TaskOp, EffectOp, SignalOp, RecipeOp>;
+using Op = std::variant<EntryOp, DocOp, DocPatchOp, TaskOp, EffectOp, SignalOp, RecipeOp>;
 
 struct CommitInfo {
     std::uint64_t seq = 0;
@@ -93,5 +101,7 @@ struct CommitInfo {
 [[nodiscard]] std::expected<std::vector<Op>, Error> parseOps(const Json &array);
 [[nodiscard]] Json opToJson(const Op &op);
 [[nodiscard]] Json opsToJson(const std::vector<Op> &ops);
+[[nodiscard]] Json diffDocPatch(const Json &oldValue, const Json &newValue);
+[[nodiscard]] std::expected<Json, Error> applyDocPatch(const Json &oldValue, const Json &patch);
 
 }  // namespace thinking::kernel

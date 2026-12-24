@@ -21,9 +21,16 @@ namespace thinking::kernel {
 
 // 规范化状态序列化与哈希。
 [[nodiscard]] Json stateToJson(const SessionState &state);
+// 快照只存可变状态（docs/tasks/effects/signals/recipes/counters）；entry 由 entries.log 单独存。
+[[nodiscard]] Json mutableStateToJson(const SessionState &state);
+[[nodiscard]] Json entriesStateToJson(const SessionState &state);
 [[nodiscard]] std::string canonicalState(const SessionState &state);
 [[nodiscard]] std::string stateHash(const SessionState &state);
+[[nodiscard]] std::string mutableStateHash(const SessionState &state);
+[[nodiscard]] std::string entriesStateHash(const SessionState &state);
 [[nodiscard]] std::expected<SessionState, Error> stateFromJson(const Json &json);
+[[nodiscard]] std::expected<SessionState, Error> mutableStateFromJson(const Json &json);
+[[nodiscard]] std::expected<SessionState, Error> entriesStateFromJson(const Json &json);
 [[nodiscard]] std::expected<SessionState, Error> deserializeState(std::string_view text);
 
 }  // namespace thinking::kernel

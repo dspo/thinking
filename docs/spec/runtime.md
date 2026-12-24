@@ -30,7 +30,7 @@ CMake 选项：`THINKING_BUILD_RUNTIME`（runtime/Host/C ABI；OFF 时仅内核�
 - **Host 不自占进程主线程**：Host 内部创建一个运行时线程（`runtime-loop`，运行 libuv `uv_loop_t` 与调度泵）和一个（可选）worker 线程池（QuickJS step 执行；默认并入 runtime-loop 也可，受 `runtimeThreads` 控制）。C 调用（线程安全，内部 mutex 串行）把命令投进输入队列并唤醒 loop；`poll()` 从输出队列取事件（阻塞至多 `timeout_ms`，无事件返回空数组）。
 - **绝不从非调用线程回调外部代码**：事件只进输出队列，由调用方 `poll()` 拉取。
 - 调度循环（runtime-loop）：`advanceClock(now)` → kernel `Scheduler::pump` → 若产生 StepRequest：租一个 QuickJS 上下文并异步执行 step（Promise 完成回调回 runtime-loop）→ step 内的 effect 请求经 kernel journal 流程 → effect provider 完成 → kernel commit → 推送事件到输出队列。
-- 定时：libuv timer 到最近的 `sleeping.until` 或 live 合帧 flush（50ms）；`SHUTDOWN` 停止泵、取消在跑 step（2s 宽限），不写 fail。
+- 定时：runtime 线程按提交/事件唤醒并调度到最近的 `sleeping.until`；空闲时仅保留 50ms 低频兜底扫描（通过会话文件指纹检测外部写入，未变化时命中缓存，不重复解码日志/快照）；`SHUTDOWN` 停止泵、取消在跑 step（2s 宽限），不写 fail。
 - 无 socket/HTTP/WS：进程内调用或 stdio JSON 行（CLI `host` 子命令）两种传输，消息同形（§4）。
 
 ## 3. C ABI（`include/thinking/c_api.h`）
@@ -87,7 +87,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 | `wakeState` | `{session}` | `{active,at}` |
 | `shutdown` | `{}` | `{ok:true}` |
 
-**invoke 即时事件**：`invoke` 的 JS step 内 `ctx.emit(type,payload)` 除写入 draftOps（提交为 `custom` entry）外，还通过 `JsStepCallbacks::onEvent` 立即向 Host 事件队列推一条 `{type:"event", session, name:type, payload}`；step 完成后提交 draftOps 时推进 `eventScanSeq`，避免提交扫描重复发射。普通任务 step 的 `ctx.emit` 仍在提交后经 `emitAfterCommit` 发出。`Host::submit` 是线程安全的，但同步持有命令串行锁：客户端可把可能阻塞的 `invoke` 放在工作线程，并可并发 `submit({cmd:"abort", session})`（abort 在等待锁前先置 abort-cancel 标志，使在跑 JS step 在定时器/网络等待中快速退出）。
+**事件透传**：`ctx.emit(type,payload)` 是瞬态事件，不写 draftOps/custom entry；通过 `JsStepCallbacks::onEvent` 立即向 Host 事件队列推 `{type:"event", session, name:type, payload}`（普通任务 step 与 invoke 同样）。`Host::submit` 是线程安全的，但同步持有命令串行锁：客户端可把可能阻塞的 `invoke` 放在工作线程，并可并发 `submit({cmd:"abort", session})`（abort 在等待锁前先置 abort-cancel 标志，使在跑 JS step 在定时器/网络等待中快速退出）。
 
 ### 4.2 事件（`thinking_host_poll` 返回数组元素）
 
@@ -97,7 +97,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 - `live.patch` / `live.close`（kernel.md §7；D10）
 - `wake`：`{type:"wake", session, active, at}`
 - `task.changed`：`{type:"task.changed", session, task:TaskRecord}`（可选调试/检查面板）
-- `event`：扩展 `ctx.emit(type, payload)` 的透传（已作为 custom entry 提交）：`{type:"event", session, name:<type>, payload}`；普通 step 提交后发出，`invoke` 的 handler 执行期间即时发出（提交后不重复，见 §4.1 末注）
+- `event`：扩展 `ctx.emit(type, payload)` 的瞬态透传（不落 transcript/快照）：`{type:"event", session, name:<type>, payload}`
 - `error`：`{type:"error", session?, code, message}`（延迟命令 dispatch 失败时附 `command` 与 `commandId`）
 
 ### 4.3 只读会话
@@ -128,7 +128,7 @@ interface StepCtx {
   appendEntry(kind: string, body: unknown, parent?: string | null): void;   // 进 draftOps
   setDoc(name: string, v: number, value: unknown): void;                    // 进 draftOps
   emitSignal(key: string, name: string, version: number, value: unknown): void;
-  emit(type: string, payload?: unknown): void;          // 写 custom entry {customType:"event:"+type} 进 draftOps + 事件透传
+  emit(type: string, payload?: unknown): void;          // 瞬态事件透传 {type:"event", name:type, payload}；不写 transcript entry
   log(level: string, msg: string): void;
 }
 type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; uncertain?: true; skipped?: true };
@@ -172,7 +172,7 @@ type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; u
 | `llm.stream` | idempotent | `{wire, url, headers, body, model, provider?, signal?}` | `{ok:true, stopReason, blocks:[Block], usage:{input,output,cacheRead,cacheWrite,costMicros?}, providerState?}` 或 `{ok:false, error, errorClass, status?, errorBody?}` | **禁重定向**；连接复用（curl multi，同 host 复用）；暂停式背压（消费方暂停时暂停读）；确定性取消；SSE 解析健壮性（Flush 一致性/安全取值/refusal/content_filter/reasoning_tokens）；流式事件经 live 补丁外发；错误分类见 extensions.md §7；`body` 字节由扩展按 recipe 渲染提供（内核记录 `bodyHash` 校验） |
 | `crypto.sha256` | pure | `{data}`（string 或 base64 bytes? 约定 `{text}` 字符串） | `{hex}` | CommonCrypto(macOS)/OpenSSL EVP(Linux)/CNG(Windows) |
 | `crypto.randomBytes` | pure（journal 化） | `{n}` | `{base64}` | 系统 CSPRNG |
-| `granted.read` / `granted.write` | pure / idempotent | `{path}` / `{path, content}` | `{content}` / `{}` | 授予文件面：仅允许会话配置的 granted 文件路径（见 host 注入）；写 0600 原子 |
+| `granted.read` / `granted.write` | pure / idempotent | `{path}` / `{path, content}` | `{content}` / `{}` | 授予文件面：仅允许会话配置的 granted 文件路径（见 host 注入）；写 0600 原子；Host 级 `GrantedReadCache` 按 canonical path + size/mtime 复用读取结果（`granted.write` 后失效），跨 task phase 复用模型目录/配置文件读取 |
 | `granted.readStore` / `granted.writeStore` | pure / idempotent | `{name, key}` / `{name, key, value}` | `{value}`（无行 `""`） / `{}` | SQLite 凭证库（GrantedStore）：表结构同 opencode v2 `credential`；`writeStore` 同集成已有行 UPDATE value/time_updated，否则 INSERT active=1 且旧行去活；db 路径从 HostOptions.grantedStores 映射 `name→path`；未授予 fail-closed |
 | `mcp.call` | 默认 atMostOnce | `{server, tool, args}` | MCP tool result JSON | MCP 客户端（stdio/HTTP）见 extensions.md §12 |
 
@@ -181,7 +181,7 @@ type EffectResult = { ok: true; value: unknown } | { ok: false; error: string; u
 
 ## 7. 崩溃/恢复
 
-- Host 启动/打开会话：kernel 读日志折叠；正确处理尾部撕裂；running 任务按 kernel §4.3 恢复重入；atMostOnce 未决 effect 进入 uncertain 路径；快照校验失败回退全量折叠。
+- Host 启动/打开会话：kernel 读 checkpoint/日志折叠；正确处理尾部撕裂；running 任务按 kernel §4.3 恢复重入；atMostOnce 未决 effect 进入 uncertain 路径；checkpoint 校验失败回退全量折叠。
 - 混沌钩子（测试）：环境变量 `THINKING_CHAOS_KILL_AT=<point>`，points：`before_commit`、`after_write_before_fsync`、`after_commit`、`mid_effect_after_intent`、`mid_step`。触发即 `_exit(137)`（模拟 kill -9）。
 
 ## 8. CLI（`thinking_cli`）

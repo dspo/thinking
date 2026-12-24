@@ -852,13 +852,8 @@ static void testCodemodeKill(MockSseServer &server, const std::string &work,
         check(findToolResult(state, "call_cm", isError, content) && !isError &&
                   content.contains("cm:effect_uncertain:true"),
               "chaos.codemode.uncertain_output");
-        bool nestedUncertain = false;
-        for (const auto &[key, record] : state.effects) {
-            if (key.contains("#0") && record.result.has_value() && record.result->uncertain) {
-                nestedUncertain = true;
-            }
-        }
-        check(nestedUncertain, "chaos.codemode.nested_effect_uncertain_recorded");
+        // 任务终态后 task-scoped effect journal 退休；不确定结果保留在 tool_result 中。
+        check(state.effects.empty(), "chaos.codemode.effects_retired");
         check(lastAssistantText(state) == "after codemode uncertain",
               "chaos.codemode.assistant_after_uncertain");
         check(allTasksDone(state), "chaos.codemode.all_tasks_done");

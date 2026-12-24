@@ -53,6 +53,11 @@ struct CommandDefMeta {
     std::string name;
 };
 
+struct DocDefMeta {
+    std::string name;
+    std::string encoding = "delta";
+};
+
 struct BundleDefinition {
     std::string name;
     std::string version;
@@ -62,6 +67,7 @@ struct BundleDefinition {
     std::vector<WrapDefMeta> wraps;
     std::vector<SignalDefMeta> signals;
     std::vector<CommandDefMeta> commands;
+    std::vector<DocDefMeta> documents;
     kernel::Json descriptions = kernel::Json::object();
 };
 

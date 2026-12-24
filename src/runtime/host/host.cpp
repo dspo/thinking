@@ -119,18 +119,36 @@ struct Host::Impl {
     }
 
     void runtimeLoop() {
+        // 只在有提交唤醒或最近 sleeping.until 到点时泵；空闲不再每 10ms 全量解码会话。
+        auto deadline = std::chrono::steady_clock::now();
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(m_wakeMutex);
                 if (m_stop) break;
-                m_wakeCv.wait_for(lock, std::chrono::milliseconds(10),
-                                  [this] { return m_stop || wakeRequested.load(); });
-                wakeRequested.store(false);
-                if (m_stop) break;
+                if (!wakeRequested.exchange(false)) {
+                    if (deadline > std::chrono::steady_clock::now()) {
+                        m_wakeCv.wait_until(lock, deadline,
+                                            [this] { return m_stop || wakeRequested.load(); });
+                    }
+                    if (m_stop) break;
+                    wakeRequested.store(false);
+                }
             }
             if (shuttingDown.load()) break;
-            const bool progressed = runtime::pumpHostSessions(context, store, clock, pool);
-            if (progressed) notifyRuntime();
+            const auto result = runtime::pumpHostSessions(context, store, clock, pool);
+            const auto now = std::chrono::steady_clock::now();
+            if (result.progressed) {
+                deadline = now;
+            } else {
+                // 低频兜底扫描：外部直接写入会话（如 CLI/fixture）经缓存指纹检测变更后
+                // 才触发全量加载；未变化时只是目录 stat + 缓存命中，成本很低。
+                deadline = now + std::chrono::milliseconds(50);
+                if (result.nextWakeAt) {
+                    const std::int64_t delayMs =
+                        std::max<std::int64_t>(10, *result.nextWakeAt - clock.nowMs());
+                    deadline = std::min(deadline, now + std::chrono::milliseconds(delayMs));
+                }
+            }
         }
     }
 

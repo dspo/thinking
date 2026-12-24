@@ -11,7 +11,7 @@ SessionState {
   head: EntryId|null
   docs: Map<name, {v, value}>
   tasks: Map<taskId, TaskRecord>
-  effects: Map<key, EffectRecord>
+  effects: Map<key, EffectRecord>   // task-scoped：仅活跃任务；终态任务迁移时退休
   signals: Map<key, SignalRecord>
   recipes: Map<recipeId, Recipe>
 }
@@ -61,6 +61,8 @@ SessionState {
 `runFailure` 枚举：`model_error | no_model | aborted | reset | interrupted | faulted | orphaned | restart_limit | turn_limit | nothing_to_answer`。
 
 扩展私有文档：`x.<ext>.<name>`，v1。
+
+文档编码由 `DocCatalog` 文档定义声明：核心表在 `kernel/state/doc.h` 逐文档声明 `Full`/`Delta`（`inbox` 为 `Full`，其余核心文档为 `Delta`），扩展通过 `ExtensionDefinition.documents` 声明私有文档编码；`CommitBuilder` 只按声明编码，不内置按名规则。所有文档仅保留当前值（快照 + tail 记录），不保留无读取方的 rewindable 历史。
 
 ## 4. 任务引擎
 
@@ -184,6 +186,7 @@ EffectRecord { key, class, kind, argsHash?/args?, intentAt?:seq, result?:{ok, va
   - 崩在 atMostOnce intent 之后、result 提交之前 → 重入见 §5.2 → uncertain。
   - 崩在 pure/idempotent 执行中 → 重入重跑（同 key）。
 - 流式特效（`llm.stream`）：class=idempotent；流式增量走 live 通道不落日志；完成后 result 记录 `{ok, stopReason, blocks, usage, providerState?}`（或 error）。崩溃重试重新请求同一 recipe（字节一致）。
+- effect journal 生命周期：按 `taskId:*` 属于任务；任务进入 `done`/`failed` 时在内核 `applyTask` 中退休删除，不再进入后续状态/checkpoint；大 result 值在磁盘经 blob-ref 去重存储。
 
 ## 6. Recipe 与请求渲染
 

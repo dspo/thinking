@@ -114,20 +114,24 @@ std::expected<SessionState, Error> composeRecursive(const SessionStore &store,
 
 }  // namespace
 
-std::expected<SessionState, Error> composeEffectiveState(const SessionStore &store,
-                                                         std::string_view sessionId,
-                                                         const SessionState &ownState) {
+std::expected<std::optional<SessionState>, Error> composeEffectiveState(
+    const SessionStore &store, std::string_view sessionId, const SessionState &ownState) {
     const Json *meta = metaOf(ownState);
-    if (stringField(meta, "parent").empty()) return ownState;
+    if (stringField(meta, "parent").empty()) return std::nullopt;
     std::set<std::string> visiting;
-    return composeRecursive(store, sessionId, ownState, 0, visiting);
+    auto composed = composeRecursive(store, sessionId, ownState, 0, visiting);
+    if (!composed) return std::unexpected(composed.error());
+    return std::optional<SessionState>(std::move(*composed));
 }
 
 std::expected<SessionState, Error> effectiveSessionState(const SessionStore &store,
                                                          std::string_view sessionId) {
     auto own = store.openReadOnly(sessionId);
     if (!own) return std::unexpected(own.error());
-    return composeEffectiveState(store, sessionId, own->state());
+    auto composed = composeEffectiveState(store, sessionId, own->state());
+    if (!composed) return std::unexpected(composed.error());
+    if (composed->has_value()) return std::move(composed->value());
+    return own->state();
 }
 
 }  // namespace thinking::kernel

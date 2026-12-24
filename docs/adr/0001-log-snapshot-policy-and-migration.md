@@ -1,18 +1,13 @@
-# ADR 0001: 日志快照策略与格式迁移边界（S1，D12）
+# ADR 0001: 分层日志、Checkpoint/blob 与未发布单格式
 
-- 状态：已采纳（S1）
-- 背景：`docs/plan.md` D12 将快照频率/保留策略留给实现决定；`docs/spec/log.md` §5–§6 冻结了快照格式与迁移语义。S1 需要可测的默认策略与 v0 fixture 迁移通路。
-
-## 决策
-
-1. 快照触发：可写打开时，若 `state.seq` 距最近有效快照达到 `256` 个提交（`SnapshotConfig.intervalCommits`）或日志段累计 ≥ `8 MiB`（`SnapshotConfig.bytesThreshold`），写 `snap-<seq>.snap`；已有同一 `seq` 的有效快照不重写。
-2. 保留：可写打开时只保留序号最大的 `2` 份 `snap-*.snap`（`SnapshotConfig.keep = 2`），删除更旧的；只读打开绝不清理、不写快照、不截断、不建 `write.lock`。
-3. 打开回退：按 `seq` 降序选择第一个 JSON/字段/`stateHash`/`state.seq`/`seq ≤ 日志尾` 均通过的快照，再从该快照 `foldFrom` 其后的提交；任何快照校验失败跳过并尝试下一个，全部失败则全量折叠。快照只是加速，不猜测坏状态。
-4. 迁移：`MigratorRegistry` 保管 `N → N+1` 纯函数链，作用于已解码的 `LogHeader` + `LogCommit`（内存 records）；当前最新 `format = 1`。`readHeader` 接受非负 `format`，`LogReader` 拒绝超前格式（fail-closed `unsupported_format`），`Session` 打开时统一走迁移链；缺链/未来格式/迁移器未推进版本均显式报错。
-5. v0 fixture 使用同帧 JSON 封套 + legacy op `legacy_doc`，由测试注册的 `0 → 1` 迁移器在内存中改写为 v1 `doc` op；旧文件不改写。可写打开旧格式时可在迁移后的内存状态上写当前格式快照，旧段/头保留；迁移器需对已迁移 op 幂等（当前 v0→v1 仅改写 `legacy_doc`）。这满足「旧段保留、不原地改写、可写快照」且不引入混合帧解析复杂度。
-
-## 理由与后果
-
-- 策略仅 2 个常量，确定性、易测；读写打开行为严格分离，满足 I6。
-- 迁移以记录为单位、在折叠前运行，后续日志编码变更可在同一入口增加 v1→v2；当前不引入额外元数据文件。
-- 旧格式可写打开后的日志头仍为旧 `format`，新提交为当前 op 词汇；下次打开会再次跑迁移链，因此迁移器必须幂等，或在未来引入格式边界标记（届时 bump 版本 + 迁移 + 测试）。
+- 背景：项目尚未发布，不需要兼容任何旧会话目录；持久化目标是在保持 append-only 日志/确定性 fold 的同时，避免大 effect、完整文档重写、全量快照双份保留导致的磁盘膨胀。
+- 决策：
+  1. **单一当前格式**：不设计格式版本升级、迁移器、旧 fixture 或兼容读取分支；未知/非法格式字段直接 fail-closed。未发布阶段破坏性格式变更直接替换实现与测试。
+  2. **内容寻址 blob**：`kernel/log/blob.*` 将大字符串（≥1024 B）与序列化后大容器（≥4096 B）写入 `blobs/<xxh3_hex>`，日志/快照仅保存 `{"$blob","$size"}` 引用；重复读取内容自动去重，读取校验 hash，缺失/损坏 fail-closed；只读打开不创建 blob。
+  3. **物理分层记录**：提交点改为 `commits-NNNNNN.log`（marker + descriptor + crc）；ops 分类记录到 `entries.log`、`tasks.log`、`docs/<name>.log`、`journals/<taskId>.jsonl`、`misc.log`。`read` 按 `(k,seq,i)` 组装 wire ops 并校验 crc；可写恢复清理未提交尾记录。
+  4. **文档编码由文档定义声明**：`kernel/state/doc.h` 的 `DocCatalog` 为核心文档逐一声明 `Full`/`Delta` 编码；扩展在 `ExtensionDefinition.documents` 中声明私有文档编码，`applyRegistry` 装入 `SessionStore`。`CommitBuilder` 只按声明执行：`Delta` 时把已有文档的 `DocOp` 编码为 `doc_patch` 字段级差分（非对象值或 `{}` 空差分是无损的），`Full` 时保留完整 `doc`。`fold` 对所有文档纯函数应用，不按文档名硬编码规则。所有文档均为当前值语义；暂不实现 rewindable 历史，等 as-of/fork 文档读取有真实消费方后再按定义声明。
+  5. **task-scoped effect journal**：effect 记录写入独立 `journals/<taskId>.jsonl`，仅活跃任务用于恢复/uncertain 重放；任务进入终态 `done`/`failed` 时在 `applyTask` 中退休删除该 `<taskId>:*` 记录，checkpoint 回收已消费 journal；大结果值经 blob 外置。
+  6. **快照只存可变状态与唯一转录存储**：`entries.log` 仅追加、不随 checkpoint 重写，是 entry 的唯一持久存储；`snap-<seq>.snap` 只存 `docs/tasks/effects/signals/recipes/counters` + `stateHash` + `entriesHash`（打开时用已加载的 entries 校验，失配跳过）。checkpoint 写 `base.json {"seq":seq}` 后回收旧 `commits-*.log`、tail `tasks.log`/`misc.log`/`docs/`/`journals/`（entry 由快照+entries.log 承担，不再写 `tasks.json`/`docs/*.json`/历史目录等无读取方文件），并按保留 snapshot 与记录文件引用集合 GC blob。只读打开不写盘、不清理、不截断。`keep=1` 下快照损坏且 `baseSeq>0` 时，可写打开保持 fail-closed（`log_corrupt`），`openReadOnly(..., allowDegraded=true)` 才提供降级模式：仅从 `entries.log` 重建 transcript（`Session::degraded()==true`），供显式导出命令使用，不加载可变状态、不执行任务、不允许写入；默认只读打开与父链/fork/视图等调用方仍返回 `log_corrupt`，缓存不把降级状态交给默认/可写打开。
+  7. **group commit 与 fsync 协议**：一次 group commit 批内先聚合写入所有受影响的分类记录文件（每文件一次 `write`），`fsync=true` 时每个受影响记录文件 flush 一次，随后再写全部 marker 行并 flush marker 段；`fsync=false` 关闭全部 fsync（普通进程崩溃一致性）。marker 落盘仍是提交点。
+  8. **瞬态事件与宿主读取缓存**：`ctx.emit` 只向 Host 事件队列推送瞬态 `{type:"event",name,payload}`，不再写成永久 transcript custom entry；Host 级 `GrantedReadCache` 按 `size+mtime` 复用 `granted.read`，写后失效。
+- 影响：会话目录由 `header.json`、`commits-*.log`、`entries.log`/`tasks.log`/`misc.log`、`docs/<name>.log`、`journals/<taskId>.jsonl`、`base.json`、单份 checkpoint、`blobs/` 组成；新会话不再产生几 MB 级重复 effect/文档/事件日志、双份全量快照或无人读取的当前值/历史文件。相关回归为 `kernel_storage_optimization_test`、`kernel_snapshot_test`、`runtime_granted_test` 及事件/混沌测试。

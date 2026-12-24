@@ -52,6 +52,27 @@ std::expected<void, Error> applyDoc(SessionState *state, const DocOp &op) {
     return {};
 }
 
+std::expected<void, Error> applyDocPatchOp(SessionState *state, const DocPatchOp &op) {
+    if (!isValidDocName(op.name)) {
+        return std::unexpected(Error{"invalid_op", "invalid doc name"});
+    }
+    const bool core = isCoreDocName(op.name);
+    if (!core && !op.name.starts_with("x.")) {
+        return std::unexpected(Error{"invalid_op", "unknown doc name"});
+    }
+    if ((core && op.v != 1) || op.v < 1) {
+        return std::unexpected(Error{"doc_version_unsupported", "doc version unsupported"});
+    }
+    const auto it = state->docs.find(op.name);
+    if (it == state->docs.end() || it->second.v != op.v) {
+        return std::unexpected(Error{"doc_version_unsupported", "doc patch without matching doc"});
+    }
+    auto patched = applyDocPatch(it->second.value, op.patch);
+    if (!patched) return std::unexpected(patched.error());
+    it->second.value = std::move(*patched);
+    return {};
+}
+
 std::expected<void, Error> applyTask(SessionState *state, const TaskOp &op, std::uint64_t seq,
                                      std::uint64_t *createCount, CommitInfo *info) {
     std::string derived;
@@ -64,6 +85,15 @@ std::expected<void, Error> applyTask(SessionState *state, const TaskOp &op, std:
     auto applied = applyTaskOp(state, op, seq);
     if (!applied) return std::unexpected(applied.error());
     if (op.type == "create") info->taskIds.push_back(op.id);
+    const auto taskIt = state->tasks.find(op.id);
+    if (taskIt != state->tasks.end() &&
+        (taskIt->second.status == "done" || taskIt->second.status == "failed")) {
+        // Task-scoped effect journal retires with the terminal task; results are already
+        // represented by transcript entries / task outcome.
+        const std::string prefix = op.id + ":";
+        std::erase_if(state->effects,
+                      [&prefix](const auto &item) { return item.first.starts_with(prefix); });
+    }
     return {};
 }
 
@@ -125,6 +155,8 @@ std::expected<CommitInfo, Error> applyCommit(SessionState *state, std::uint64_t 
                     result = applyEntry(state, value, seq, &entryCount, &info);
                 } else if constexpr (std::is_same_v<T, DocOp>) {
                     result = applyDoc(state, value);
+                } else if constexpr (std::is_same_v<T, DocPatchOp>) {
+                    result = applyDocPatchOp(state, value);
                 } else if constexpr (std::is_same_v<T, TaskOp>) {
                     result = applyTask(state, value, seq, &createCount, &info);
                 } else if constexpr (std::is_same_v<T, EffectOp>) {

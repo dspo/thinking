@@ -18,6 +18,7 @@
 using thinking::kernel::CommitBuilder;
 using thinking::kernel::createSessionDir;
 using thinking::kernel::DocOp;
+using thinking::kernel::entriesStateHash;
 using thinking::kernel::EntryOp;
 using thinking::kernel::Error;
 using thinking::kernel::fold;
@@ -28,6 +29,8 @@ using thinking::kernel::LogConfig;
 using thinking::kernel::LogHeader;
 using thinking::kernel::LogReader;
 using thinking::kernel::LogWriter;
+using thinking::kernel::mutableStateHash;
+using thinking::kernel::mutableStateToJson;
 using thinking::kernel::objectOf;
 using thinking::kernel::Op;
 using thinking::kernel::readSnapshotFile;
@@ -117,20 +120,25 @@ static void testSnapshotEncodeAndValidate() {
     check(encoded.has_value(), "snap.encode.ok");
     if (encoded) {
         auto json = thinking::kernel::parseJson(*encoded);
+        const Json *snapState = json ? json->find("state") : nullptr;
         check(json.has_value() && json->find("kind")->asString() == "snapshot" &&
                   json->find("v")->asInt() == 1 && json->find("format")->asInt() == 1 &&
                   json->find("sessionId")->asString() == header.sessionId &&
                   json->find("seq")->asInt() == 2 &&
-                  json->find("stateHash")->asString() == stateHash(*state) &&
-                  json->find("state")->isObject(),
+                  json->find("stateHash")->asString() == mutableStateHash(*state) &&
+                  json->find("entriesHash")->asString() == entriesStateHash(*state) &&
+                  snapState != nullptr && snapState->isObject() &&
+                  snapState->find("entries") == nullptr &&
+                  snapState->find("entryOrder") == nullptr && snapState->find("head") == nullptr,
               "snap.encode.fields");
         auto decoded = thinking::kernel::decodeSnapshot(header, *encoded);
         check(decoded.has_value() && decoded->seq == 2 &&
-                  thinking::kernel::canonicalState(decoded->state) ==
-                      thinking::kernel::canonicalState(*state),
+                  thinking::kernel::canonical(mutableStateToJson(decoded->state)) ==
+                      thinking::kernel::canonical(mutableStateToJson(*state)) &&
+                  decoded->entriesHash == entriesStateHash(*state),
               "snap.decode.roundtrip");
         std::string tampered = *encoded;
-        const std::size_t pos = tampered.find(stateHash(*state));
+        const std::size_t pos = tampered.find(mutableStateHash(*state));
         if (pos != std::string::npos) tampered[pos] = tampered[pos] == '0' ? '1' : '0';
         auto badHash = thinking::kernel::decodeSnapshot(header, tampered);
         check(!badHash.has_value() && badHash.error().code == "snapshot_mismatch",
@@ -148,8 +156,9 @@ static void testSnapshotEncodeAndValidate() {
     check(writeSnapshotFile(dir, header, *state).has_value(), "snap.write.file");
     auto readBack = readSnapshotFile(dir, header, 2);
     check(readBack.has_value() && readBack->seq == 2 &&
-              thinking::kernel::canonicalState(readBack->state) ==
-                  thinking::kernel::canonicalState(*state),
+              thinking::kernel::canonical(mutableStateToJson(readBack->state)) ==
+                  thinking::kernel::canonical(mutableStateToJson(*state)) &&
+              readBack->entriesHash == entriesStateHash(*state),
           "snap.read.file_roundtrip");
     // filename seq mismatch
     const std::string wrongName = (std::filesystem::path(dir) / "snap-9.snap").string();
@@ -188,7 +197,7 @@ static void testOpenUsesSnapshotAndFallback() {
         check(encoded3.has_value(), "snap.open.encode3");
         if (encoded3) {
             std::string bad = *encoded3;
-            const std::size_t pos = bad.find(stateHash(*state3));
+            const std::size_t pos = bad.find(mutableStateHash(*state3));
             if (pos != std::string::npos) bad[pos] = bad[pos] == '0' ? '1' : '0';
             check(writeAtomicFile((std::filesystem::path(dir) / "snap-3.snap").string(), bad)
                       .has_value(),
@@ -301,6 +310,33 @@ static void testSnapshotTriggerAndCleanup() {
         check(rw.has_value(), "snap.bytes.open_writable");
         check(listSnapshotSeqs(dir) == std::vector<std::uint64_t>({2}),
               "snap.bytes.threshold_triggers_snapshot");
+        if (rw) {
+            check(rw->commit({entryOp("after-snapshot")}).has_value(),
+                  "snap.bytes.commit_after_snapshot");
+        }
+    }
+    {
+        const std::string dir = newSession("bytes-no-churn", 2);
+        {
+            auto rw = Session::openWritable(dir, LogConfig{1U << 20U, false},
+                                            SnapshotConfig{1000000, 1, 2});
+            check(rw.has_value(), "snap.bytes.no_churn_first_open");
+            if (rw) {
+                check(rw->commit({entryOp("after-snapshot")}).has_value(),
+                      "snap.bytes.no_churn_commit");
+            }
+        }
+        // 已有有效快照后，尾部提交不应因日志总字节数再次触发整份快照重写；
+        // 否则每个新提交后的 openWritable 都会重写一份数 MB 快照。
+        auto rw2 = Session::openWritable(dir, LogConfig{1U << 20U, false},
+                                         SnapshotConfig{1000000, 1ULL << 40, 2});
+        check(rw2.has_value(), "snap.bytes.no_churn_reopen");
+        check(listSnapshotSeqs(dir) == std::vector<std::uint64_t>({2}),
+              "snap.bytes.no_churn_no_rewrite");
+        auto ro = Session::openReadOnly(dir);
+        check(ro.has_value() && ro->usedSnapshot() && ro->snapshotSeq() == 2 &&
+                  ro->state().seq == 3 && ro->state().entries.size() == 3,
+              "snap.bytes.no_churn_reopen_state");
     }
 }
 
@@ -346,11 +382,60 @@ static void testSessionStore() {
     }
 }
 
+static void testStoreCacheCoherence() {
+    const std::string root = tempDir("store-cache");
+    SessionStore store(root);
+    const std::string id = "0190f0e0-0000-7000-8000-000000000011";
+    check(store.createSession(id, 1700000000000).has_value(), "snap.cache.create");
+    {
+        auto ro0 = store.openReadOnly(id);
+        check(ro0.has_value() && ro0->state().seq == 0, "snap.cache.initial_read");
+    }
+
+    // 绕过 store 的外部写入应通过指纹变化被检测到。
+    {
+        auto direct = Session::openWritable(store.sessionPath(id));
+        check(direct.has_value() && direct->commit({entryOp("external-1")}).has_value(),
+              "snap.cache.external_commit");
+    }
+    {
+        auto ro1 = store.openReadOnly(id);
+        check(ro1.has_value() && ro1->state().seq == 1 && ro1->commits().size() == 1,
+              "snap.cache.external_change_detected");
+    }
+
+    // store 自己的可写打开命中缓存后提交；随后只读命中应看到更新后的状态/提交数。
+    {
+        auto rw = store.openWritable(id);
+        check(rw.has_value() && rw->state().seq == 1, "snap.cache.writable_hit");
+        if (rw) {
+            check(rw->commit({entryOp("store-2")}).has_value(), "snap.cache.commit_2");
+        }
+    }
+    {
+        auto ro2 = store.openReadOnly(id);
+        check(ro2.has_value() && ro2->state().seq == 2 && ro2->commits().size() == 2,
+              "snap.cache.published_write_visible");
+    }
+
+    {
+        auto direct = Session::openWritable(store.sessionPath(id));
+        check(direct.has_value() && direct->commit({entryOp("external-3")}).has_value(),
+              "snap.cache.external_commit_3");
+    }
+    {
+        auto ro3 = store.openReadOnly(id);
+        check(ro3.has_value() && ro3->state().seq == 3 && ro3->commits().size() == 3,
+              "snap.cache.external_change_after_publish");
+    }
+}
+
 int main() {
     testSnapshotEncodeAndValidate();
     testOpenUsesSnapshotAndFallback();
     testReadonlyPurityAndCleanup();
     testSnapshotTriggerAndCleanup();
     testSessionStore();
+    testStoreCacheCoherence();
     return g_fail == 0 ? 0 : 1;
 }

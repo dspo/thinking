@@ -98,7 +98,9 @@ const ExtensionMeta *extensionForTask(const Registry &registry, std::string_view
 Json buildSessionSnapshot(const HostCommandContext &context, const std::string &sessionId,
                           const SessionState &state) {
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, state);
-    Json snapshot = kernel::stateToJson(effective ? *effective : state);
+    const kernel::SessionState &effectiveState =
+        effective && effective->has_value() ? (*effective).value() : state;
+    Json snapshot = kernel::stateToJson(effectiveState);
     if (snapshot.isObject()) {
         snapshot.asObject().emplace("sessionId", Json(sessionId));
         snapshot.asObject().emplace("sessionDir", Json(context.store->sessionPath(sessionId)));
@@ -1073,7 +1075,7 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
         const std::string cachePath =
             context.store->sessionPath(sessionId) + "/opencode-models-cache.json";
         if (std::ranges::find(files, cachePath) == files.end()) files.push_back(cachePath);
-        GrantedProvider provider(files, context.grantedStores);
+        GrantedProvider provider(files, context.grantedStores, context.grantedReadCache);
         auto performed = provider.perform(kind, args, effectContext);
         if (!performed) {
             return EffectExecution{false, Json(),
@@ -1136,7 +1138,19 @@ EffectExecution performHostEffect(HostCommandContext &context, Session &session,
 
 struct SessionPassResult {
     bool progressed = false;
+    std::optional<std::int64_t> nextWakeAt;
 };
+
+std::optional<std::int64_t> earliestSleepingUntil(const SessionState &state) {
+    std::optional<std::int64_t> minimum;
+    for (const auto &[id, task] : state.tasks) {
+        (void)id;
+        if (task.status == "sleeping" && task.until) {
+            if (!minimum || *task.until < *minimum) minimum = task.until;
+        }
+    }
+    return minimum;
+}
 
 SessionPassResult runSessionPass(HostCommandContext &context, const std::string &sessionId,
                                  kernel::SessionStore &store, Clock &clock, js::JsPool &pool,
@@ -1145,6 +1159,10 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
     auto opened = store.openWritable(sessionId);
     if (!opened) return result;
     Session session = std::move(*opened);
+    auto finish = [&result, &session]() {
+        result.nextWakeAt = earliestSleepingUntil(session.state());
+        return result;
+    };
     context.mcp.ensureDiscovered(sessionId, sessionCwdOf(session.state()));
     RegistryTaskCatalog catalog(context.registry);
     // v1 调度语义（ADR 0022 / runtime.md §2）：runtime 线程按序同步执行同一批 step，不跨线程并行。
@@ -1166,7 +1184,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         result.progressed = true;
         emitAfterCommit(context, sessionId, session.state());
     }
-    if (!requests) return result;
+    if (!requests) return finish();
 
     // 串行执行本批就绪请求（v1 无 worker 并行；见 ADR 0022）。
     for (const auto &request : *requests) {
@@ -1213,6 +1231,12 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         };
         callbacks.cancelled = [&context, &sessionId]() {
             return context.abortCancelRequested(sessionId);
+        };
+        callbacks.onEvent = [&context, &sessionId](const std::string &type, const Json &payload) {
+            context.events->push(objectOf({{"type", Json("event")},
+                                           {"session", Json(sessionId)},
+                                           {"name", Json(type)},
+                                           {"payload", payload}}));
         };
         callbacks.nextEffectOrdinal = [&request, &jsRequest,
                                        &ordinal](const std::string &phase) -> std::int64_t {
@@ -1293,7 +1317,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         context.activeStepSession.clear();
         if (context.abortCancelRequested(sessionId)) {
             result.progressed = true;
-            return result;
+            return finish();
         }
         if (!step) {
             std::string message = step.error().code + ": " + step.error().message;
@@ -1317,7 +1341,7 @@ SessionPassResult runSessionPass(HostCommandContext &context, const std::string 
         }
         emitAfterCommit(context, sessionId, session.state());
     }
-    return result;
+    return finish();
 }
 
 }  // namespace
@@ -1382,8 +1406,6 @@ std::expected<Json, Error> invokeExtensionCommand(HostCommandContext &context,
     if (!step->draftOps.empty()) {
         auto committed = session.commit(step->draftOps);
         if (!committed) return std::unexpected(committed.error());
-        // invoke 的 ctx.emit 已即时推入事件队列；推进扫描水位，避免提交后再重复发射。
-        context.eventScanSeq[sessionId] = session.state().seq;
         emitAfterCommit(context, sessionId, session.state());
     }
     Json response = objectOf({{"ok", Json(true)}});
@@ -1454,10 +1476,15 @@ bool notifySubagentParents(HostCommandContext &context, kernel::SessionStore &st
     return progressed;
 }
 
-bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, Clock &clock,
-                      js::JsPool &pool) {
+PumpResult pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, Clock &clock,
+                            js::JsPool &pool) {
     std::unique_lock<std::mutex> commandLock(context.commandMutex);
-    bool anyProgress = false;
+    PumpResult pumpResult;
+    auto anyProgress = false;
+    auto noteWake = [&pumpResult](const std::optional<std::int64_t> &at) {
+        if (!at) return;
+        if (!pumpResult.nextWakeAt || *at < *pumpResult.nextWakeAt) pumpResult.nextWakeAt = at;
+    };
     auto drainPending = [&]() {
         while (!context.pendingCommands.empty()) {
             auto commands = std::move(context.pendingCommands);
@@ -1497,12 +1524,14 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
     }
     if (!hasTaskDefs) {
         drainPending();
-        return anyProgress;
+        pumpResult.progressed = anyProgress;
+        return pumpResult;
     }
     auto ids = store.listSessions();
     if (!ids) {
         drainPending();
-        return anyProgress;
+        pumpResult.progressed = anyProgress;
+        return pumpResult;
     }
     for (const auto &sessionId : *ids) {
         if (context.readOnlySessions.contains(sessionId)) continue;
@@ -1523,13 +1552,16 @@ bool pumpHostSessions(HostCommandContext &context, kernel::SessionStore &store, 
                 break;
             }
         }
+        noteWake(earliestSleepingUntil(peek->state()));
         if (!hasActiveTask) continue;
         auto pass = runSessionPass(context, sessionId, store, clock, pool, commandLock);
         if (pass.progressed) anyProgress = true;
+        noteWake(pass.nextWakeAt);
     }
     if (notifySubagentParents(context, store)) anyProgress = true;
     drainPending();
-    return anyProgress;
+    pumpResult.progressed = anyProgress;
+    return pumpResult;
 }
 
 }  // namespace thinking::runtime

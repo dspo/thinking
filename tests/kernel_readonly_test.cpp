@@ -100,7 +100,7 @@ static std::filesystem::path makeSession(const std::string &tag, bool withSnapsh
     }
     std::filesystem::remove(dir / "write.lock");
     if (withSnapshotAndJunk) {
-        auto seg = dir / "log-000001.seg";
+        auto seg = dir / "commits-000001.log";
         auto content = thinking::kernel::readWholeFile(seg.string());
         if (content) {
             check(thinking::kernel::writeAtomicFile(seg.string(), *content + "{\"kind\":\"commit\"")

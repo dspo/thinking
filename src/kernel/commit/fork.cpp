@@ -50,8 +50,11 @@ std::expected<std::string, kernel::Error> forkSession(
         }
         auto ro = store.openReadOnly(cursor);
         if (!ro) {
-            return std::unexpected(
-                kernel::Error{"parent_missing", "parent session missing: " + cursor});
+            if (ro.error().code == "not_found" || ro.error().code == "io_error") {
+                return std::unexpected(
+                    kernel::Error{"parent_missing", "parent session missing: " + cursor});
+            }
+            return std::unexpected(ro.error());
         }
         const std::string next = stringField(metaOf(ro->state()), "parent");
         if (next.empty()) break;
@@ -61,8 +64,11 @@ std::expected<std::string, kernel::Error> forkSession(
 
     auto parent = store.openReadOnly(parentSessionId);
     if (!parent) {
-        return std::unexpected(kernel::Error{
-            "parent_missing", "parent session missing: " + std::string(parentSessionId)});
+        if (parent.error().code == "not_found" || parent.error().code == "io_error") {
+            return std::unexpected(kernel::Error{
+                "parent_missing", "parent session missing: " + std::string(parentSessionId)});
+        }
+        return std::unexpected(parent.error());
     }
     const kernel::SessionState &parentState = parent->state();
     const Json *parentMeta = metaOf(parentState);

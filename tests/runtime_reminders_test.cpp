@@ -37,6 +37,7 @@ using thinking::kernel::Op;
 using thinking::kernel::sha256Hex;
 
 static int g_fail = 0;
+static std::vector<Json> gObservedEvents;
 static void check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
@@ -304,6 +305,15 @@ static bool pollLiveIdle(Host &host, std::chrono::milliseconds timeout) {
         auto events = host.poll(128, 20);
         if (!events) return false;
         for (const auto &event : *events) {
+            if (event.find("type") != nullptr && event.find("type")->asString() == "event" &&
+                event.find("name") != nullptr) {
+                gObservedEvents.push_back(
+                    objectOf({{"name", *event.find("name")},
+                              {"payload", event.find("payload") != nullptr ? *event.find("payload")
+                                                                           : Json(nullptr)}}));
+            }
+        }
+        for (const auto &event : *events) {
             if (event.find("type") == nullptr || event.find("type")->asString() != "view.commit") {
                 continue;
             }
@@ -425,6 +435,7 @@ static void testBudgetReminder(MockSseServer &server) {
 }
 
 static void testDoomLoop(MockSseServer &server) {
+    gObservedEvents.clear();
     const auto base = std::filesystem::temp_directory_path() / "thinking-reminders-doom";
     std::filesystem::remove_all(base);
     const std::string work = base.string();
@@ -474,16 +485,15 @@ static void testDoomLoop(MockSseServer &server) {
                       text.contains("called MockRead with the same input 3 times"),
                   "reminders.doom_text_shape");
         }
-        const auto customs = entriesByKind(state, "custom");
         int doomEvents = 0;
         bool doomPayload = false;
-        for (const auto &body : customs) {
-            if (body.find("customType") == nullptr ||
-                body.find("customType")->asString() != "event:doom_loop") {
+        for (const auto &event : gObservedEvents) {
+            if (event.find("name") == nullptr || !event.find("name")->isString() ||
+                event.find("name")->asString() != "doom_loop") {
                 continue;
             }
             ++doomEvents;
-            const Json *data = body.find("data");
+            const Json *data = event.find("payload");
             if (data != nullptr && data->isObject() && data->find("tool") != nullptr &&
                 data->find("tool")->asString() == "MockRead" && data->find("streak") != nullptr &&
                 data->find("streak")->asInt() == 3 && data->find("signature") != nullptr &&

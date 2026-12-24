@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "kernel/common/error.h"
+#include "kernel/log/blob.h"
 #include "kernel/log/format.h"
 #include "kernel/log/lock.h"
 
@@ -25,20 +26,27 @@ public:
 
     [[nodiscard]] const LogHeader &header() const { return m_header; }
     [[nodiscard]] const std::vector<LogCommit> &commits() const { return m_commits; }
+    std::vector<LogCommit> takeCommits() { return std::move(m_commits); }
+    [[nodiscard]] std::uint64_t baseSeq() const { return m_baseSeq; }
     [[nodiscard]] std::uint64_t tailSeq() const {
-        return m_commits.empty() ? 0 : m_commits.back().seq;
+        return m_commits.empty() ? m_baseSeq : m_commits.back().seq;
     }
     [[nodiscard]] bool truncated() const { return m_truncated; }
     [[nodiscard]] bool corruptTail() const { return m_corruptTail; }
     [[nodiscard]] std::unique_ptr<WriteLock> releaseLock() { return std::move(m_lock); }
 
 private:
+    [[nodiscard]] static std::expected<LogReader, Error> openImpl(std::string_view sessionDir,
+                                                                  bool writable);
+
     LogHeader m_header;
     std::vector<LogCommit> m_commits;
     bool m_truncated = false;
     bool m_corruptTail = false;
     bool m_readOnly = true;
+    std::uint64_t m_baseSeq = 0;
     std::unique_ptr<WriteLock> m_lock;
+    BlobStore m_blobs;
 };
 
 }  // namespace thinking::kernel

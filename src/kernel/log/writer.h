@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -15,6 +16,8 @@
 #include "kernel/log/lock.h"
 
 namespace thinking::kernel {
+
+struct SessionState;
 
 // 单写者日志追加器：线程间串行化 + group commit（并发提交合并为一次 write + fsync）。
 class LogWriter {
@@ -36,14 +39,23 @@ public:
     void close();
 
     [[nodiscard]] const LogHeader &header() const { return m_header; }
-    [[nodiscard]] const std::vector<LogCommit> &existingCommits() const { return m_existing; }
+    [[nodiscard]] const std::vector<LogCommit> &existingCommits() const { return *m_existing; }
     [[nodiscard]] std::uint64_t lastSeq() const;
+    [[nodiscard]] std::uint64_t baseSeq() const { return m_baseSeq; }
+    // checkpoint 在 tail 落盘后调用：清空旧日志段并从 baseSeq+1 继续追加。
+    [[nodiscard]] std::expected<void, Error> resetForBase(std::uint64_t baseSeq,
+                                                          const SessionState &state);
     [[nodiscard]] std::uint64_t currentSegmentIndex() const { return m_segmentIndex; }
     [[nodiscard]] bool wasTruncated() const { return m_truncated; }
+    [[nodiscard]] const BlobStore *blobs() const { return &m_blobs; }
+    BlobStore &mutableBlobs() { return m_blobs; }
 
 private:
+    friend class SessionStore;
+
     struct Request {
-        std::string line;
+        std::map<std::string, std::string> records;
+        std::string marker;
         std::expected<void, Error> result;
         bool done = false;
     };
@@ -58,13 +70,15 @@ private:
     LogConfig m_config;
     std::string m_sessionDir;
     LogHeader m_header;
-    std::vector<LogCommit> m_existing;
+    std::shared_ptr<std::vector<LogCommit>> m_existing = std::make_shared<std::vector<LogCommit>>();
     std::unique_ptr<WriteLock> m_lock;
     std::uint64_t m_segmentIndex = 0;
     std::uint64_t m_currentSize = 0;
     int m_fd = -1;
     bool m_closed = false;
     bool m_truncated = false;
+    std::uint64_t m_baseSeq = 0;
+    BlobStore m_blobs;
 
     std::mutex m_mutex;
     std::condition_variable m_cv;

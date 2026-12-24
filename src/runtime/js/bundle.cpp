@@ -3,6 +3,7 @@
 #include <string_view>
 #include <utility>
 
+#include "kernel/common/ids.h"
 #include "kernel/common/json.h"
 #include "runtime/js/pool.h"
 #include "runtime/js/registry.h"
@@ -113,6 +114,10 @@ constexpr std::string_view kIntrospectionScript = R"JS(
       schema: (s && s.schema) ?? null
     })),
     commands: arr(def.commands).map((c) => ({ name: c && c.name })),
+    documents: arr(def.documents).map((d) => ({
+      name: d && d.name,
+      encoding: (d && d.encoding) ?? "delta"
+    })),
     descriptions: obj(def.descriptions)
   };
 )JS";
@@ -353,6 +358,24 @@ std::expected<BundleDefinition, Error> extractBundleDefinition(std::string_view 
             return std::unexpected(Error{"bundle_load_error", "invalid command name"});
         }
         def.commands.push_back(CommandDefMeta{*commandName});
+    }
+    auto documents = fieldArray(summary, "documents", "extension");
+    if (!documents) return std::unexpected(documents.error());
+    for (const auto &item : *documents) {
+        if (!item.isObject()) {
+            return std::unexpected(Error{"bundle_load_error", "document definition not object"});
+        }
+        auto docName = fieldString(item, "name", "document");
+        if (!docName) return std::unexpected(docName.error());
+        if (!kernel::isValidDocName(*docName) || !docName->starts_with("x.")) {
+            return std::unexpected(Error{"bundle_load_error", "invalid extension document name"});
+        }
+        auto encoding = fieldString(item, "encoding", "document");
+        if (!encoding) return std::unexpected(encoding.error());
+        if (*encoding != "full" && *encoding != "delta") {
+            return std::unexpected(Error{"bundle_load_error", "invalid document encoding"});
+        }
+        def.documents.push_back(DocDefMeta{*docName, *encoding});
     }
     if (const Json *descriptions = fieldValue(summary, "descriptions");
         descriptions != nullptr && descriptions->isObject()) {

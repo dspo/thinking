@@ -20,37 +20,10 @@
 #include "kernel/common/chaos.h"
 #include "kernel/common/io.h"
 #include "kernel/log/reader.h"
+#include "kernel/log/split.h"
+#include "kernel/state/state.h"
 
 namespace thinking::kernel {
-
-namespace {
-
-std::expected<std::uint64_t, Error> maxSegmentIndex(const std::filesystem::path &dir) {
-    std::uint64_t maxIndex = 0;
-    std::error_code ec;
-    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!name.starts_with("log-") || !name.ends_with(".seg")) continue;
-        const std::string digits = name.substr(4, name.size() - 8);
-        bool allDigits = !digits.empty();
-        for (const char c : digits) {
-            if (c < '0' || c > '9') {
-                allDigits = false;
-                break;
-            }
-        }
-        if (!allDigits) continue;
-        std::uint64_t index = 0;
-        for (const char c : digits) {
-            index = index * 10U + static_cast<std::uint64_t>(c - '0');
-        }
-        maxIndex = std::max(maxIndex, index);
-    }
-    if (ec) return std::unexpected(Error{"io_error", "list segments: " + ec.message()});
-    return maxIndex;
-}
-
-}  // namespace
 
 LogWriter::~LogWriter() { close(); }
 
@@ -67,13 +40,14 @@ std::expected<std::unique_ptr<LogWriter>, Error> LogWriter::openInternal(
     auto writer = std::make_unique<LogWriter>();
     writer->m_config = config;
     writer->m_sessionDir = std::string(sessionDir);
+    writer->m_blobs = BlobStore(std::string(sessionDir), true);
     writer->m_header = reader->header();
-    writer->m_existing = reader->commits();
+    writer->m_baseSeq = reader->baseSeq();
+    writer->m_existing = std::make_shared<std::vector<LogCommit>>(reader->takeCommits());
     writer->m_truncated = reader->truncated();
     writer->m_lock = reader->releaseLock();
 
-    const std::filesystem::path dir(sessionDir);
-    auto maxIndex = maxSegmentIndex(dir);
+    auto maxIndex = split::maxSegmentIndex(sessionDir);
     if (!maxIndex) return std::unexpected(maxIndex.error());
     writer->m_segmentIndex = *maxIndex == 0 ? 1 : *maxIndex;
     const auto openResult = writer->openSegment(writer->m_segmentIndex);
@@ -139,6 +113,13 @@ std::expected<void, Error> LogWriter::rollSegment() {
 
 std::expected<void, Error> LogWriter::writeBatch(
     const std::vector<std::shared_ptr<Request>> &batch) {
+    std::map<std::string, std::string> records;
+    for (const auto &request : batch) {
+        for (const auto &[path, content] : request->records) records[path] += content;
+    }
+    auto recordsWritten = split::writeRecords(records, m_config.fsync);
+    if (!recordsWritten) return recordsWritten;
+
     std::string buffer;
     auto flush = [this, &buffer]() -> std::expected<void, Error> {
         if (buffer.empty()) return {};
@@ -158,7 +139,7 @@ std::expected<void, Error> LogWriter::writeBatch(
     };
 
     for (const auto &request : batch) {
-        std::string one = request->line;
+        std::string one = request->marker;
         one.push_back('\n');
         const std::size_t buffered = buffer.size();
         if (m_currentSize > 0 && m_currentSize + buffered + one.size() > m_config.segmentBytes) {
@@ -188,9 +169,31 @@ std::expected<void, Error> LogWriter::appendCommit(std::string_view line) {
     std::string normalized(line);
     while (!normalized.empty() && normalized.back() == '\n') normalized.pop_back();
     if (normalized.empty()) return std::unexpected(Error{"invalid_op", "empty commit line"});
+    auto parsedLine = parseJson(normalized);
+    if (!parsedLine || !parsedLine->isObject()) {
+        return std::unexpected(Error{"invalid_op", "commit line invalid JSON"});
+    }
+    const Json &lineObj = *parsedLine;
+    const Json *seqField = lineObj.find("seq");
+    const Json *tsField = lineObj.find("ts");
+    const Json *crcField = lineObj.find("crc");
+    const Json *opsField = lineObj.find("ops");
+    if (seqField == nullptr || !seqField->isInt() || seqField->asInt() <= 0 || tsField == nullptr ||
+        !tsField->isInt() || crcField == nullptr || !crcField->isString() || opsField == nullptr ||
+        !opsField->isArray()) {
+        return std::unexpected(Error{"invalid_op", "commit line envelope invalid"});
+    }
+    const std::uint64_t seq = static_cast<std::uint64_t>(seqField->asInt());
+    const std::int64_t ts = tsField->asInt();
+    Json descriptors;
+    auto records = split::prepareOps(m_sessionDir, seq, *opsField, &descriptors);
+    if (!records) return std::unexpected(records.error());
+    auto marker = split::encodeMarker(seq, ts, crcField->asString(), descriptors);
+    if (!marker) return std::unexpected(marker.error());
 
     auto request = std::make_shared<Request>();
-    request->line = std::move(normalized);
+    request->records = std::move(*records);
+    request->marker = std::move(*marker);
 
     std::unique_lock<std::mutex> lock(m_mutex);
     if (m_closed) return std::unexpected(Error{"io_error", "log writer closed"});
@@ -247,6 +250,42 @@ void LogWriter::close() {
     m_lock.reset();
 }
 
-std::uint64_t LogWriter::lastSeq() const { return m_existing.empty() ? 0 : m_existing.back().seq; }
+std::uint64_t LogWriter::lastSeq() const {
+    if (m_existing && !m_existing->empty()) return m_existing->back().seq;
+    return m_baseSeq;
+}
+
+std::expected<void, Error> LogWriter::resetForBase(std::uint64_t baseSeq,
+                                                   const SessionState &state) {
+    std::scoped_lock lock(m_mutex);
+    if (m_fd >= 0) {
+#if defined(_WIN32)
+        ::_close(m_fd);
+#else
+        ::close(m_fd);
+#endif
+        m_fd = -1;
+    }
+    std::error_code ec;
+    const std::filesystem::path dir(m_sessionDir);
+    for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        const std::string name = entry.path().filename().string();
+        if (!split::isMarkerFileName(name)) continue;
+        std::error_code rmEc;
+        std::filesystem::remove(entry.path(), rmEc);
+    }
+    if (ec) return std::unexpected(Error{"io_error", "cleanup logs: " + ec.message()});
+    (void)state;
+    auto resetData = split::resetCheckpoint(m_sessionDir, baseSeq);
+    if (!resetData) return std::unexpected(resetData.error());
+    m_baseSeq = baseSeq;
+    m_existing = std::make_shared<std::vector<LogCommit>>();
+    m_segmentIndex = 0;
+    m_currentSize = 0;
+    m_truncated = false;
+    m_closed = false;
+    return openSegment(1);
+}
 
 }  // namespace thinking::kernel

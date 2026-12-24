@@ -39,6 +39,7 @@ using thinking::kernel::Op;
 using thinking::kernel::sha256Hex;
 
 static int g_fail = 0;
+static std::vector<Json> gObservedEvents;
 static void check(bool cond, const char *name) {
     std::printf("%s %s\n", cond ? "PASS" : "FAIL", name);
     if (!cond) ++g_fail;
@@ -329,6 +330,15 @@ static bool pollLive(Host &host, bool (*predicate)(const Json &),
         auto events = host.poll(128, 20);
         if (!events) return false;
         for (const auto &event : *events) {
+            if (event.find("type") != nullptr && event.find("type")->asString() == "event" &&
+                event.find("name") != nullptr) {
+                gObservedEvents.push_back(
+                    objectOf({{"name", *event.find("name")},
+                              {"payload", event.find("payload") != nullptr ? *event.find("payload")
+                                                                           : Json(nullptr)}}));
+            }
+        }
+        for (const auto &event : *events) {
             if (event.find("type") == nullptr || !event.find("type")->isString() ||
                 event.find("type")->asString() != "view.commit") {
                 continue;
@@ -378,11 +388,10 @@ static int countTasks(const thinking::kernel::SessionState &state, const std::st
     return count;
 }
 
-static bool hasCustomEvent(const thinking::kernel::SessionState &state, const std::string &type) {
-    const auto customs = entriesByKind(state, "custom");
-    return std::ranges::any_of(customs, [&type](const Json &entry) {
-        return entry.find("customType") != nullptr && entry.find("customType")->isString() &&
-               entry.find("customType")->asString() == "event:" + type;
+static bool hasObservedEvent(const std::string &type) {
+    return std::ranges::any_of(gObservedEvents, [&type](const Json &event) {
+        return event.find("name") != nullptr && event.find("name")->isString() &&
+               event.find("name")->asString() == type;
     });
 }
 
@@ -466,6 +475,7 @@ static void testAutoCompactionSuccess(MockSseServer &server) {
 }
 
 static void testFailureFuseAndNextRunReset(MockSseServer &server) {
+    gObservedEvents.clear();
     const auto base = std::filesystem::temp_directory_path() / "thinking-compaction-fuse";
     std::filesystem::remove_all(base);
     const std::string work = base.string();
@@ -504,7 +514,7 @@ static void testFailureFuseAndNextRunReset(MockSseServer &server) {
                       compaction->find("disabledByFailures")->asBool() &&
                       compaction->find("consecutiveFailures")->asInt() == 3,
                   "compaction.fuse_live_guard");
-            check(hasCustomEvent(state, "compaction_disabled"), "compaction.fuse_disabled_event");
+            check(hasObservedEvent("compaction_disabled"), "compaction.fuse_disabled_event");
             check(lastAssistantText(state) == "answer after failures",
                   "compaction.fuse_main_request_still_runs");
             check(countTasks(state, "generation", "done") == 1, "compaction.fuse_generation_done");
@@ -535,6 +545,7 @@ static void testFailureFuseAndNextRunReset(MockSseServer &server) {
 }
 
 static void testRapidRefillFuse(MockSseServer &server) {
+    gObservedEvents.clear();
     const auto base = std::filesystem::temp_directory_path() / "thinking-compaction-rapid";
     std::filesystem::remove_all(base);
     const std::string work = base.string();
@@ -563,7 +574,7 @@ static void testRapidRefillFuse(MockSseServer &server) {
         const auto &state = ro->state();
         check(entriesByKind(state, "compaction").size() == 3, "compaction.rapid_three_entries");
         check(countTasks(state, "compact", "done") == 3, "compaction.rapid_three_tasks");
-        check(hasCustomEvent(state, "compaction_disabled"), "compaction.rapid_disabled_event");
+        check(hasObservedEvent("compaction_disabled"), "compaction.rapid_disabled_event");
         const Json live = docOf(state, "live");
         const Json *compaction = live.isObject() ? live.find("compaction") : nullptr;
         check(compaction != nullptr && compaction->isObject() &&

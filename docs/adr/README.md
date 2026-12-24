@@ -23,7 +23,7 @@
 
 | ADR | 主题 |
 |---|---|
-| [0001](0001-log-snapshot-policy-and-migration.md) | 快照策略、只读打开与迁移 registry |
+| [0001](0001-log-snapshot-policy-and-migration.md) | 分层日志、Checkpoint/blob 策略与未发布单格式 |
 | [0002](0002-requeue-wakeup-states.md) | 等待满足的 requeue 与 wakeState 状态 |
 | [0003](0003-extension-ctx-state-and-draft-ops.md) | 扩展 ctx 快照/增量与 draftOps |
 | [0004](0004-generation-turn-effect-base-and-tool-bridge.md) | generation 回合 effectBase 与 tool 桥 |

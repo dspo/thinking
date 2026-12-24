@@ -194,7 +194,7 @@ cmake --build build-smoke-fc -j 8
 
 | 注入项 | 位置 | 说明 |
 |---|---|---|
-| 会话根目录 | `HostOptions.sessionsRoot`（C ABI `sessionsRoot`） | 每会话一个子目录（`header.json`、`log-*.seg`、可选快照）；宿主选择可写持久路径 |
+| 会话根目录 | `HostOptions.sessionsRoot`（C ABI `sessionsRoot`） | 每会话一个子目录（`header.json`、`commits-*.log`、`entries.log`/`tasks.log`/`misc.log`、`docs/<name>.log`、`journals/`、`base.json`、`snap-*.snap` checkpoint、`blobs/` 内容寻址大值）；宿主选择可写持久路径 |
 | 扩展路径 | `HostOptions.extensionsDir`（单目录或 manifest.json）与 `HostOptions.builtinsBundlePath`（内建 manifest 或 bundle 路径） | 顶层开发构建可用编译期默认 manifest；正式宿主（尤其打包后）应显式传入 `thinking-extensions` 资源路径 |
 | 模型凭据/授予面 | `HostOptions.grantedFiles`、`HostOptions.grantedStores`（`name -> path`）或环境变量 `THINKING_GRANTED_STORE=name=path`；OpenCode 常用 `OPENCODE_DB`、`OPENCODE_AUTH_STORE`、`OPENCODE_*_BASE`、`OPENCODE_API_KEY` | `granted.*` effect 仅允许授予的路径/存储（未授予 fail-closed）；库不管理密钥生命周期 |
 | 时钟 | `HostOptions.clock`（C ABI 为 `clock` 数值固定时钟） | 测试注入固定/虚拟时钟保证确定性；生产用系统时钟 |
@@ -207,8 +207,8 @@ cmake --build build-smoke-fc -j 8
 | 库 semver | `THINKING_VERSION` / CMake `project(VERSION 0.1.0)`（tag `v0.1.0`） | `thinking-kernel` 与 `thinking-runtime` 同版本同 release；`SameMinorVersion` 兼容策略（0.x minor 可能破坏兼容）；消费方建议钉精确 tag |
 | QuickJS-ng | v0.18.0（宿主提供） | 宿主升级 QuickJS 时需同步验证 thinking；`thinking-extensions` 与 runtime/QuickJS 版本配套发布 |
 | C ABI | `THINKING_C_ABI_VERSION = 1`（`thinking/c_api.h`、`thinking/version.h`） | `thinking_host_*` JSON 协议与结构布局按整数版本；升级只追加，破坏性变更 bump |
-| 日志格式 | `THINKING_LOG_FORMAT_VERSION = 1`（`header.json.format`） | 打开旧 fixture 通过 `MigratorRegistry` 链在内存升级（只读打开不写盘）；未知版本 fail-closed；可写打开迁移后写新快照 |
+| 存储格式 | 当前单一格式（未发布阶段直接替换，不做旧格式迁移/兼容） | 不提供旧数据读取/迁移逻辑；未知格式字段 fail-closed；大值 blob-ref，checkpoint 回收旧日志 |
 | 扩展/任务 | `name@MAJOR.MINOR.PATCH` | 会话 `agent.extensions` 记录生效版本；`registrySnapshot` 校验 sha256/version；缺失或不匹配 `extension_missing` / `definition_version_mismatch`，运行中任务钉旧版本，由任务 `upgrade`/迁移或失败处理 |
 | 宿主协议 | `cmd`/`event` JSON 形状（`docs/spec/runtime.md` §4） | 命令/事件字段 append-only；视图/命令协议以 `docs/spec/` 为准 |
 
-升级建议：保留旧日志目录，先用只读打开校验（迁移只作用于内存），再以可写打开落新快照；扩展升级通过 `applyRegistry` 重建 registry，不要删除旧 bundle 直至在跑任务终态。
+版本策略：项目尚未发布，存储/日志形状直接演进，不承诺旧目录兼容；扩展升级通过 `applyRegistry` 重建 registry，不要删除旧 bundle 直至在跑任务终态。

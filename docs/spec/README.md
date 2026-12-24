@@ -9,7 +9,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| `src/kernel/` | durable log/快照/只读/迁移、fold、任务/调度/所有权、effect journal、signal、recipe 投影、视图分页/父链合并、fork |
+| `src/kernel/` | durable log/checkpoint/blob/只读、fold、任务/调度/所有权、effect journal、signal、recipe 投影、视图分页/父链合并、fork |
 | `src/runtime/` | Host 线程泵/命令/事件、QuickJS 池/确定性 step、`engine:*` 模块、fs/textfile/process/net/crypto/granted/llm-stream(三 wire)/mcp 执行器、codemode 沙箱、C ABI |
 | `src/export/` + `include/thinking/` | Markdown/JSONL 导出、Host/session/export/C ABI 公开头 |
 | `extensions/` | 13 个内建 bundle（generation/tool/coding/codemode/spill/subagent/approvals/compaction/reminders/instructions/skills/mcp/providers-opencode/misc）与构建管线 |
@@ -48,7 +48,7 @@ bun run typecheck                      # tsc --noEmit
 | `docs/consumption.md` / `docs/extension-guide.md` | 库消费指南 / 扩展作者指南 |
 | `docs/adr/README.md` | 决策索引（D1–D14 + ADR 0001–0021） |
 | `docs/spec/README.md`（本文） | 现状、命令、索引、通用约定（JSON/ID/命名/目录） |
-| `docs/spec/log.md` | 日志文件格式、commit/op schema、校验、快照、只读打开、迁移、CRUD 规则 |
+| `docs/spec/log.md` | 日志文件格式、commit/op schema、校验、checkpoint/blob、只读打开、CRUD 规则 |
 | `docs/spec/kernel.md` | SessionState/fold、entry/doc 词汇、Task 状态机/调度/所有权/等待/信号、Effect journal、Recipe、View 协议、fork/子会话 |
 | `docs/spec/runtime.md` | 目标与公开 API（C++ 头 / C ABI）、Host 线程模型、QuickJS 池与确定性环境、engine:* 模块、效应 kind 表、providers（fs/process/net/llm-stream/mcp）、宿主 JSON 命令面、CLI |
 | `docs/spec/extensions.md` | 扩展模型/打包、内建扩展规格（generation/tool/coding/codemode/subagent/approvals/compaction/spill/reminders/project_context/todo/mcp/opencode…）、系统提示词九段全文、压缩摘要提示词、重试分类表 |

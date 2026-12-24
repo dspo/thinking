@@ -8,6 +8,7 @@
 
 #include "kernel/commit/ops.h"
 #include "kernel/common/ids.h"
+#include "kernel/state/doc.h"
 #include "kernel/task/abort.h"
 #include "kernel/task/scheduler.h"
 #include "kernel/view/messages.h"
@@ -101,7 +102,7 @@ std::expected<Json, Error> createSessionCommand(HostCommandContext &context, con
     }
     auto created = context.store->createSession(sessionId, createdAt);
     if (!created) return std::unexpected(created.error());
-    auto session = kernel::Session::openWritable(context.store->sessionPath(sessionId));
+    auto session = context.store->openWritable(sessionId);
     if (!session) return std::unexpected(session.error());
     const Json meta = objectOf({{"sessionId", Json(sessionId)},
                                 {"title", Json(title)},
@@ -187,6 +188,8 @@ std::expected<Json, Error> openViewCommand(HostCommandContext &context, const Js
     if (!session) return std::unexpected(session.error());
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
     if (!effective) return std::unexpected(effective.error());
+    const kernel::SessionState &viewState =
+        effective->has_value() ? (*effective).value() : session->state();
     kernel::ViewWindow window;
     if (const Json *win = args.find("window"); win && win->isObject()) {
         if (const Json *mx = win->find("max"); mx && mx->isInt()) {
@@ -204,7 +207,7 @@ std::expected<Json, Error> openViewCommand(HostCommandContext &context, const Js
     if (managerIt == context.views.end()) {
         managerIt = context.views.try_emplace(sessionId, sessionId).first;
     }
-    auto result = managerIt->second.openView(*effective, cursor, window);
+    auto result = managerIt->second.openView(viewState, cursor, window);
     if (!result) return std::unexpected(result.error());
     context.viewSession[result->viewId] = sessionId;
     return kernel::openViewToJson(*result);
@@ -224,11 +227,13 @@ std::expected<Json, Error> loadEarlierCommand(HostCommandContext &context, const
     if (!session) return std::unexpected(session.error());
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
     if (!effective) return std::unexpected(effective.error());
+    const kernel::SessionState &viewState =
+        effective->has_value() ? (*effective).value() : session->state();
     int count = 50;
     if (const Json *c = args.find("count"); c && c->isInt() && c->asInt() > 0) {
         count = static_cast<int>(c->asInt());
     }
-    auto result = context.views.at(sessionId).loadEarlier(viewId, *effective,
+    auto result = context.views.at(sessionId).loadEarlier(viewId, viewState,
                                                           stringArg(args, "before"), count);
     if (!result) return std::unexpected(result.error());
     return kernel::loadEarlierToJson(*result);
@@ -242,12 +247,14 @@ std::expected<Json, Error> fillGapCommand(HostCommandContext &context, const Jso
     if (!session) return std::unexpected(session.error());
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
     if (!effective) return std::unexpected(effective.error());
+    const kernel::SessionState &viewState =
+        effective->has_value() ? (*effective).value() : session->state();
     const Json *from = args.find("fromSeq");
     const Json *to = args.find("toSeq");
     if (!from || !from->isInt() || !to || !to->isInt()) {
         return std::unexpected(Error{"invalid_args", "fromSeq/toSeq required"});
     }
-    auto result = context.views.at(sessionId).fillGap(viewId, *effective,
+    auto result = context.views.at(sessionId).fillGap(viewId, viewState,
                                                       static_cast<std::uint64_t>(from->asInt()),
                                                       static_cast<std::uint64_t>(to->asInt()));
     if (!result) return std::unexpected(result.error());
@@ -262,6 +269,8 @@ std::expected<Json, Error> resumeCommand(HostCommandContext &context, const Json
     if (!session) return std::unexpected(session.error());
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
     if (!effective) return std::unexpected(effective.error());
+    const kernel::SessionState &viewState =
+        effective->has_value() ? (*effective).value() : session->state();
     std::uint64_t cursor = 0;
     if (const Json *cur = args.find("cursor"); cur && cur->isInt() && cur->asInt() >= 0) {
         cursor = static_cast<std::uint64_t>(cur->asInt());
@@ -280,7 +289,7 @@ std::expected<Json, Error> resumeCommand(HostCommandContext &context, const Json
         }
     }
     auto result = context.views.at(sessionId).resume(
-        viewId, *effective, cursor,
+        viewId, viewState, cursor,
         seen.empty() ? std::nullopt : std::optional<std::set<std::string>>(seen));
     if (!result) return std::unexpected(result.error());
     return kernel::openViewToJson(*result);
@@ -609,11 +618,14 @@ std::expected<Json, Error> exportCommand(HostCommandContext &context, const Json
     } else {
         return std::unexpected(Error{"invalid_args", "invalid export format"});
     }
-    auto session = context.store->openReadOnly(sessionId);
+    // 仅显式导出路径启用降级只读打开（快照损坏时从 entries.log 重建 transcript）。
+    auto session = context.store->openReadOnly(sessionId, {}, true);
     if (!session) return std::unexpected(session.error());
     auto effective = kernel::composeEffectiveState(*context.store, sessionId, session->state());
     if (!effective) return std::unexpected(effective.error());
-    auto content = exportTranscript(*effective, sessionId, format);
+    const kernel::SessionState &viewState =
+        effective->has_value() ? (*effective).value() : session->state();
+    auto content = exportTranscript(viewState, sessionId, format);
     if (!content) return std::unexpected(content.error());
     return objectOf({{"content", Json(std::move(*content))}});
 }
@@ -687,6 +699,14 @@ std::expected<Json, Error> applyRegistryCommand(HostCommandContext &context, con
     auto loaded = runtime::loadRegistry(loadOptions);
     if (!loaded) return std::unexpected(loaded.error());
     context.registry = std::move(*loaded);
+    kernel::DocCatalog docs;
+    for (const auto &extension : context.registry.extensions()) {
+        for (const auto &document : extension.definition.documents) {
+            docs.declare(document.name, document.encoding == "full" ? kernel::DocEncoding::Full
+                                                                    : kernel::DocEncoding::Delta);
+        }
+    }
+    if (context.store != nullptr) context.store->setDocCatalog(std::move(docs));
     context.extensionsDir = extensionsDir;
     context.builtinsBundlePath = builtinsBundlePath;
     return objectOf({{"registryHash", Json(context.registry.hash())}});

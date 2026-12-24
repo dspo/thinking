@@ -40,7 +40,7 @@ Kernel:   log（段/提交/fsync/快照/只读游标/迁移）· fold/SessionSta
 | 路径 | 职责 |
 |---|---|
 | `common/` | canonical JSON、xxhash、`std::expected` 错误、ID/uuidv7、原子 IO、混沌 kill 点 |
-| `log/` | `header.json` + `log-NNNNNN.seg` 帧格式、crc 校验、group commit/fsync、快照校验与选择、只读打开、迁移框架 |
+| `log/` | `header.json` + `commits-NNNNNN.log` marker 帧 + 分类记录（entries 仅追加；tasks/docs/journals/misc tail 可回收）、blob CAS、crc 校验、group commit 批处理/fsync 开关、可变状态快照 + entriesHash 校验与选择、只读打开 |
 | `state/` | `SessionState`、纯 `fold`、`apply`、序列化/stateHash、doc/entry 校验 |
 | `commit/` | op 词汇校验、提交构建器、`fork.cpp`（新会话 meta+parent/forkedFrom，上限 16） |
 | `task/` | 状态迁移/CAS、调度器（ready 排序/locks/time）、所有权与 abort、step outcome 应用 |
