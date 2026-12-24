@@ -1513,23 +1513,27 @@ bool TuiApp::start(const TuiLaunchOptions &options, std::string *error) {
     cost_label.clear();
     run_status = "idle";
 
-    Json listed;
-    if (!backend_->listSessions(&listed, error)) {
-        backend_->shutdown();
-        backend_.reset();
-        return false;
-    }
     std::string chosen;
-    std::int64_t newest = -1;
-    if (const Json *sessions = field(listed, "sessions");
-        sessions != nullptr && sessions->isArray()) {
-        for (const auto &item : sessions->asArray()) {
-            const std::string id = stringField(item, "sessionId");
-            if (id.empty()) continue;
-            const std::int64_t updated = intField(item, "updatedAt", 0);
-            if (chosen.empty() || updated >= newest) {
-                chosen = id;
-                newest = updated;
+    if (!options.session_id.empty()) {
+        chosen = options.session_id;
+    } else if (!options.new_session) {
+        Json listed;
+        if (!backend_->listSessions(&listed, error)) {
+            backend_->shutdown();
+            backend_.reset();
+            return false;
+        }
+        std::int64_t newest = -1;
+        if (const Json *sessions = field(listed, "sessions");
+            sessions != nullptr && sessions->isArray()) {
+            for (const auto &item : sessions->asArray()) {
+                const std::string id = stringField(item, "sessionId");
+                if (id.empty()) continue;
+                const std::int64_t updated = intField(item, "updatedAt", 0);
+                if (chosen.empty() || updated >= newest) {
+                    chosen = id;
+                    newest = updated;
+                }
             }
         }
     }
@@ -3347,11 +3351,16 @@ void TuiApp::OpenSessions() {
                 row.title = stringField(item, "title", "New session");
                 row.cwd = stringField(item, "cwd");
                 row.model = stringField(item, "model");
-                row.updated = formatTimestamp(intField(item, "updatedAt", 0));
+                row.updated_at = intField(item, "updatedAt", 0);
+                row.updated = formatTimestamp(row.updated_at);
                 row.current = row.id == backend_->session_id;
                 session_items.push_back(std::move(row));
             }
         }
+        std::ranges::sort(session_items, [](const SessionItem &a, const SessionItem &b) {
+            if (a.updated_at != b.updated_at) return a.updated_at > b.updated_at;
+            return a.id < b.id;
+        });
         session_filter.clear();
         session_selected = 0;
         for (std::size_t i = 0; i < session_items.size(); ++i) {
@@ -3915,8 +3924,11 @@ void TuiApp::NewMockSession() {
     if (isReal()) {
         std::string sessionId;
         std::string error;
-        if (!backend_->createSession(launch_cwd_, launch_model_, launch_provider_, &sessionId,
-                                     &error)) {
+        const std::string &cwd = session_cwd.empty() ? launch_cwd_ : session_cwd;
+        const std::string &model = session_model.empty() ? launch_model_ : session_model;
+        const std::string &provider =
+            session_provider.empty() ? launch_provider_ : session_provider;
+        if (!backend_->createSession(cwd, model, provider, &sessionId, &error)) {
             showToast("新建会话失败：" + error);
             return;
         }

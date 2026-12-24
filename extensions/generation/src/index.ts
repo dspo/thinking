@@ -40,7 +40,7 @@ import {
 
 const PREAMBLE_TEXT =
   "You are a thinking assistant working inside Thinking, a durable coding agent. Work with the user toward their goals in this workspace, using your own judgment along the way.";
-const DEFAULT_MAX_TOKENS = 1024;
+const DEFAULT_MAX_TOKENS = 16384;
 
 interface DocEnvelope {
   v?: number;
@@ -228,6 +228,7 @@ interface LlmConfig {
   model: string;
   provider: string;
   effort: string;
+  maxTokens: number;
   headers: string[];
   responseFormat?: unknown;
   routeCredential?: string;
@@ -251,6 +252,7 @@ function llmConfig(ctx: StepCtx): LlmConfig {
   let resolvedProvider = provider;
   let resolvedUrl = url;
   let routeCredential = "";
+  let routeMaxTokens: number | undefined = undefined;
   if (model.startsWith("opencode-go/") || model.startsWith("opencode/")) {
     const session = (ctx.session ?? {}) as { sessionDir?: unknown };
     const sessionDir = typeof session.sessionDir === "string" ? session.sessionDir : "";
@@ -260,6 +262,10 @@ function llmConfig(ctx: StepCtx): LlmConfig {
       resolvedWire = resolved.route.wire ?? resolvedWire;
       resolvedModel = resolved.route.model;
       resolvedProvider = resolved.provider;
+      if (typeof resolved.route.maxTokens === "number" &&
+          Number.isFinite(resolved.route.maxTokens) && resolved.route.maxTokens > 0) {
+        routeMaxTokens = Math.floor(resolved.route.maxTokens);
+      }
       if (resolved.missingCredential) {
         resolvedUrl = "";
         headers = [];
@@ -269,6 +275,15 @@ function llmConfig(ctx: StepCtx): LlmConfig {
       }
     }
   }
+  const extraMaxTokens = typeof extra.maxTokens === "number" && Number.isFinite(extra.maxTokens) &&
+      extra.maxTokens > 0
+    ? Math.floor(extra.maxTokens)
+    : undefined;
+  const agentMaxTokens = typeof agent.maxOutputTokens === "number" &&
+      Number.isFinite(agent.maxOutputTokens) && agent.maxOutputTokens > 0
+    ? Math.floor(agent.maxOutputTokens)
+    : undefined;
+  const maxTokens = extraMaxTokens ?? agentMaxTokens ?? routeMaxTokens ?? DEFAULT_MAX_TOKENS;
   let responseFormat: unknown = undefined;
   for (const key of ["responseFormat", "structuredOutput", "outputSchema"]) {
     if (extra[key] !== undefined) {
@@ -286,6 +301,7 @@ function llmConfig(ctx: StepCtx): LlmConfig {
     model: resolvedModel,
     provider: resolvedProvider,
     effort,
+    maxTokens,
     headers,
     responseFormat,
     routeCredential,
@@ -302,7 +318,7 @@ function renderBody(cfg: LlmConfig, entries: SnapshotEntry[], promptState: Promp
     model: cfg.model,
     provider: cfg.provider,
     effort: cfg.effort,
-    maxTokens: DEFAULT_MAX_TOKENS,
+    maxTokens: cfg.maxTokens,
     systemText: promptState.systemText,
     tools: promptState.tools,
     entries,

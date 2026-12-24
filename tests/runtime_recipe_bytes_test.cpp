@@ -395,7 +395,7 @@ int main() {
             check(recipe != nullptr && recipe->bodyHash == xxh3_hex(bodies[0]),
                   "recipe.anthropic.body_hash_matches_request");
             check(bodies[0].contains("\"cache_control\"") &&
-                      bodies[0].contains("\"max_tokens\":1024") &&
+                      bodies[0].contains("\"max_tokens\":16384") &&
                       bodies[0].contains("\"stream\":true"),
                   "recipe.anthropic.body_shape");
             check(lastAssistantText(ro->state()) == "anthropic ok", "recipe.anthropic.assistant");
@@ -440,7 +440,7 @@ int main() {
             check(bodies[0].contains("\"instructions\":") &&
                       bodies[0].contains(
                           "\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"}") &&
-                      bodies[0].contains("\"max_output_tokens\":1024"),
+                      bodies[0].contains("\"max_output_tokens\":16384"),
                   "recipe.responses.body_shape");
             check(lastAssistantText(ro->state()) == "responses ok", "recipe.responses.assistant");
         }

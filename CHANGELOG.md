@@ -2,6 +2,8 @@
 
 ## Unreleased — 2026-12-24
 
+- **修复长回答被截断（模型 `max_tokens` 固定 1024）**：`ModelRoute` 增加并透传 `maxTokens`（OpenCode 目录 `limit.output` → catalog route/cache → generation）；generation 请求体 `max_tokens` 按 `x.generation.llm.maxTokens` > `agent.maxOutputTokens` > `route.maxTokens` > 默认 `16384` 解析（recipe bodyHash 仍覆盖实际请求体）。`runtime_recipe_bytes_test`/`catalog.test`/`runtime_opencode_integration_test` 更新断言（catalog 路由请求 `max_tokens=8192`）。
+- **多会话管理增强**：`listSessions.updatedAt` 改为最后 commit ts（原为 createdAt），TUI 默认恢复最近活跃会话、会话列表按最近活跃倒序；新增 `--new` / `--session ID` 启动参数；TUI `/new` 继承当前会话 cwd/model/provider；`tui_host_test` 新增多会话启动/排序/继承模型回归。
 - **修复 generation 多轮工具后误报 `no_model`**：`request -> tools`、`tools -> prepare`（无待执行工具）以及队列 `follow_up -> prepare` 的 yield 均补写目标 phase 的 `checkpoint.effectBase = ctx.nextEffectOrdinal(target)`。此前这些转换保留上一 phase 的 effectBase，第二轮工具后的 `prepare` 会复用首轮 `prepare` 的 journal 键（如 `prepare:4` 原为 AGENTS 文本读取结果被当作 catalog 内容读取），路由解析失败得到空 `url`，触发 `runFailure:no_model`。新增 `runtime_opencode_integration_test` 的 `opencode.toolloop.*` 回归（opencode-go 路由 + 两轮 Ls 工具 + 第三轮正常文本，验证三请求/no_run_failure/两 tool_result）。
 - **TUI 正式接线 Host/视图协议**（`src/tui/`，ADR 0024 后续）：
   - `thinking_tui` 默认链接 `thinking_runtime`：`TuiBackend` 持有 `thinking::Host` + sessions-root OS 建议锁（`flock`/`LockFileEx`，锁文件记录真实 PID）；启动选择最近会话或 `createSession` + `openView`，UI 线程经 `PostDelayedTask` 每 33ms 轮询 `Host::poll` 并归约 `view.commit/live.patch/live.close/wake/task.changed/event/error`（`live` 文档离开 running/waiting 才清 partial；approval gate 映射 `waiting`）。

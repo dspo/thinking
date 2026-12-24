@@ -82,7 +82,7 @@ int thinking_host_query(thinking_host* host, const char* query_json, char** out_
 | `fork` | `{session, atEntryId?}` | `{sessionId}` |
 | `export` | `{session, format:"markdown"\|"jsonl"}` | `{content}` |
 | `rename` | `{session, title}` | `{ok:true}` |
-| `listSessions` | `{root?}` | `{sessions:[{sessionId,title,cwd,model,updatedAt,archived?}]}` |
+| `listSessions` | `{root?}` | `{sessions:[{sessionId,title,cwd,model,updatedAt,archived?}]}`（`updatedAt` = 创建时间与最后 commit ts 的较大值，供最近活跃排序） |
 | `applyRegistry` | `{extensionsDir?, builtinsBundlePath?}` | `{registryHash}` |
 | `wakeState` | `{session}` | `{active,at}` |
 | `shutdown` | `{}` | `{ok:true}` |

@@ -117,6 +117,7 @@ struct SessionItem {
     std::string model;
     std::string updated;
     std::string css_class;
+    std::int64_t updated_at = 0;
     bool current = false;
 };
 

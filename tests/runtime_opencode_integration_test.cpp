@@ -694,8 +694,11 @@ int main() {
                   messages[1].headers.at("x-opencode-org-id") == "a-1",
               "opencode.route.workspace_org_header");
         check(messages[0].body == messages[1].body &&
-                  messages[0].body.contains("\"model\":\"glm-5.2\""),
+                  messages[0].body.contains("\"model\":\"glm-5.2\"") &&
+                  messages[0].body.contains("\"max_tokens\":8192"),
               "opencode.route.same_body_bytes");
+        check(messages[0].body.contains("\"max_tokens\":8192"),
+              "opencode.route.max_tokens_from_catalog");
     }
     {
         auto ro = store.openReadOnly(sessionId);

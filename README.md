@@ -66,8 +66,10 @@ SESSIONS=~/.local/share/thinking/sessions
 ### TUI（C++23 + RTXUI，单进程；已接线真实 Host）
 
 ```sh
-./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD"   # 正式模式：同一 sessions-root 单实例锁 + 真实 Host
+./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD"   # 正式模式：恢复最近活跃会话；单实例锁 + 真实 Host
+./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD" --new   # 强制新建会话（--session ID 可指定打开）
 ./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD" --model opencode-go/glm-5.2 --provider opencode-go
+#   TUI 内：/new 新建（继承当前 cwd/model/provider）、/sessions 或 Ctrl+O 列表切换、/fork 分支、/rename 重命名
 ./build/thinking_tui --demo chat                                # --demo：mock 数据 UI 冒烟/截图（不读写真实会话）
 ./build/thinking_tui --demo approval                            # 另支持 model/sessions/login/login-code/inspect/help/subagent/streaming/queue/uncertain/palette 等
 RTXUI_STRICT=1 RTXUI_HEADLESS=108x34 ./build/thinking_tui --demo chat < /dev/null   # 文字截图冒烟

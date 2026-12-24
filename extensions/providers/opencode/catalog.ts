@@ -589,6 +589,7 @@ function buildOne(
     sessionHeader: true,
     headers: ["user-agent: " + OPENCODE_USER_AGENT],
     contextWindow,
+    maxTokens,
   };
   // Zen 免费模型无凭证也可用：Bearer public 作为 apiKey 兜底（auth_store 无凭证时
   // resolveRouteApiKey 走 route.apiKey；有凭证时仍优先现取凭证）。

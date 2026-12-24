@@ -34,6 +34,8 @@ export interface ModelRoute {
   headers?: string[];
   /** 模型上下文窗口（供上下文占用事件/压缩阈值参考）。 */
   contextWindow?: number;
+  /** 模型单次输出 token 上限（目录 limit.output；generation 请求 max_tokens 使用）。 */
+  maxTokens?: number;
 }
 
 /** 路由配置：虚拟模型表 + 有序降级链。 */
@@ -112,6 +114,13 @@ export function normalizeRoute(value: unknown): ModelRoute | null {
     value.contextWindow > 0
   ) {
     route.contextWindow = value.contextWindow;
+  }
+  if (
+    typeof value.maxTokens === "number" &&
+    Number.isFinite(value.maxTokens) &&
+    value.maxTokens > 0
+  ) {
+    route.maxTokens = Math.floor(value.maxTokens);
   }
   return route;
 }

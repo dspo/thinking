@@ -142,12 +142,15 @@ std::expected<Json, Error> listSessionsCommand(HostCommandContext &context, cons
             archived = flag != nullptr && flag->isBool() && flag->asBool();
         }
         if (archived && !includeArchived) continue;
-        Json::Object item{
-            {"sessionId", Json(sessionId)},
-            {"title", Json(titleOf(session->state()))},
-            {"cwd", Json(cwdOf(session->state()))},
-            {"model", Json(modelOf(session->state()))},
-            {"updatedAt", Json(static_cast<std::int64_t>(session->header().createdAt))}};
+        std::int64_t updatedAt = static_cast<std::int64_t>(session->header().createdAt);
+        if (!session->commits().empty()) {
+            updatedAt = std::max(updatedAt, session->commits().back().ts);
+        }
+        Json::Object item{{"sessionId", Json(sessionId)},
+                          {"title", Json(titleOf(session->state()))},
+                          {"cwd", Json(cwdOf(session->state()))},
+                          {"model", Json(modelOf(session->state()))},
+                          {"updatedAt", Json(updatedAt)}};
         if (archived) item.emplace("archived", Json(true));
         sessions.emplace_back(std::move(item));
     }

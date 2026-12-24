@@ -59,6 +59,7 @@ export interface CommandDef { name: string; run(ctx: StepCtx, args: unknown): Pr
    - 写 recipe op（`kernel.md` §6）+ `prompt` doc；`Yield{phase:"request"}`。
 2. **`request`**（`Yield`→`tools` | `Yield`→`prepare` | `Done`/`Failed`）：
    - `ctx.effect("llm.stream", {wire,url,headers,body}, {class:"idempotent"})`；`body` 由 `render(projection, recipe)` 生成（§3 recipe 规则；provider 方言由 `providers-opencode`/`providers-pi` 扩展提供 `renderRoute`）。
+   - **输出上限 `max_tokens`**：`x.generation.llm.maxTokens` > `agent.maxOutputTokens` > 路由 `route.maxTokens`（OpenCode 目录 `limit.output`，经 catalog→ModelRoute→cache 透传）> 缺省 `16384`；避免固定 1024 截断长回答。各跨 phase yield（`prepare→request`、`request→tools`、`request→prepare` 重试/overflow/follow_up、`tools→prepare`）的 checkpoint 写目标 phase 的 `effectBase = ctx.nextEffectOrdinal(target)`，防止复用旧 phase journal 键（如工具轮后误报 `no_model`）。
    - 流式期间：provider 把 `text_delta`/`thinking_delta`/`toolcall_delta` 转 `ctx.livePatch`（live 通道，D10）——由 runtime 在 `llm.stream` 执行中直发 live 补丁（target `partial:<runId>.<idx>.text|.thinking`）。
    - 返回 `{ok:true, blocks, stopReason, usage, providerState?}`：append `assistant` entry（blocks 原样，含 thinking/signature 与 provider_state）；更新 `usage` 文档（累加）；若含 `tool_use` → 进入 `tools` 阶段，否则结束 turn：
      - 检查 follow_up 队列；有 → append user entry（follow_up）并 `Yield{phase:"prepare"}`；无 → 完成：`live.status="idle"`, `live.runId=null`, 清理 in-flight；`Done`。

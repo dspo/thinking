@@ -37,6 +37,9 @@
 
 namespace {
 
+using thinking::CommandEnvelope;
+using thinking::Host;
+using thinking::HostOptions;
 using thinking::kernel::DocOp;
 using thinking::kernel::EntryOp;
 using thinking::kernel::Json;
@@ -245,6 +248,26 @@ void testRealSlashCommandsAndState() {
           "tui_host.slash.new_creates_session");
     check(pumpUntil(screen, [&] { return app->session_title == "New session"; }),
           "tui_host.slash.new_opened_view");
+    {
+        SessionStore store(root);
+        auto ids = store.listSessions();
+        bool inherited = false;
+        if (ids && !ids->empty()) {
+            const std::string newest = ids->back();
+            auto ro = store.openReadOnly(newest);
+            if (ro) {
+                const auto it = ro->state().docs.find("agent");
+                if (it != ro->state().docs.end() && it->second.value.isObject()) {
+                    const Json *model = it->second.value.find("model");
+                    const Json *provider = it->second.value.find("provider");
+                    inherited = model != nullptr && model->isString() &&
+                                model->asString() == "opencode-go/glm-5.2" && provider != nullptr &&
+                                provider->isString() && provider->asString() == "opencode-go";
+                }
+            }
+        }
+        check(inherited, "tui_host.slash.new_inherits_model");
+    }
 
     screen.Input("/sessions\r");
     screen.Advance(0);
@@ -488,6 +511,100 @@ void testRealLoadEarlier() {
                               [](const auto &row) { return row.body == "entry-119"; }),
           "tui_host.earlier.newest_present");
     app->shutdown();
+}
+
+// ---- 多会话：默认恢复最近活跃；--session 指定；--new 强制新建；/new 继承模型 ----
+
+void testStartupSessionSelection() {
+    const auto base = std::filesystem::temp_directory_path() / "thinking-tui-host-sessions";
+    std::filesystem::remove_all(base);
+    const std::string root = (base / "sessions").string();
+    const std::string work = (base / "work").string();
+    std::filesystem::create_directories(work);
+    const std::string manifest = writeEmptyManifest(base);
+    std::int64_t now = 1000;
+    HostOptions hostOptions;
+    hostOptions.sessionsRoot = root;
+    hostOptions.builtinsBundlePath = manifest;
+    hostOptions.clock = [&now] { return now; };
+    auto host = Host::create(hostOptions);
+    check(host.has_value(), "tui_host.sessions.host_create");
+    if (!host) return;
+    std::uint32_t commandId = 1;
+    auto submit = [&](const std::string &cmd, Json args) {
+        return (*host)->submit(CommandEnvelope{commandId++, cmd, std::move(args)});
+    };
+    now = 1000;
+    auto createdA =
+        submit("createSession", objectOf({{"cwd", Json(work)}, {"title", Json("Session A")}}));
+    check(createdA.has_value(), "tui_host.sessions.create_a");
+    const std::string idA = createdA ? createdA->find("sessionId")->asString() : "";
+    now = 2000;
+    auto createdB =
+        submit("createSession", objectOf({{"cwd", Json(work)}, {"title", Json("Session B")}}));
+    check(createdB.has_value(), "tui_host.sessions.create_b");
+    const std::string idB = createdB ? createdB->find("sessionId")->asString() : "";
+    // A 创建更早但最后活跃更晚：默认应恢复 A（按 last commit ts，不是 createdAt）。
+    now = 4000;
+    auto renamedA =
+        submit("rename", objectOf({{"session", Json(idA)}, {"title", Json("Session A Active")}}));
+    check(renamedA.has_value(), "tui_host.sessions.rename_a");
+    const auto shutdown = (*host)->shutdown();
+    check(shutdown.has_value(), "tui_host.sessions.shutdown");
+    (*host).reset();
+
+    thinking::tui::TuiLaunchOptions options;
+    options.sessions_root = root;
+    options.cwd = work;
+    options.builtins_bundle_path = manifest;
+    {
+        auto app = rtxui::Ref<thinking::tui::TuiApp>::New();
+        std::string error;
+        check(app->start(options, &error) && app->session_title == "Session A Active",
+              "tui_host.sessions.default_latest_active");
+        app->shutdown();
+    }
+    {
+        auto app = rtxui::Ref<thinking::tui::TuiApp>::New();
+        options.session_id = idB;
+        std::string error;
+        check(app->start(options, &error) && app->session_title == "Session B",
+              "tui_host.sessions.explicit_session_id");
+        app->shutdown();
+        options.session_id.clear();
+    }
+    {
+        auto app = rtxui::Ref<thinking::tui::TuiApp>::New();
+        options.new_session = true;
+        options.model = "opencode-go/glm-5.2";
+        options.provider = "opencode-go";
+        std::string error;
+        check(app->start(options, &error) && app->session_title == "New session",
+              "tui_host.sessions.force_new");
+        app->shutdown();
+        options.new_session = false;
+    }
+    {
+        SessionStore store(root);
+        auto ids = store.listSessions();
+        check(ids && ids->size() == 3, "tui_host.sessions.three_sessions");
+        if (ids && ids->size() == 3) {
+            const std::string newest = ids->back();
+            auto ro = store.openReadOnly(newest);
+            bool agentOk = false;
+            if (ro) {
+                const auto it = ro->state().docs.find("agent");
+                if (it != ro->state().docs.end() && it->second.value.isObject()) {
+                    const Json *model = it->second.value.find("model");
+                    const Json *provider = it->second.value.find("provider");
+                    agentOk = model != nullptr && model->isString() &&
+                              model->asString() == "opencode-go/glm-5.2" && provider != nullptr &&
+                              provider->isString() && provider->asString() == "opencode-go";
+                }
+            }
+            check(agentOk, "tui_host.sessions.new_session_model");
+        }
+    }
 }
 
 // ---- 真实登录事件：code 在阻塞设备流完成前即时到达、取消与关闭不挂起 ----
@@ -1030,6 +1147,7 @@ int main() {
     testRealSlashCommandsAndState();
     testRealTranscriptRendering();
     testRealLoadEarlier();
+    testStartupSessionSelection();
     testRealLoginEventsAndCancel();
     testRealStreamingAndApproval();
     return g_fail == 0 ? 0 : 1;

@@ -23,8 +23,9 @@
 - 业务/状态机全部在内核/运行时/扩展；TUI 只渲染视图 + 发送命令，不重复实现 agent 逻辑。
 - 单实例锁：同一 `sessionsRoot` 只允许一个 TUI 进程；POSIX `flock`/Windows `LockFileEx` 非阻塞独占，锁文件 `<sessionsRoot>/.thinking-tui.lock` 记录 `{pid,startedAt}`（真实进程 PID）供错误提示；进程退出/崩溃由 OS 释放，不做 stale-lock unlink（避免 TOCTOU）。
 - CLI 参数：
-  `thinking_tui [--sessions-root DIR] [--cwd DIR] [--model M] [--provider P] [--extensions-dir DIR] [--builtins-manifest PATH] [--demo STATE]`
+  `thinking_tui [--sessions-root DIR] [--cwd DIR] [--model M] [--provider P] [--extensions-dir DIR] [--builtins-manifest PATH] [--session ID | --new] [--demo STATE]`
   - `--sessions-root` 默认 `$THINKING_SESSIONS_ROOT` 或 `~/.local/share/thinking/sessions`；`--cwd` 默认当前目录；`--model` 为路由键（如 `opencode-go/glm-5.2`）。
+  - 多会话启动：默认打开**最近活跃**会话（`listSessions.updatedAt` = 最后一次 commit ts，而非创建时间）；`--session ID` 打开指定会话；`--new` 强制新建会话（与 `--session` 互斥）。
   - `--extensions-dir`/`--builtins-manifest` 透传 `HostOptions`（调试/测试/打包注入）；默认由 runtime 使用构建/安装的内建 manifest。
   - 启动失败（锁冲突、`Host::create` 失败、会话创建/打开失败）打印 `thinking_tui: <error>` 到 stderr 并以退出码 2 结束。
   - 保留 `--demo` 供 UI 冒烟/截图；生产路径不使用 mock 数据。凭证按 CLI 约定从环境/`~/.pi` 注入，库不拥有密钥存储。v0.1 不要求 stream Markdown：助手与流式输出按纯文本（保留换行/缩进 `white-space: pre-wrap`）显示。
@@ -47,7 +48,7 @@
 3. **右侧栏**（宽 34，`@media (max-width: 96)` 自动隐藏，`Ctrl+B`/`/sidebar` 可切）：会话标题/cwd、会话信息（model/effort/status/context/cache）、Todo（☑/◐/☐ 点击切换状态，真实模式展示 `todo` 文档并由模型/工具维护）、Tasks（名称/状态，含子代理只读入口）、底部真实模式显示 `Thinking · runtime session`（`--demo` 显示 `RTXUI prototype · mock data`）。
 4. **模态弹层**（RTXUI `<dialog>`，内容宽度 78，Esc 关闭）：
    - **模型选择**：筛选输入（autofocus）、滚动列表（当前模型 ●/选中高亮/无凭证 dim）、`↑/↓` 选择、`Enter` 切换（真实模式 `setModel {provider, model:routeKey}`）、`Ctrl+R` 刷新（真实模式 `invoke catalog`）、Esc 关闭；空目录/失败提示。
-   - **会话列表**：筛选输入、标题/cwd/model/更新时间、选中高亮（过滤后选择索引自动收敛）、`↑/↓`、`Enter` 打开（真实模式 `openView` 该会话）、新建按钮（真实模式 `createSession` + `openView`）、Esc 关闭。
+   - **会话列表**：按最近活跃倒序显示，筛选输入、标题/cwd/model/更新时间、选中高亮（过滤后选择索引自动收敛）、`↑/↓`、`Enter` 打开（真实模式 `openView` 该会话）、新建按钮（真实模式 `createSession` + `openView`，继承当前会话 cwd/model/provider）、Esc 关闭。
    - **命令面板（Ctrl+P）**：筛选输入 + 命令列表（名称/说明），Enter 执行。
    - **帮助（F1 / `/help`）**：键位/命令表，可滚动，Esc/Enter 关闭。
    - **检查面板（Ctrl+X i / `/inspect`）**：4 个标签（任务/文档/Recipe/事件）+ 可滚动列表；消费视图 `tasks`/`docs`/`prompt`/最近 Host 事件（含 `view.commit`/`live.patch`/`event`/`error` 摘要）。
@@ -84,7 +85,7 @@
   - `/fork [entryId]` → `fork {session, atEntryId?}` 并打开新会话视图；
   - `/rename <title>` → `rename {session, title}`（视图提交更新标题）；
   - `/export [md|jsonl]` → `export`，将内容写入当前会话 cwd 的 `thinking-export-<id>-<UTC>.<ext>` 并 toast 路径；非法参数/写入失败 toast；
-  - `/login`、`/new`（`createSession` + `openView`）、`/sessions`（`listSessions`）、`/inspect`、`/help`、`/sidebar`、`/quit`；非法参数就地 toast 提示。
+  - `/login`、`/new`（`createSession` + `openView`，继承当前会话 cwd/model/provider）、`/sessions`（`listSessions`，最近活跃在前）、`/fork`、`/rename`、`/inspect`、`/help`、`/sidebar`、`/quit`；非法参数就地 toast 提示。
 - 真实状态归约（`TuiBackend::applyEvent` + `TuiApp::refreshRealState/buildRowsFromEntries`）：
   - `view.commit`：按 viewId 合并 `entries`（追加/替换 id）、移除 `dropped`、更新 `docs`（对象/数组文档变更）、合并 `tasks`、更新 `before`/`cursor`；`live` 文档转为非 running/waiting 时清空 partial；重建 `chat_rows` 与 checker/inspect；
   - `live.patch`：按 `runId` 维护 `targets`（`partial:<runId>.<idx>.text|thinking` 与 `tools.<callId>.output`）；换 runId 清理旧 partial；文本/思考按 index 拼接为纯文本，工具输出并入可展开工具卡；
@@ -103,14 +104,14 @@
 
 ## 5. 接线实现与验收（已完成）
 
-1. **启动**：解析 CLI 参数/默认 sessions root → 单实例锁 → `HostOptions{sessionsRoot, extensionsDir, builtinsBundlePath}` → `Host::create`；`listSessions` 选最近会话打开，无会话则 `createSession {cwd, model?, provider?}` 后 `openView {window:{max:100,min:50}}`；用返回 `viewId/cursor/entries/before/docs/tasks/wake` 初始化 UI 状态；启动目录 `invoke catalog`（异步）。
+1. **启动**：解析 CLI 参数/默认 sessions root → 单实例锁 → `HostOptions{sessionsRoot, extensionsDir, builtinsBundlePath}` → `Host::create`；按 `--session` / `--new` / 默认最近活跃（`updatedAt` 取最后 commit ts）打开会话，无会话或 `--new` 则 `createSession {cwd, model?, provider?}` 后 `openView {window:{max:100,min:50}}`；用返回 `viewId/cursor/entries/before/docs/tasks/wake` 初始化 UI 状态；启动目录 `invoke catalog`（异步）。
 2. **轮询与重绘**：`Digest()` 首次启动 polls（`PostDelayedTask` 33ms）；每次 `poll(128,0)` 归约事件、按需刷新派生行/检查面板并保持滚动到底；`shutdown` 递增 generation 使旧定时器失效。
 3. **命令接线**：`sendInput`（prompt/steer/follow_up）、`abort`、`approval`（allow/deny）、`setModel/setEffort/setAccess`、`rename`、`compact`、`fork`、`export`（写会话 cwd 文件并 toast 路径）、`openView/loadEarlier/closeView`、`createSession`、`listSessions`、`invoke login/login_select/login_api_key/catalog`；延迟命令 `deferred:true` 回执/`error` 事件（带 `commandId`）由 Host 通道处理，UI 后续以视图事件为准；`--demo` 保留对应 mock 命令用于 UI 测试。
 4. **登录/取消**：`invoke login**` 在工作线程执行；`ctx.emit` 即时事件让 `code` 在 `login_select` 等待期间先行到达并渲染；成功后 `success/models` 更新；取消在飞流程用 `cancelActiveInvoke(..., "login_select")` 触发 abort-cancel 并关闭卡片；关闭后的迟到 `code/success/error/cancelled` 事件忽略，`expired` 仍可唤起卡片。
 5. **测试与门禁**：
    - `tests/tui_host_test.cpp`（ctest `tui_host`）：
      - 单实例锁真实 PID 负载、忙拒绝/释放重获取、`TuiBackend` 双实例冲突；
-     - 真实 `TuiApp` 启动 + slash `/rename /effort /access /approval /fork /new /sessions /inspect /model /export` 与视图 commit 文档更新、会话列表/切换、导出文件；
+     - 真实 `TuiApp` 启动 + slash `/rename /effort /access /approval /fork /new /sessions /inspect /model /export` 与视图 commit 文档更新、会话列表/切换、`/new` 继承模型、`--session`/`--new` 多会话选择与最近活跃排序、导出文件；
      - 真实 `loadEarlier`：120 条会话初始窗口 100 条 + 回补全部 120 条/指示隐藏；真实 fixture 条目渲染（user/assistant 无标签、assistant 无左边框、thinking 折叠点击、tool_use+tool_result 合并、uncertain 卡）；
      - mock 登录/目录扩展：`/login` 表单、`/model` 选择并 `setModel` 落盘 agent doc/上下文窗口刷新、API Key 登录提交清空+success、`code` 在阻塞设备流完成前即时到达、success 不被旧事件翻回、取消慢流程且 shutdown 不挂起；
      - builtins + 本地 mock SSE：真实 `sendInput` → `live.patch` 流式纯文本 → 提交 assistant → 第二轮 tool_use → `live.pendingGate` 审批卡 → 允许 → `tool_result` → 最终答复。

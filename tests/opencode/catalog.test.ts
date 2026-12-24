@@ -67,6 +67,7 @@ test("catalog: buildCatalog 协议映射/过滤/路由形状/免费 Zen", () => 
     sessionHeader: true,
     headers: ["user-agent: thinkingjs/1.0"],
     contextWindow: 200000,
+    maxTokens: 8192,
   });
 
   const zen = result.items.find((i) => i.provider === "opencode" && i.id === "zen-free");
@@ -115,6 +116,7 @@ test("catalog: 缓存写入/读取往返、损坏/版本不符为 null、空路�
     model: "glm-5.2",
     wire: "anthropic-messages",
     credential: "opencode-go",
+    maxTokens: 8192,
   });
 
   // 版本不符 → null。

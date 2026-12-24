@@ -12,6 +12,7 @@ cmake --build build --target thinking_tui -j 8
 # 正式模式（默认）：连接真实 Host（推荐终端 ≥ 108x34；窄于 96 列侧栏自动隐藏）
 ./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD"
 ./build/thinking_tui --sessions-root "$SESSIONS" --cwd "$PWD" --model opencode-go/glm-5.2 --provider opencode-go
+#   默认恢复最近活跃会话；--new 强制新建，--session ID 打开指定会话；也可在 TUI 中 /new /sessions /fork /rename 管理多个会话。
 #   可在 TUI 中 /login 登录、/model /effort /access /approval、/new /sessions /fork /rename /export /inspect /help；发送消息即真实生成/流式/工具/审批。
 
 # 原型快照（mock 数据，不读取/写真实会话）

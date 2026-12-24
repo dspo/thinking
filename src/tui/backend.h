@@ -22,6 +22,8 @@ struct TuiLaunchOptions {
     std::string provider;
     std::string extensions_dir;
     std::string builtins_bundle_path;
+    std::string session_id;
+    bool new_session = false;
 };
 
 // Host 客户端与视图原始状态（entries/docs/tasks/live 补丁）。不依赖 RTXUI。

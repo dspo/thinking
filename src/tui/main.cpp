@@ -17,6 +17,8 @@ struct Options {
     std::string extensions_dir;
     std::string builtins_manifest;
     std::string demo;
+    std::string session_id;
+    bool new_session = false;
     bool show_help = false;
 };
 
@@ -31,6 +33,8 @@ const char *const kUsage =
     "  --provider PROVIDER      provider\n"
     "  --extensions-dir DIR     额外扩展目录（调试/测试）\n"
     "  --builtins-manifest PATH 内建扩展 manifest（默认随构建路径）\n"
+    "  --session ID             打开指定会话（默认恢复最近活跃会话）\n"
+    "  --new                    启动时新建会话（默认恢复最近活跃会话）\n"
     "  --demo STATE             原型演示（mock 数据，不连接 "
     "Host）：chat|approval|model|sessions|login|\n"
     "                           "
@@ -77,12 +81,20 @@ bool parseArgs(int argc, char **argv, Options &options) {
             if (!needValue(options.extensions_dir, arg)) return false;
         } else if (arg == "--builtins-manifest") {
             if (!needValue(options.builtins_manifest, arg)) return false;
+        } else if (arg == "--session") {
+            if (!needValue(options.session_id, arg)) return false;
+        } else if (arg == "--new") {
+            options.new_session = true;
         } else if (arg == "--demo") {
             if (!needValue(options.demo, arg)) return false;
         } else {
             std::cerr << "unknown option: " << arg << "\n";
             return false;
         }
+    }
+    if (!options.session_id.empty() && options.new_session) {
+        std::cerr << "--session and --new are mutually exclusive\n";
+        return false;
     }
     return true;
 }
@@ -122,6 +134,8 @@ int main(int argc, char **argv) {
         launch.provider = options.provider;
         launch.extensions_dir = options.extensions_dir;
         launch.builtins_bundle_path = options.builtins_manifest;
+        launch.session_id = options.session_id;
+        launch.new_session = options.new_session;
         std::string error;
         if (!app->start(launch, &error)) {
             std::cerr << "thinking_tui: " << error << "\n";
